@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.45.0"
+VERSION_MGR="0.48.0"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"
@@ -825,12 +825,12 @@ restore(){ local f=${1:-}; [ -z "$f" ] && { ls -1 "$BK" 2>/dev/null; f=$(ask "Fi
   local lst; lst=$(tar -tzf "$f" 2>/dev/null) || { err "cannot read archive $f"; return 1; }
   grep -qvE "^$(basename "$ETC")(/|$)" <<<"$lst" && { err "archive contains foreign paths, refusing"; return 1; }
   grep -qE '(^|/)\.\.(/|$)|^/' <<<"$lst" && { err "archive contains absolute or .. paths, refusing"; return 1; }
-  tar -xzf "$f" -C "$(dirname "$ETC")" && for r in $(roles); do apply_role "$r"; done; }
+  tar -xzf "$f" -C "$(dirname "$ETC")" && { for r in $(roles); do apply_role "$r"; done; g6_apply_all; }; }
 cleanup(){ journalctl --vacuum-size=100M >/dev/null 2>&1; ls -1t "$BK"/*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f; ok "logs vacuumed to 100M, old backups pruned"; df -h / | tail -1; }
 update(){
   local v; v=${PEYVAND_VERSION:-$(ask "Version tag (latest ignores pre-releases)" latest)}
   PEYVAND_NO_MENU=1 PEYVAND_VERSION=$v bash <(curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.sh") || { err "update failed (GitHub blocked? use  peyvand-manager push  from the Exit)"; return 1; }
-  update_manager; for r in $(roles); do apply_role "$r"; done; ok "updated: $("$BIN" version)"
+  update_manager; for r in $(roles); do apply_role "$r"; done; g6_apply_all; ok "updated: $("$BIN" version)"
 }
 update_manager(){ local f; for f in peyvand-manager peyvand-tui; do
   curl -fsSL "https://raw.githubusercontent.com/$REPO/main/scripts/$f" -o "/tmp/$f" || continue
@@ -839,7 +839,8 @@ update_manager(){ local f; for f in peyvand-manager peyvand-tui; do
 logs(){ local r; r=$(roles | head -1); [ "$(roles | wc -l)" -gt 1 ] && r=$(lc "$(ask "Role" "$r")"); journalctl -u "peyvand-$r" -n 60 --no-pager -o cat; }
 svc(){ local r; r=$(lc "$(ask "Role" "$(roles | head -1)")"); systemctl "$1" "peyvand-$r" && ok "$1 peyvand-$r"; }
 uninstall(){ [ "$(ask 'Type YES to remove all peyvand services and config')" = YES ] || return
-  backup; for r in exit entry bridge; do systemctl disable --now "peyvand-$r" 2>/dev/null; rm -f "$UNIT/peyvand-$r.service"; done
+  backup; local n; for n in $(g6_names); do "$BIN" g6 remove "$n" >/dev/null 2>&1 || warn "could not remove IPv6 link $n"; done
+  for r in exit entry bridge; do systemctl disable --now "peyvand-$r" 2>/dev/null; rm -f "$UNIT/peyvand-$r.service"; done
   rm -f /etc/cron.d/peyvand-ktime /usr/local/bin/ktime; rm -rf "$ETC"; systemctl daemon-reload; ok "removed (binary kept at $BIN, backup in $BK)"; }
 
 # ---------- Pro UI & Menus (v0.30.0 - Double-Line Frame + Dual-Panel, ASCII source) ----------
@@ -880,13 +881,34 @@ vis_len(){
   echo "${#plain}"
 }
 
-# Print left-aligned text padded to exact visible width $2 (truncates plain text if overflow)
+# Truncate ANSI-colored text to exact visible width $2 while preserving colors
+trunc_ansi(){
+  local s="$1" max="$2" out="" vis=0 esc
+  local keep=$((max > 2 ? max - 2 : max))
+  while [ -n "$s" ] && [ "$vis" -lt "$keep" ]; do
+    if [[ "$s" =~ ^($'\x1b'\[[0-9;]*m) ]]; then
+      esc="${BASH_REMATCH[1]}"
+      out+="$esc"
+      s="${s:${#esc}}"
+    else
+      out+="${s:0:1}"
+      s="${s:1}"
+      vis=$((vis + 1))
+    fi
+  done
+  if [ "$max" -gt 2 ]; then
+    printf '%s..%s' "$out" "${c_0}"
+  else
+    printf '%s%s' "$out" "${c_0}"
+  fi
+}
+
+# Print left-aligned text padded to exact visible width $2 (ANSI-safe truncation if overflow)
 pad_vis(){
   local txt="$1" w="$2" len pad
   len=$(vis_len "$txt")
   if [ "$len" -gt "$w" ]; then
-    local plain; plain=$(strip_ansi "$txt")
-    printf '%s' "${plain:0:$w}"
+    trunc_ansi "$txt" "$w"
     return
   fi
   pad=$((w - len))
@@ -975,6 +997,12 @@ net_forensics_badge(){
 
 # Active submenu box width (76 inner cols = 78 total cols -> fits 80-col terminals with airy padding)
 SUB_W=76
+sync_sub_w(){
+  local c; c=$(term_cols)
+  SUB_W=$((c - 4))
+  [ "$SUB_W" -gt 114 ] && SUB_W=114
+  [ "$SUB_W" -lt 76 ] && SUB_W=76
+}
 item(){
   box_row "$SUB_W" ""
   if [ "$1" = "0" ]; then
@@ -992,6 +1020,7 @@ section(){
 }
 header(){
   [ -t 1 ] && clear 2>/dev/null || true
+  sync_sub_w
   refresh_live_metrics
   local v host_s badge line="" r
   v=$("$BIN" version 2>/dev/null | head -1)
@@ -1022,7 +1051,7 @@ footer(){
   box_row "$SUB_W" ""
   box_bot "$SUB_W"
 }
-choice(){ local v; read -rp "$(printf '\n  %sEnter your choice%s %s: ' "$c_w" "$c_0" "${1:-}")" v; lc "$(trim "$v")"; }
+choice(){ local v=""; read -rp "$(printf '\n  %sEnter your choice%s %s: ' "$c_w" "$c_0" "${1:-}")" v || [ -n "$v" ] || { echo 0; return 0; }; lc "$(trim "$v")"; }
 role_pick(){ local n; n=$(roles | wc -l); [ "$n" = 0 ] && { warn "set up a role first (no exit/entry/bridge .conf in $ETC)" >&2; return 1; }
   [ "$n" = 1 ] && { roles; return 0; }; lc "$(ask "Role ($(roles | xargs))" "$(roles | head -1)")"; }
 
@@ -1039,6 +1068,7 @@ render_main_menu(){
   [ -t 1 ] && clear 2>/dev/null || true
   refresh_live_metrics
   local cols; cols=$(term_cols)
+  sync_sub_w
   local v host_s badge roles_s="" r
   v=$("$BIN" version 2>/dev/null | head -1)
   host_s=$(hostname -s 2>/dev/null || hostname 2>/dev/null)
@@ -1081,8 +1111,12 @@ render_main_menu(){
   fi
 
   if [ "$cols" -ge 116 ]; then
-    # ===== WIDE DUAL-PANEL AIRY LAYOUT (59 + 1 + 54 = 114 inner, 116 total) =====
-    local lw=59 rw=54 full=114
+    # ===== WIDE DUAL-PANEL AIRY LAYOUT (scales dynamically up to 136 inner cols) =====
+    local full=$((cols - 4))
+    [ "$full" -gt 136 ] && full=136
+    [ "$full" -lt 114 ] && full=114
+    local lw=$(( (full - 1) * 54 / 100 ))
+    local rw=$(( full - 1 - lw ))
     box_split_top "$lw" "$rw"
     box_split_row "$lw" "$rw" \
       "${c_R}  P E Y V A N D   -   Peyvand Tunnel${c_0}" \
@@ -1182,7 +1216,7 @@ render_main_menu(){
     box_split_row "$lw" "$rw" "" ""
 
     box_split_to_full "$lw" "$rw"
-    box_row "$full" "$(printf " %skeys:%s e=exit  i=iran  l=ltm  s=sbsx  f=filter  a=intel  c=catalog  t=tui     %sgithub.com/%s%s" "${c_w}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
+    box_row "$full" "$(printf " %skeys:%s e=exit  i=iran  l=ltm  s=sbsx  f=filter  a=intel  g=ipv6  c=catalog  t=tui     %sgithub.com/%s%s" "${c_w}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
     box_bot "$full"
   else
     # ===== COMPACT SINGLE-PANEL AIRY LAYOUT (76 inner cols = 78 total) =====
@@ -1207,7 +1241,7 @@ render_main_menu(){
     box_row "$SUB_W" "$(printf " %stunnel%s %s" "${c_d}" "${c_0}" "${ex_s:0:60}")"
     box_row "$SUB_W" "$(printf " %sresult%s %s" "${c_d}" "${c_0}" "${result_s:0:56}")"
     box_mid "$SUB_W"
-    box_row "$SUB_W" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx f=filter c=catalog t=tui   %st.me/nullroutedev%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
+    box_row "$SUB_W" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx g=ipv6 f=filter c=catalog t=tui   %st.me/nullroutedev%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
     footer
   fi
 }
@@ -2132,15 +2166,17 @@ menu_tunnel_suite(){ while true; do header "Peyvand Tunneling Suite"
   item 5 "Kernel Ops Doctor/Tune"   "BBR, fq qdisc, MTU probing, rp_filter"
   section "CARRIERS & ENGINES"
   item 6 "GRE Wraps & /30 Pair"     "direct, wss, 6to4, 4in6 + Path MTU"
-  item 7 "Spoof + WireGuard"        "generate configs, spf1_ bundle, status"
+  item 7 "Spoof + WireGuard status"  "configure with: peyvand spoof (CLI)"
   item 8 "FRP / Backhaul Setup"     "iran/foreign/from-bundle (hsh1_/bh1_)"
-  item 9 "Xray REALITY / SSH Fwd"   "keygen, VLESS JSON, SSH lock-key"
+  item 9 "Xray REALITY keygen"      "VLESS/SSH: peyvand xray | sshfwd"
   item 10 "Live Carrier Swap"       "swap active exit URI or build bundle"
   item 11 "Cluster Hub Mesh & LB"   "hc1_ join code, hub-fwd, nft LB"
   item 12 "Harsh-Network Micro-NLP" "status or switch shadow / active"
+  item 13 "IPv6 GRE + FRP"          "link, FRP, autopilot candidate"
   item 0 "Back"                     ""
   footer
-  case $(choice "[0-12]") in
+  case $(choice "[0-13]") in
+    13) menu_g6; continue;;
     1) "$BIN" health || true;;
     2) read -rp "  mode [status|auto|gre|public]: " m
        case "${m:-status}" in status) "$BIN" dial status || true;;
@@ -2182,7 +2218,10 @@ menu_tunnel_suite(){ while true; do header "Peyvand Tunneling Suite"
        esac ;;
     7) "$BIN" spoof status || true;;
     8) read -rp "  Paste hsh1_/bh1_/gh1_ bundle (empty to skip): " b
-       [ -n "$b" ] && "$BIN" setup from-bundle "$b" --plan;;
+       if [ -n "$b" ] && "$BIN" setup from-bundle "$b" --plan; then
+         read -rp "  Apply this plan on THIS server now? [y/N]: " yn
+         [ "$(lc "$yn")" = y ] && { "$BIN" setup from-bundle "$b" || err "apply failed"; }
+       fi;;
     9) "$BIN" xray keygen;;
     10) read -rp "  Target exit URI or 'auto': " tgt
         [ -n "$tgt" ] && "$BIN" carrier swap "$tgt" || true;;
@@ -2191,6 +2230,83 @@ menu_tunnel_suite(){ while true; do header "Peyvand Tunneling Suite"
     12) "$BIN" harsh-nlp status 2>/dev/null || "$BIN" harsh-nlp eval --mode shadow
         read -rp "  Switch live mode [shadow|active|skip]: " nm
         case "$nm" in shadow|active) "$BIN" harsh-nlp mode "$nm" || true;; esac;;
+    0|b|"") return;; *) warn "unknown choice";;
+  esac; pause; done; }
+
+# ---------- IPv6 GRE + FRP (peyvand g6) ----------
+FRP_VER="${PEYVAND_FRP_VERSION:-0.72.1}"
+FRP_SHA_amd64=2cd1ea94ad059d457d52a74a5346fa7807ed196187405e834f5547df20ee4394
+FRP_SHA_arm64=3e871c34999cc25a20078fe3ccd3e58c6bdd339abe7a07320c5431cb08f0ce2d
+install_frp(){
+  local arch name url dir src want
+  case $(uname -m) in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) err "unsupported CPU $(uname -m)"; return 1;; esac
+  name="frp_${FRP_VER}_linux_$arch"; url="https://github.com/fatedier/frp/releases/download/v$FRP_VER"
+  src=$(ask "Path of a local $name.tar.gz (empty = download from GitHub)" "")
+  dir=$(mktemp -d) || return 1
+  if [ -n "$src" ]; then cp "$src" "$dir/$name.tar.gz" || { rm -rf "$dir"; return 1; }
+  else curl -fsSL -m 300 -o "$dir/$name.tar.gz" "$url/$name.tar.gz" || { err "download failed (GitHub blocked? copy the file here and give its path)"; rm -rf "$dir"; return 1; }
+  fi
+  want=""
+  if [ "$FRP_VER" = 0.72.1 ]; then want="FRP_SHA_$arch"; want="${!want}"
+  else want=$(curl -fsSL -m 60 "$url/frp_sha256_checksums.txt" | awk -v f="$name.tar.gz" '$2==f{print $1}'); fi
+  if [ -z "$want" ] || [ "$(sha256sum "$dir/$name.tar.gz" | cut -d' ' -f1)" != "$want" ]; then
+    err "checksum mismatch or unknown: FRP not installed"; rm -rf "$dir"; return 1; fi
+  if tar -xzf "$dir/$name.tar.gz" -C "$dir" && install -m755 "$dir/$name/frps" "$dir/$name/frpc" /usr/local/bin/; then
+    ok "FRP $FRP_VER installed in /usr/local/bin"; rm -rf "$dir"
+  else err "install failed"; rm -rf "$dir"; return 1; fi
+}
+
+g6_names(){ local f; for f in "$ETC"/g6/*.conf; do [ -f "$f" ] && basename "$f" .conf; done; return 0; }
+
+g6_apply_all(){ local n; for n in $(g6_names); do "$BIN" g6 apply "$n" >/dev/null || warn "IPv6 link $n not restored (run: peyvand g6 apply $n)"; done; return 0; }
+
+g6_add_to_pool(){
+  local name f id port cur cand
+  has_role entry || { warn "run this on the Iran server (Entry role required)"; return 1; }
+  name=$(ask "Link name" "$(g6_names | head -1)"); f="$ETC/g6/$name.conf"
+  [[ "$name" =~ ^[a-z0-9]{1,8}$ ]] && [ -f "$f" ] || { warn "no such link"; return 1; }
+  id=$(sed -n 's/^bundle=//p' "$f" | cut -d_ -f5)
+  [[ "$id" =~ ^[0-9]+$ ]] || { warn "damaged link config"; return 1; }
+  cur=$(conf_get entry EXIT)
+  port=$(ask "TCP port of the foreign Peyvand Exit" "$(strip_uri_port "${cur:-:443}")")
+  [[ "$port" =~ ^[0-9]+$ ]] || { warn "bad port"; return 1; }
+  cand="10.66.$id.2:$port"
+  [[ ",$cur," == *",$cand,"* ]] && { ok "already in the pool: $cand"; return 0; }
+  conf_set entry EXIT "${cur:+$cur,}$cand" && ok "added $cand: autopilot can now move the tunnel onto IPv6" && apply_role entry
+}
+
+menu_g6(){ while true; do header "IPv6 GRE + FRP"
+  section "FOR SERVERS WHOSE IPv4 IS FILTERED WHILE IPv6 PASSES"
+  item 1 "Set up IRAN side"         "creates the link, prints a join string"
+  item 2 "Join on FOREIGN side"     "paste the join string"
+  item 3 "Status"                   "link, inner peer, FRP"
+  item 4 "IPv6 Doctor"              "addresses, ping, usable MTU"
+  item 5 "Add link to Entry pool"   "autopilot candidate (Iran)"
+  item 6 "Install FRP"              "official release, SHA-256 checked"
+  item 7 "Remove a link"            ""
+  item 8 "Show join string"         "print it again (Iran)"
+  item 0 "Back"                     ""
+  footer
+  local l r ports b n
+  case $(choice "[0-8]") in
+    1) l=$(ask "This (Iran) server IPv6" ""); r=$(ask "Foreign server IPv6" "")
+       n=$(ask "Link name (a-z 0-9)" "main")
+       ports=""; [[ "$n" =~ ^[a-z0-9]{1,8}$ ]] && ports=$(sed -n 's/^bundle=//p' "$ETC/g6/$n.conf" 2>/dev/null | cut -d_ -f9)
+       ports=$(ask "User ports carried by FRP (443,2083 | none = link only)" "${ports:-443}")
+       if [ -n "$l" ] && [ -n "$r" ]; then "$BIN" g6 iran --local6 "$l" --remote6 "$r" --ports "$ports" --name "$n" || err "setup failed"
+       else warn "both IPv6 addresses are required"; fi;;
+    2) b=$(ask "Paste the g62_ string" "")
+       [ -n "$b" ] && { "$BIN" g6 join "$b" || err "join failed"; };;
+    3) "$BIN" g6 status || true;;
+    4) l=$(ask "This server IPv6 (empty = list only)" ""); r=""
+       [ -n "$l" ] && r=$(ask "Other server IPv6" "")
+       if [ -n "$r" ]; then "$BIN" g6 doctor --local6 "$l" --remote6 "$r" || true; else "$BIN" g6 doctor || true; fi;;
+    5) g6_add_to_pool;;
+    6) install_frp;;
+    7) n=$(ask "Link name to remove" "")
+       [ -n "$n" ] && { "$BIN" g6 remove "$n" || err "remove failed"; };;
+    8) n=$(ask "Link name" "$(g6_names | head -1)")
+       [ -n "$n" ] && { "$BIN" g6 show "$n" || err "no join string"; };;
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
@@ -2261,7 +2377,8 @@ menu_role_config(){
     fi
     echo
     echo "  s) set key   u) unset key   e) runtime env   a) apply/restart   p) validate config   N) edit listed key   b) back"
-    case $(choice) in
+    local pick; pick=$(choice)
+    case "$pick" in
       s|set)
         key=$(ask "Key (A-Z, _; e.g. EXIT, SOCKS, AUTOPILOT_DOWN)" ""); key=$(lc "$key"); key=$(tr '[:lower:]' '[:upper:]' <<<"$key")
         val=$(ask "Value" "$(conf_get "$r" "$key")"); conf_set "$r" "$key" "$val" && ok "set $r.$key" ;;
@@ -2273,8 +2390,8 @@ menu_role_config(){
       p) conf_valid "$f" && ok "config syntax valid" || warn "config syntax invalid" ;;
       b|back|0|q) return 0 ;;
       [1-9]*)
-        key=$(sed -n "${choice}p" <<<"$keys")
-        if [ -z "$key" ]; then warn "no key $choice"; else
+        key=""; [[ "$pick" =~ ^[0-9]+$ ]] && key=$(sed -n "${pick}p" <<<"$keys")
+        if [ -z "$key" ]; then warn "no key $pick"; else
           val=$(ask "Value for $key" "$(conf_get "$r" "$key")")
           conf_set "$r" "$key" "$val" && ok "set $r.$key"
         fi ;;
@@ -2298,7 +2415,7 @@ PEYVAND_CAMO_TRANSPLANT PEYVAND_BOND_MODE PEYVAND_FEC PEYVAND_UDP_WINDOW PEYVAND
 PEYVAND_FNT_LISTEN PEYVAND_FNT_PPS PEYVAND_FNT_RTO_MS PEYVAND_FNT_K PEYVAND_FNT_PAD
 PEYVAND_GOST_BIN PEYVAND_GOST_BIN_PATH PEYVAND_GOST_TOKEN PEYVAND_GOST_RELAY_TRANSPORTS PEYVAND_GOST_RELAY_ADDRS
 FRP_ADVANCED_ADDRS PEYVAND_FRP_SERVER_NAME PEYVAND_FRP_HOST_HEADER PEYVAND_FRP_CDN PEYVAND_FRP_COMPRESSION
-PEYVAND_FRP_ENCRYPTION PEYVAND_FRP_PROXY_PROTOCOL_V2 PEYVAND_FRP_NAT_HOLE_STUN_SERVER
+PEYVAND_FRP_ENCRYPTION PEYVAND_FRP_TCPMUX PEYVAND_AUTOPILOT_SAMPLES PEYVAND_AUTOPILOT_DATA_KIB PEYVAND_DIAL_GAP_MS PEYVAND_FRP_PROXY_PROTOCOL_V2 PEYVAND_FRP_NAT_HOLE_STUN_SERVER
 PEYVAND_AUTOPILOT_BROWNOUT PEYVAND_AUTOPILOT_ROTATE PEYVAND_AUTOPILOT_SPARE PEYVAND_AUTOPILOT_STATE
 PEYVAND_AUTO_VANGUARD PEYVAND_BADSABA_ZONE PEYVAND_BADSABA_TARGET PEYVAND_ALERT_TELEGRAM PEYVAND_ALERT_WEBHOOK
 PEYVAND_ALERT_PROXY PEYVAND_CENSOR_ALERT_COOLDOWN_SECS PEYVAND_AUTO_PROBE_GOODPUT_TARGET PEYVAND_AUTO_PROBE_GOODPUT_HOST
@@ -2592,7 +2709,7 @@ menu_advanced(){ while true; do header "Complete Feature Console - no manual edi
     12) menu_role_config;;
     13) menu_cli_runner;;
     14) menu_optimize;;
-    0|b|q) return;; *) warn unknown;;
+    0|b|q|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
 cli_help(){ cat <<EOF
@@ -2603,7 +2720,7 @@ cli_help(){ cat <<EOF
     peyvand-manager peyvand-gost-relay <transport> [--listen ADDR] [--apply]
     peyvand-manager frp-advanced <frp-quic|frp-wss-cdn|frp-kcp-turbo|frp-tcpmux-sni|frp-xtcp|frp-sudp|frp-stealth-tls>
     peyvand-manager catalog | censor | sbsx | intel | ltm
-    peyvand-manager suite | logs | fix-clock | tune | backup | restore FILE
+    peyvand-manager suite | g6 | logs | fix-clock | tune | backup | restore FILE
     peyvand-manager update | update-manager | cleanup | version
 EOF
 }
@@ -2621,6 +2738,7 @@ menu(){
       7|a) menu_intel; continue;;
       8|l|ltm) menu_ltm; continue;;
       9|ts|suite) menu_tunnel_suite; continue;;
+      g|g6) menu_g6; continue;;
       10) menu_manage; continue;;
       11) menu_optimize; continue;;
       12) menu_advanced; continue;;
@@ -2655,9 +2773,10 @@ case "$(lc "${1:-menu}")" in
   update) update;; update-manager) update_manager;; backup) backup;; restore) shift; restore "${1:-}";;
   tune) tune;; tune-revert) tune_revert;; tune-status) sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc;;
   suite|ts) menu_tunnel_suite;;
+  g6) menu_g6;;
   sbsx) menu_sbsx;;
   ltm|tunnels) menu_ltm;;
   intel) menu_intel;;
   cleanup) cleanup;; version) echo "peyvand-manager $VERSION_MGR";;
-  *) echo "usage: peyvand-manager [menu|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|tune|backup|update]"; exit 2;;
+  *) echo "usage: peyvand-manager [menu|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|tune|backup|update]"; exit 2;;
 esac

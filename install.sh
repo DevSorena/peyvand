@@ -216,7 +216,7 @@ build_from_source() {
   fi
   RESOLVED_COMMIT="$(git -C "$TMP/src" rev-parse HEAD 2>/dev/null || true)"
   TRUST_STATUS="source-build-locked"
-  ( cd "$TMP/src" && { [ -f Cargo.lock ] || cargo generate-lockfile; } && cargo build --release --locked )
+  ( cd "$TMP/src" && { [ -f Cargo.lock ] || cargo generate-lockfile; } && cargo build --release --locked --features full )
   mkdir -p "$TMP/out"
   cp "$TMP/src/target/release/peyvand" "$TMP/out/"
   for f in peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do

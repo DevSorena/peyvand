@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/DevSorena/peyvand)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/DevSorena/peyvand)](https://github.com/DevSorena/peyvand/stargazers)
 
-آخرین نسخه: **v0.48.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
+آخرین نسخه: **v0.49.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
 
 </div>
 
@@ -34,6 +34,15 @@
 ```
 
 نقش سوم اختیاری است: **Bridge**، فقط وقتی ایران مستقیم به خارج نمی‌رسد.
+
+## تازه‌های v0.49.0
+
+- **تانل IPv6 GRE + FRP داخل خود باینری:** دستور `peyvand g6` (iran/join/show/apply/status/doctor/remove) حالا در سورس اصلی است؛ لینک GRE6 با آدرس داخلی 10.66.x و FRP با tcpMux خاموش.
+- **پروب یخ‌زدگی مستقل:** `peyvand freeze-probe HOST:PORT` با ۶۴ کیلوبایت دادهٔ واقعی در هر دو جهت، نقطهٔ دقیق توقف داده را گزارش می‌کند؛ سمت مقابل با `peyvand freeze-serve` اجرا می‌شود.
+- **تشخیص ECH:** `peyvand ech-check DOMAIN` بررسی می‌کند دامنه در رکورد HTTPS خود کانفیگ ECH منتشر کرده یا نه (پنهان شدن SNI از DPI).
+- **تست فرگمنت ClientHello:** `peyvand frag-test HOST:PORT --sni NAME` نشان می‌دهد شکستن هندشیک TLS داخل SNI فیلتر را دور می‌زند یا نه.
+- **برنامهٔ پرش پورت UDP:** `peyvand hop-plan --secret HEX` جدول قطعی پرش پورت را از راز مشترک می‌سازد تا دو سمت بدون سیگنال اضافه هماهنگ باشند.
+- **رفع باگ:** دستور ناشناخته دیگر با کد خروج صفر موفق نشان داده نمی‌شود و `--help` واقعی اضافه شد؛ ناهماهنگی نسخهٔ باینری/منیجر رفع و نصب از سورس با `--features full` هماهنگ شد.
 
 ## تازه‌های v0.48.0
 
@@ -287,7 +296,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DevSorena/peyvand/main/insta
 peyvand-manager
 ```
 
-Then run the Setup Wizard from the manager menu. Latest release: [v0.48.0](https://github.com/DevSorena/peyvand/releases/tag/v0.48.0). License: MIT.
+Then run the Setup Wizard from the manager menu. Latest release: [v0.49.0](https://github.com/DevSorena/peyvand/releases/tag/v0.49.0). License: MIT.
 
 ---
 

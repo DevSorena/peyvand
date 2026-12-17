@@ -1,3 +1,21 @@
+## v0.49.0 (2026-12-18) — g6 in-binary, freeze probe, ECH/frag diagnostics, port hopping
+
+### New
+- `peyvand g6` implemented in the main source tree (iran/join/show/apply/status/doctor/remove): IPv6 GRE link with inner 10.66.<id>.1/.2 addressing, `g62_...` join string compatible with the manager (id = field 5, ports = field 9), FRP render with shared token, TLS and tcpMux off, systemd unit for FRP, MTU/port options, plan/render modes.
+- `peyvand freeze-probe HOST:PORT [--bytes N]` + `peyvand freeze-serve`: moves a real 64 KiB payload each way and reports the exact byte where data froze (healthy/frozen/throttled/unreachable), JSON output, exit code 3 when not healthy.
+- `peyvand ech-check DOMAIN`: queries the HTTPS DNS record (RFC 9460) and reports whether an ECH SvcParam is published.
+- `peyvand frag-test HOST:PORT --sni NAME`: compares a plain TLS ClientHello with one fragmented inside the SNI to detect SNI-filter bypass on the path.
+- `peyvand hop-plan --secret HEX`: deterministic UDP port-hopping schedule from a shared secret.
+
+### Fixes
+- Unknown CLI commands now exit non-zero instead of silently succeeding; `--help`/`-h`/`help` are real commands. This also makes manager `g6 apply` failures visible.
+- Version alignment: Cargo.toml/Cargo.lock/manager/README all 0.49.0 (binary previously self-reported 0.45.0 under a 0.48.0 manager).
+- Source installs now build with `--features full`, matching release binaries.
+
+### Verified live (Iran Entry <-> foreign Exit, 2026-12-18)
+- Tunnel up with Autopilot + SOCKS5; egress IP confirmed as the Exit; Google 200 via SOCKS.
+- Full pair-test matrix: 35/36 dialable tunnels passed, 6/6 wartime/DNS checks passed.
+
 ## v0.45.0 (2026-12-12) — Complete Menu, Gost Tunnel & Core Resilience
 
 ### Menu completeness

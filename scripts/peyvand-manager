@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.48.0"
+VERSION_MGR="0.49.0"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"

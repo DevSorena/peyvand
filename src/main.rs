@@ -1,7 +1,7 @@
 use peyvand::{
     alerts, autopilot, backup, bootstrap, brain, bridge, covert_pulse, entropy_guard, mirage_edge, siphon, spectral_shape, world_oracle, camo, carrier_swap, cluster_lb, cluster_mesh, dial_route,
     engines, entry, exit, fleet, forward, harsh_nlp, kani_nlp, l3, l3_wraps, link, ltm, node_cluster,
-    ops_suite, pathtest, pool, rescue, revpath, setup_bundle, spoof_carrier, sshfwd, stats, sysrun,
+    freeze, g6, netdiag, ops_suite, pathtest, pool, rescue, revpath, setup_bundle, spoof_carrier, sshfwd, stats, sysrun,
     tgbot, transport, transport_engine, util, xray_engine,
 };
 use peyvand::intelligence::{simulate_packet_twin, AdaptiveExperimentManager, CalibrationExample, DigitalTwinConfig, HardResourceBudget, NetworkSample, RiskCalibrator, TwinScenario};
@@ -219,6 +219,14 @@ fn usage() {
   peyvand calibrate-risk <TR> <HO> <O> fit Platt risk calibrator artifact
   peyvand promote-nlp-candidate <HO>   evaluate & promote staged NLP candidate artifact
   peyvand transports                   list registered carriers & capabilities
+  peyvand g6 iran|join|show|apply|status|doctor|remove
+                                        IPv6 GRE + FRP link (IPv4 filtered, IPv6 open)
+  peyvand freeze-probe HOST:PORT [--bytes N]   post-handshake freeze test (64KiB echo)
+  peyvand freeze-serve [ADDR]          echo server for freeze-probe
+  peyvand ech-check DOMAIN             ECH config in HTTPS DNS record?
+  peyvand frag-test HOST:PORT --sni NAME   TLS ClientHello fragmentation vs SNI filter
+  peyvand hop-plan --secret HEX [--base N --count N --window SECS]
+                                        deterministic UDP port-hopping schedule
   peyvand verify-config <FILE> <KEY>   verify SignedConfig HMAC & anti-rollback revision
 
   peyvand exit   --listen ADDR [--udp-listen ADDR] [--sbsx-listen ADDR] [--ktunnel-listen ADDR]
@@ -2149,7 +2157,176 @@ action:     {}",
                 println!("installed {} at {}", out.service_name, out.config_path);
             }
         }
-        "version" | "--version" => println!("peyvand {}", env!("CARGO_PKG_VERSION")),
+        "g6" => {
+            let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("");
+            match sub {
+                "iran" => {
+                    let local6: std::net::Ipv6Addr = a.req("local6")?.parse().context("invalid --local6")?;
+                    let remote6: std::net::Ipv6Addr = a.req("remote6")?.parse().context("invalid --remote6")?;
+                    let name = a.get("name").unwrap_or_else(|| "main".into());
+                    if !g6::valid_name(&name) { bail!("--name must be 1-8 chars a-z0-9"); }
+                    let ports = g6::parse_ports(&a.get("ports").unwrap_or_else(|| "443".into()))?;
+                    let mtu = match a.get("mtu").as_deref() {
+                        None | Some("auto") => g6::DEFAULT_MTU,
+                        Some(v) => v.parse().context("invalid --mtu")?,
+                    };
+                    let existing = g6::load_link(&name).ok();
+                    let id = a.get("id").and_then(|v| v.parse().ok())
+                        .or_else(|| existing.as_ref().map(|l| l.id))
+                        .unwrap_or(1);
+                    let secret = if a.flag("new-secret") || existing.is_none() {
+                        util::hex(&util::rand_bytes::<16>())
+                    } else {
+                        existing.as_ref().unwrap().secret.clone()
+                    };
+                    let link = g6::G6Link {
+                        name, local6, remote6, id, mtu,
+                        frp_port: a.num("frp-port", g6::DEFAULT_FRP_PORT as usize) as u16,
+                        secret, ports, role: "iran".into(),
+                    };
+                    if a.flag("plan") {
+                        for c in g6::apply_commands(&link) { println!("{}", c.join(" ")); }
+                        println!("join: {}", link.bundle());
+                    } else if let Some(dir) = a.get("render") {
+                        std::fs::create_dir_all(&dir)?;
+                        std::fs::write(format!("{dir}/frps.toml"), g6::frp_config(&link, "127.0.0.1"))?;
+                        println!("rendered {dir}/frps.toml");
+                        println!("join: {}", link.bundle());
+                    } else {
+                        let path = g6::save_link(&link)?;
+                        g6::apply_link(&link, "127.0.0.1")?;
+                        println!("g6 link '{}' up: {} <-> {} inner {} <-> {}", link.name, link.local6, link.remote6, link.inner_local(), link.inner_peer());
+                        println!("config: {}", path.display());
+                        println!("Paste this on the FOREIGN server:");
+                        println!("  peyvand g6 join {}", link.bundle());
+                    }
+                }
+                "join" => {
+                    let bundle = argv.get(2).context("usage: peyvand g6 join g62_...")?;
+                    let mut link = g6::parse_bundle(bundle)?;
+                    link.role = "foreign".into();
+                    std::mem::swap(&mut link.local6, &mut link.remote6);
+                    let target = a.get("target").unwrap_or_else(|| "127.0.0.1".into());
+                    if a.flag("plan") {
+                        for c in g6::apply_commands(&link) { println!("{}", c.join(" ")); }
+                    } else {
+                        // Save with bundle in original orientation.
+                        let mut saved = link.clone();
+                        std::mem::swap(&mut saved.local6, &mut saved.remote6);
+                        g6::save_link(&saved)?;
+                        g6::apply_link(&link, &target)?;
+                        println!("g6 link '{}' joined: inner {} <-> {}", link.name, link.inner_local(), link.inner_peer());
+                    }
+                }
+                "show" => {
+                    let name = argv.get(2).context("usage: peyvand g6 show NAME")?;
+                    let link = g6::load_link(name)?;
+                    let mut orig = link.clone();
+                    if orig.role == "foreign" { std::mem::swap(&mut orig.local6, &mut orig.remote6); }
+                    println!("{}", orig.bundle());
+                }
+                "apply" => {
+                    let name = argv.get(2).context("usage: peyvand g6 apply NAME")?;
+                    let link = g6::load_link(name)?;
+                    g6::apply_link(&link, "127.0.0.1")?;
+                    println!("g6 link '{name}' applied");
+                }
+                "status" => {
+                    let names = match argv.get(2) {
+                        Some(n) => vec![n.clone()],
+                        None => g6::list_links(),
+                    };
+                    if names.is_empty() { println!("no g6 links configured"); }
+                    for name in names {
+                        match g6::load_link(&name) {
+                            Ok(link) => println!(
+                                "{} role={} iface={} up={} inner={} peer={} ports={:?}",
+                                link.name, link.role, link.iface(), g6::iface_up(&link.iface()),
+                                link.inner_local(), link.inner_peer(), link.ports
+                            ),
+                            Err(e) => println!("{name}: {e}"),
+                        }
+                    }
+                }
+                "doctor" => {
+                    println!("IPv6 addresses on this host:");
+                    if let Ok(out) = std::process::Command::new("ip").args(["-6", "-brief", "addr"]).output() {
+                        print!("{}", String::from_utf8_lossy(&out.stdout));
+                    }
+                    if let (Some(l), Some(r)) = (a.get("local6"), a.get("remote6")) {
+                        let remote: std::net::Ipv6Addr = r.parse().context("invalid --remote6")?;
+                        println!("local6={l} remote6={r}");
+                        match g6::ping6(&remote, 3) {
+                            Some(avg) => println!("ping6 avg {avg:.1} ms: IPv6 path OK"),
+                            None => println!("ping6 failed: IPv6 path blocked or peer down"),
+                        }
+                    }
+                    println!("links: {:?}", g6::list_links());
+                }
+                "remove" => {
+                    let name = argv.get(2).context("usage: peyvand g6 remove NAME")?;
+                    g6::remove_link(name)?;
+                    println!("g6 link '{name}' removed");
+                }
+                _ => {
+                    eprintln!("peyvand g6 - IPv6 GRE link with optional FRP");
+                    eprintln!("  iran --local6 A --remote6 B [--ports 443,2083|none] [--name main] [--mtu auto] [--id N] [--frp-port 7600] [--new-secret] [--plan | --render DIR]");
+                    eprintln!("  join g62_... [--target 127.0.0.1] [--plan]");
+                    eprintln!("  show NAME | apply NAME");
+                    eprintln!("  status [NAME] | doctor [--local6 A --remote6 B] | remove NAME");
+                    if !sub.is_empty() && sub != "--help" && sub != "-h" {
+                        bail!("unknown g6 subcommand '{sub}'");
+                    }
+                }
+            }
+        }
+        "freeze-serve" => {
+            let addr = argv.get(1).cloned().unwrap_or_else(|| "0.0.0.0:29450".into());
+            freeze::serve(&addr)?;
+        }
+        "freeze-probe" => {
+            let addr = argv.get(1).context("usage: peyvand freeze-probe HOST:PORT [--bytes N] [--timeout-ms N]")?;
+            let total = a.num("bytes", freeze::DEFAULT_BYTES);
+            let timeout = Duration::from_millis(a.num("timeout-ms", 8000) as u64);
+            let report = freeze::probe(addr, total, timeout)?;
+            println!("{}", freeze::report_json(addr, &report));
+            if report.verdict != freeze::Verdict::Healthy {
+                std::process::exit(3);
+            }
+        }
+        "ech-check" => {
+            let domain = argv.get(1).context("usage: peyvand ech-check DOMAIN [--resolver 1.1.1.1:53]")?;
+            let resolver = a.get("resolver").unwrap_or_else(|| "1.1.1.1:53".into());
+            match netdiag::ech_check(domain, &resolver)? {
+                Some(true) => println!("{domain}: ECH config published (SNI can be hidden)"),
+                Some(false) => println!("{domain}: HTTPS record present, no ECH config"),
+                None => println!("{domain}: no HTTPS record found"),
+            }
+        }
+        "frag-test" => {
+            let addr = argv.get(1).context("usage: peyvand frag-test HOST:PORT --sni NAME")?;
+            let sni = a.req("sni")?;
+            let r = netdiag::frag_test(addr, &sni);
+            println!("{{\"addr\":\"{addr}\",\"sni\":\"{sni}\",\"plain_ok\":{},\"fragmented_ok\":{},\"split_at\":{}}}", r.plain_ok, r.fragmented_ok, r.split_at);
+            if r.fragmented_ok && !r.plain_ok {
+                println!("verdict: SNI filtering bypassed by fragmentation on this path");
+            } else if r.plain_ok {
+                println!("verdict: path passes plain ClientHello");
+            } else {
+                println!("verdict: both blocked (IP/port level filtering likely)");
+            }
+        }
+        "hop-plan" => {
+            let secret = netdiag::parse_secret_hex(&a.req("secret")?)?;
+            let base = a.num("base", 20000) as u16;
+            let count = a.num("count", 1000) as u16;
+            let window = a.num("window", 30) as u64;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+            for (i, (idx, port)) in netdiag::hop_schedule(&secret, base, count, window, now).iter().enumerate() {
+                println!("window {idx} port {port}{}", if i == 0 { " (current)" } else { "" });
+            }
+        }
+        "version" | "--version" | "-V" => println!("peyvand {}", env!("CARGO_PKG_VERSION")),
         "exit" => {
             let allowed = a.pubkeys("allow")?;
             if allowed.is_empty() {
@@ -2398,7 +2575,8 @@ action:     {}",
                 l3::run_tun_not_supported().await?;
             }
         }
-        _ => usage(),
+        "--help" | "-h" | "help" => usage(),
+        other => { usage(); bail!("unknown command '{other}'"); }
     }
     Ok(())
 }

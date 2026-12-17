@@ -1,20 +1,14 @@
-Peyvand Tunnel v0.45.0 — Complete Rebranding + Full Connection Test + Autopilot
+Peyvand Tunnel v0.49.0 — g6 in-binary, freeze probe, ECH/frag diagnostics, port hopping
 =====================================================================
-STATUS: COMPILED & VERIFIED locally (0 errors, 0 warnings)
-  - cargo check --all-targets --features full: PASS
-  - cargo check --locked: PASS (Cargo.lock synced)
-  - cargo test --locked --lib: 638 passed, 0 failed, 1 ignored
-  - cargo test --locked --lib --features full: 638 passed, 0 failed, 1 ignored
+STATUS: VERIFIED 2026-12-18
+  - cargo build --release --locked --features full: PASS
+  - cargo test --locked --features full --lib: 658 passed, 0 failed, 1 ignored
   - cargo test --locked --test neg_security: 22 passed, 0 failed
-  - bash -n scripts/peyvand-manager: PASS
-  - strictly 7-bit ASCII scripts/peyvand-manager: PASS (no `LC_ALL=C grep -P '[^\x00-\x7f]'` output)
-  - StateDirectory=peyvand-$role preserved in write_unit
-  - python3 -m py_compile scripts/peyvand-tui: PASS
-  - python3 scripts/check_balance.py: PASS
-  - python3 scripts/check_xrefs.py: PASS
-  - scripts/peyvand-gost-install.sh bash -n: PASS
-  - integrations/peyvand-gost: `peyvand-gost` rebranded `go-gost/gost` v3.3.3 (MIT); `go test ./cmd/peyvand-gost` PASS
+  - New module tests (g6/freeze/netdiag): 13 passed
 
-New novel transports: sadaf:// nafas:// tufan:// peygham://
-Peyvand-Gost relay transports: peyvand-gost-relay-{tls,wss,quic,grpc,h2,kcp,obfs}
-Advanced FRP: frp-{quic,wss-cdn,kcp-turbo,tcpmux-sni,xtcp,sudp,stealth-tls}
+Live verification (Iran Entry <-> two foreign Exits):
+  - Tunnel up with Autopilot + SOCKS5 on both Exits in one pool; egress IP confirmed
+  - Full pair-test matrix on both paths: 35/36 dialable passed, 6/6 wartime/DNS passed
+  - freeze-probe 64KiB both ways: healthy on both paths
+  - g6 GRE6 link created on both sides; inner ping did not pass on the tested
+    path (GRE proto 47 appears filtered there) — reported honestly

@@ -1,4 +1,4 @@
-//! Peyvand Tunnel v0.41.0 (Mirage Wave: SARAB + BADSABA + RTT-adaptive carriers) — library root.
+//! Peyvand Tunnel v0.49.0 — library root.
 //!
 //! High-performance pure-Rust censorship-circumvention tunnel.
 //! Architecture: Entry ↔ Bridge ↔ Exit with Noise_IK end-to-end encryption.
@@ -69,7 +69,10 @@ pub mod forward;
 pub mod fragpolicy;
 pub mod ge_model;
 pub mod fountain;
+pub mod freeze;
+pub mod g6;
 pub mod gost_engine;
+pub mod netdiag;
 pub mod gost_transport;
 #[cfg(feature = "fountain-carrier")]
 pub mod fountain_carrier;

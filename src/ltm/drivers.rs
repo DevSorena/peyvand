@@ -37,12 +37,24 @@ pub fn validate_args(proto: &str, local: &str, remote: &str, my_ip: &str, peer_i
     use std::net::{IpAddr, Ipv4Addr};
     if proto != "wireguard" {
         local.parse::<IpAddr>().map_err(|_| anyhow!("local address '{local}' is not a valid IP"))?;
-        remote.parse::<IpAddr>().map_err(|_| anyhow!("remote address '{remote}' is not a valid IP"))?;
     }
-    let a: Ipv4Addr = my_ip.parse().map_err(|_| anyhow!("inner local IP '{my_ip}' is not a valid IPv4"))?;
-    let b: Ipv4Addr = peer_ip.parse().map_err(|_| anyhow!("inner peer IP '{peer_ip}' is not a valid IPv4"))?;
-    if a == b {
-        bail!("inner local and peer IP must differ (both are {a})");
+    // WireGuard needs a real endpoint too: the old flow hardcoded 0.0.0.0 and
+    // created a keyless, peerless interface that could never carry traffic.
+    remote.parse::<IpAddr>().map_err(|_| anyhow!("remote address '{remote}' is not a valid IP"))?;
+    if proto == "sit" {
+        // SIT encapsulates IPv6 (proto 41); an IPv4 inner address on a sit dev
+        // never forwards. Inner addressing is IPv6 (ULA is fine).
+        let a: std::net::Ipv6Addr = my_ip.parse().map_err(|_| anyhow!("sit inner local IP '{my_ip}' must be IPv6 (e.g. fd00:9903::1)"))?;
+        let b: std::net::Ipv6Addr = peer_ip.parse().map_err(|_| anyhow!("sit inner peer IP '{peer_ip}' must be IPv6 (e.g. fd00:9903::2)"))?;
+        if a == b {
+            bail!("inner local and peer IP must differ (both are {a})");
+        }
+    } else {
+        let a: Ipv4Addr = my_ip.parse().map_err(|_| anyhow!("inner local IP '{my_ip}' is not a valid IPv4"))?;
+        let b: Ipv4Addr = peer_ip.parse().map_err(|_| anyhow!("inner peer IP '{peer_ip}' is not a valid IPv4"))?;
+        if a == b {
+            bail!("inner local and peer IP must differ (both are {a})");
+        }
     }
     if !(576..=9000).contains(&mtu) {
         bail!("mtu {mtu} is out of range (576-9000)");
@@ -70,6 +82,7 @@ impl TunnelDriver {
         peer_ip: &str,
         mtu: u32,
         port: Option<u16>,
+        wg_peer_pubkey: Option<&str>,
     ) -> Result<()> {
         validate_args(proto, local_bind, remote_ip, my_ip, peer_ip, mtu)?;
         Self::ensure_modules();
@@ -80,7 +93,7 @@ impl TunnelDriver {
             "sit" => Self::setup_simple("sit", dev, local_bind, remote_ip, my_ip, peer_ip, mtu),
             "vxlan" => Self::setup_vxlan(dev, local_bind, remote_ip, my_ip, peer_ip, mtu, port.unwrap_or(4789)),
             "geneve" => Self::setup_geneve(dev, local_bind, remote_ip, my_ip, peer_ip, mtu, port.unwrap_or(6081)),
-            "wireguard" => Self::setup_wireguard(dev, my_ip, mtu),
+            "wireguard" => Self::setup_wireguard(dev, remote_ip, my_ip, peer_ip, mtu, port.unwrap_or(51820), wg_peer_pubkey),
             "l2tp" => Self::setup_l2tp(dev, local_bind, remote_ip, my_ip, peer_ip, mtu, port.unwrap_or(5000)),
             other => bail!("unsupported protocol: {other}"),
         }
@@ -92,11 +105,17 @@ impl TunnelDriver {
         Self::cleanup_interface(dev);
         run(&["ip", "link", "add", "name", dev, "type", kind, "local", local, "remote", remote])
             .with_context(|| format!("create {kind} {dev}"))?;
-        if kind != "gretap" {
+        if kind == "sit" {
+            run(&["ip", "-6", "addr", "add", &format!("{my_ip}/64"), "dev", dev])?;
+        } else {
+            // gretap included: without an inner address/route the peer is
+            // unaddressable (the old code skipped both for gretap only).
             run(&["ip", "addr", "add", &format!("{my_ip}/30"), "dev", dev])?;
         }
         run(&["ip", "link", "set", "dev", dev, "mtu", &mtu.to_string(), "up"])?;
-        if kind != "gretap" {
+        if kind == "sit" {
+            let _ = run_ok(&["ip", "-6", "route", "replace", &format!("{peer_ip}/128"), "dev", dev]);
+        } else {
             let _ = run_ok(&["ip", "route", "replace", &format!("{peer_ip}/32"), "dev", dev]);
         }
         Ok(())
@@ -132,12 +151,46 @@ impl TunnelDriver {
         Ok(())
     }
 
-    fn setup_wireguard(dev: &str, my_ip: &str, mtu: u32) -> Result<()> {
+    fn setup_wireguard(
+        dev: &str, remote: &str, my_ip: &str, peer_ip: &str, mtu: u32, port: u16,
+        wg_peer_pubkey: Option<&str>,
+    ) -> Result<()> {
+        let peer_pub = wg_peer_pubkey.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            anyhow!("wireguard needs the peer public key (create the tunnel in the manager and paste the peer's key); a keyless interface carries nothing")
+        })?;
         let _ = run_ok(&["modprobe", "wireguard"]);
+        // Private key lives beside tunnels.json (0600), generated once and
+        // reused across restores so the peer's configured pubkey stays valid.
+        let key_path = super::config::state_dir().join(format!("{dev}.key"));
+        if !key_path.exists() {
+            super::config::ensure_state_dir().context("create state dir")?;
+            let privkey = stdout(&["wg", "genkey"])
+                .ok_or_else(|| anyhow!("wg genkey failed (wireguard-tools installed?)"))?;
+            std::fs::write(&key_path, format!("{privkey}\n")).context("write wg private key")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+            }
+            if let Some(pubkey) = wg_pubkey_of(&key_path) {
+                println!("[*] WireGuard public key for {dev}: {pubkey}");
+                println!("    Give this key to the peer server when creating its wireguard tunnel.");
+            }
+        }
         Self::cleanup_interface(dev);
         run(&["ip", "link", "add", "dev", dev, "type", "wireguard"])?;
+        run(&[
+            "wg", "set", dev,
+            "private-key", &key_path.to_string_lossy(),
+            "listen-port", &port.to_string(),
+            "peer", peer_pub.trim(),
+            "endpoint", &format!("{remote}:{port}"),
+            "allowed-ips", &format!("{peer_ip}/32"),
+            "persistent-keepalive", "25",
+        ])?;
         run(&["ip", "addr", "add", &format!("{my_ip}/30"), "dev", dev])?;
         run(&["ip", "link", "set", "dev", dev, "mtu", &mtu.to_string(), "up"])?;
+        let _ = run_ok(&["ip", "route", "replace", &format!("{peer_ip}/32"), "dev", dev]);
         Ok(())
     }
 
@@ -161,6 +214,12 @@ impl TunnelDriver {
         let _ = run_ok(&["ip", "route", "replace", &format!("{peer_ip}/32"), "dev", dev]);
         Ok(())
     }
+}
+
+fn wg_pubkey_of(key_path: &std::path::Path) -> Option<String> {
+    let out = sysrun::run_stdin(&cmd(&["wg", "pubkey"]), &std::fs::read_to_string(key_path).ok()?).ok()?;
+    let out = out.trim().to_string();
+    if out.is_empty() { None } else { Some(out) }
 }
 
 fn default_iface() -> Option<String> {
@@ -195,7 +254,17 @@ mod tests {
     }
 
     #[test]
-    fn wireguard_ignores_outer_addresses() {
-        assert!(validate_args("wireguard", "", "", "10.99.1.1", "10.99.1.2", 1380).is_ok());
+    fn wireguard_needs_real_remote_endpoint() {
+        // Local bind may be empty (kernel picks), but the peer endpoint is
+        // required: the old keyless/peerless interface carried nothing.
+        assert!(validate_args("wireguard", "", "198.51.100.2", "10.99.8.1", "10.99.8.2", 1380).is_ok());
+        assert!(validate_args("wireguard", "", "", "10.99.8.1", "10.99.8.2", 1380).is_err());
+        assert!(validate_args("wireguard", "", "0.0.0.0", "10.99.8.1", "10.99.8.2", 1380).is_ok());
+    }
+
+    #[test]
+    fn sit_inner_must_be_ipv6() {
+        assert!(validate_args("sit", "203.0.113.1", "198.51.100.2", "fd00:9903::1", "fd00:9903::2", 1400).is_ok());
+        assert!(validate_args("sit", "203.0.113.1", "198.51.100.2", "10.99.3.1", "10.99.3.2", 1400).is_err());
     }
 }

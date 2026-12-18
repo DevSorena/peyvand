@@ -776,8 +776,11 @@ impl MeshNode {
         let mut cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner());
         if cfg.secret.is_empty() {
             cfg.secret = hex(&rand_bytes::<32>());
-            self.persist_locked(&cfg);
         }
+        // Persist even when the operator supplied --secret/--public-ip:
+        // otherwise the printed code references state that was never saved
+        // and the next `mesh serve`/`add` fails with "run join-code first".
+        self.persist_locked(&cfg);
         let url = cfg.self_url();
         if url.is_empty() {
             bail!("hub public_ip and listen_port must be set to create a join code");

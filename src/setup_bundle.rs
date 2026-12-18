@@ -34,6 +34,10 @@ pub struct SetupBundle {
     pub ports: Vec<u16>,
     pub raw_ports: Vec<String>,
     pub fou_ports: Vec<u16>,
+    /// frps self-signed cert PEM (advanced FRP TLS variants), carried as a
+    /// `_ca-<base64url>` bundle part so foreign frpc can pin it. None in
+    /// old bundles (they still parse).
+    pub ca_pem: Option<String>,
 }
 
 pub fn is_bundle(s: &str) -> bool {
@@ -71,9 +75,50 @@ pub fn split_bundle_transport(t: &str) -> (String, bool, u16) {
     }
 }
 
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// base64url without padding. The alphabet contains `_` (the bundle
+/// separator), so the `_ca-` part is always last and parse_bundle splits
+/// it off by prefix before splitting the remaining parts.
+pub fn b64url_encode(data: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(B64URL[(n >> 18) as usize & 63] as char);
+        out.push(B64URL[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 { out.push(B64URL[(n >> 6) as usize & 63] as char); }
+        if chunk.len() > 2 { out.push(B64URL[n as usize & 63] as char); }
+    }
+    out
+}
+
+pub fn b64url_decode(s: &str) -> Result<Vec<u8>> {
+    let mut vals = Vec::with_capacity(s.len());
+    for c in s.bytes() {
+        let v = B64URL.iter().position(|&x| x == c)
+            .ok_or_else(|| anyhow::anyhow!("invalid base64url character in bundle ca part"))?;
+        vals.push(v as u32);
+    }
+    let mut out = Vec::new();
+    for chunk in vals.chunks(4) {
+        if chunk.len() == 1 {
+            bail!("invalid base64url length in bundle ca part");
+        }
+        let mut n: u32 = 0;
+        for i in 0..4 {
+            n = (n << 6) | chunk.get(i).copied().unwrap_or(0);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 { out.push((n >> 8) as u8); }
+        if chunk.len() > 3 { out.push(n as u8); }
+    }
+    Ok(out)
+}
+
 /// Builds a Peyvand GRE+FRP setup bundle (`hsh1_...`).
 #[allow(clippy::too_many_arguments)]
-pub fn make_frp_bundle(
+pub fn make_frp_bundle_with_ca(
     iran_pub: &str,
     frp_port: u16,
     iran_gre: &str,
@@ -83,6 +128,7 @@ pub fn make_frp_bundle(
     transport: &str,
     fou_port1: u16,
     fou_port2: u16,
+    ca_pem: Option<&str>,
 ) -> String {
     let p1 = if fou_port1 == 0 { 443 } else { fou_port1 };
     let p2 = if fou_port2 == 0 { 55555 } else { fou_port2 };
@@ -101,7 +147,25 @@ pub fn make_frp_bundle(
         let ps = ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-");
         s.push_str(&format!("_{ps}_{fou_part}{tr_part}"));
     }
+    if let Some(pem) = ca_pem.filter(|p| !p.trim().is_empty()) {
+        s.push_str(&format!("_ca-{}", b64url_encode(pem.as_bytes())));
+    }
     s
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn make_frp_bundle(
+    iran_pub: &str,
+    frp_port: u16,
+    iran_gre: &str,
+    foreign_gre: &str,
+    token: &str,
+    ports: &[u16],
+    transport: &str,
+    fou_port1: u16,
+    fou_port2: u16,
+) -> String {
+    make_frp_bundle_with_ca(iran_pub, frp_port, iran_gre, foreign_gre, token, ports, transport, fou_port1, fou_port2, None)
 }
 
 /// Builds a Standalone Backhaul setup bundle (`bh1_...`, No-GRE, supports IPv4 or IPv6).
@@ -154,9 +218,15 @@ pub fn parse_bundle(s: &str) -> Result<SetupBundle> {
     let rest = t
         .strip_prefix(BUNDLE_PREFIX)
         .context("not a setup bundle (must start with hsh1_, bh1_, or gh1_)")?;
+    // `_ca-<base64url>` is always the last part; its alphabet contains `_`,
+    // so split it off by prefix before splitting the rest on `_`.
+    let (rest, ca_part) = match rest.split_once("_ca-") {
+        Some((head, ca)) => (head, Some(ca)),
+        None => (rest, None),
+    };
     let parts: Vec<&str> = rest.split('_').collect();
-    if parts.len() < 5 || parts.len() > 8 {
-        bail!("hsh1_ bundle must have 5..=8 underscore parts (got {})", parts.len());
+    if parts.len() < 5 || parts.len() > 9 {
+        bail!("hsh1_ bundle must have 5..=9 underscore parts (got {})", parts.len());
     }
     let (iran_pub, port_s, iran_gre, foreign_gre, token) =
         (parts[0], parts[1], parts[2], parts[3], parts[4]);
@@ -179,6 +249,7 @@ pub fn parse_bundle(s: &str) -> Result<SetupBundle> {
         ports: Vec::new(),
         raw_ports: Vec::new(),
         fou_ports: Vec::new(),
+        ca_pem: None,
     };
     for &p in &parts[5..] {
         if p.is_empty() {
@@ -201,6 +272,14 @@ pub fn parse_bundle(s: &str) -> Result<SetupBundle> {
                 b.ports = nums;
             }
         }
+    }
+    if let Some(ca) = ca_part {
+        let pem = String::from_utf8(b64url_decode(ca)?)
+            .map_err(|_| anyhow::anyhow!("bundle ca part is not valid UTF-8 PEM"))?;
+        if !pem.contains("BEGIN CERTIFICATE") {
+            bail!("bundle ca part is not a PEM certificate");
+        }
+        b.ca_pem = Some(pem);
     }
     Ok(b)
 }
@@ -244,6 +323,7 @@ pub fn parse_backhaul_bundle(s: &str) -> Result<SetupBundle> {
         ports,
         raw_ports,
         fou_ports: Vec::new(),
+        ca_pem: None,
     })
 }
 
@@ -287,6 +367,7 @@ pub fn parse_gre_backhaul_bundle(s: &str) -> Result<SetupBundle> {
         ports,
         raw_ports,
         fou_ports: Vec::new(),
+        ca_pem: None,
     })
 }
 
@@ -308,6 +389,9 @@ fn parse_nonzero_port(s: &str, label: &str) -> Result<u16> {
 fn validate_token(t: &str) -> Result<()> {
     if t.is_empty() || t.len() > 128 {
         bail!("bad token in bundle (length must be 1..=128)");
+    }
+    if t.chars().any(|c| c == '_' || c == '"' || c.is_whitespace() || c.is_control()) {
+        bail!("bad token in bundle (must not contain '_', quotes, whitespace or control characters)");
     }
     Ok(())
 }
@@ -531,6 +615,7 @@ mod tests {
         );
         assert!(h.starts_with("hsh1_"));
         let pb = parse_bundle(&h).unwrap();
+        assert_eq!(pb.ca_pem, None, "old bundle without ca part still parses");
         assert_eq!(pb.engine, "frp");
         assert_eq!(pb.transport, "quic");
         assert_eq!(pb.ports, vec![443, 8443]);
@@ -566,6 +651,22 @@ mod tests {
         assert_eq!(pgh.engine, "gre-backhaul");
         assert_eq!(pgh.iran_gre, "10.10.0.1");
         assert_eq!(pgh.foreign_gre, "10.10.0.2");
+    }
+
+    #[test]
+    fn frp_bundle_ca_pem_roundtrip() {
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUtest+/=\n-----END CERTIFICATE-----\n";
+        let h = make_frp_bundle_with_ca(
+            "198.51.100.10", 7000, "0.0.0.0", "0.0.0.0", "tokabc123",
+            &[443], "frp-stealth-tls", 443, 55555, Some(pem),
+        );
+        assert!(h.contains("_ca-"), "{h}");
+        let pb = parse_bundle(&h).unwrap();
+        assert_eq!(pb.transport, "frp-stealth-tls");
+        assert_eq!(pb.ca_pem.as_deref(), Some(pem));
+        // base64url codec roundtrip on all byte values
+        let all: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(b64url_decode(&b64url_encode(&all)).unwrap(), all);
     }
 
     #[test]

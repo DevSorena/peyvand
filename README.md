@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/DevSorena/peyvand)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/DevSorena/peyvand)](https://github.com/DevSorena/peyvand/stargazers)
 
-آخرین نسخه: **v0.51.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
+آخرین نسخه: **v0.52.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
 
 </div>
 
@@ -34,6 +34,10 @@
 ```
 
 نقش سوم اختیاری است: **Bridge**، فقط وقتی ایران مستقیم به خارج نمی‌رسد.
+
+## تازه‌های v0.52.0
+
+- **متدهای پیشرفتهٔ FRP واقعاً قابل استقرار شدند:** منوی Advanced FRP دیگر فقط کانفیگ چاپ نمی‌کند؛ سمت ایران `frps` را نصب و اجرا می‌کند و باندل می‌دهد، سمت خارج با همان باندل `frpc` را اجرا می‌کند (رندرِ صرف هم هنوز هست). کنترل TLS با گواهی self-signed ساخته‌شده در ستاپ ایران و پین‌شده با `trustedCaFile` در سمت خارج (گواهی داخل باندل سفر می‌کند)؛ `frp-wss-cdn` حالا websocket + TLS داخلی است (frps نمی‌تواند TLS بیرونیِ wss مستقیم را خاتمه دهد؛ فرانت CDN اختیاری است)؛ `frp-tcpmux-sni` پورت CONNECT جدا (کنترل+۱) و دامنهٔ per-port دارد؛ `frp-xtcp`/`frp-sudp` ویزیتور واقعی سمت ایران دارند (sudp پورت UDP می‌بندد و حامل TCP نیست)؛ PROXY-protocol v2 به‌صورت پیش‌فرض خاموش است (بک‌اند بدون پشتیبانی PP را خراب می‌کرد). `frp-quic` روی مسیر ایرانِ تست‌شده با DPI مخصوص QUIC مسدود بود (کانفیگ معتبر است)؛ روی مسیرهای فیلترشده روی آن حساب نکنید.
 
 ## تازه‌های v0.51.0
 
@@ -335,7 +339,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DevSorena/peyvand/main/insta
 peyvand-manager
 ```
 
-Then run the Setup Wizard from the manager menu. Latest release: [v0.51.0](https://github.com/DevSorena/peyvand/releases/tag/v0.51.0). License: MIT.
+Then run the Setup Wizard from the manager menu. Latest release: [v0.52.0](https://github.com/DevSorena/peyvand/releases/tag/v0.52.0). License: MIT.
 
 ---
 

@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.51.0"
+VERSION_MGR="0.52.0"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"
@@ -1619,6 +1619,9 @@ conntest_start_server(){
   fi
   [ -n "$pub_ip" ] || { warn "Public IP required"; return 1; }
   case "$pub_ip" in *:*) bind_ip="::" ;; esac
+  # Dual-stack bind whenever this box has public IPv6, even with an IPv4
+  # pair link: otherwise tcp6/udp6 probes can never reach the responder.
+  [ -n "$v6" ] && bind_ip="::"
   port=$(ask "Base test port (uses TCP PORT + UDP PORT+1..+4)" "29440")
   [[ "$port" =~ ^[0-9]+$ ]] || port=29440
   role=$(lc "$(ask "Role of this server [exit|entry]" "exit")")
@@ -2414,7 +2417,7 @@ ltm_create_tunnel(){
   box_row "$SUB_W" "$(printf "%sL2:%s gretap | vxlan (4789) | geneve (6081) | l2tp (5000)" "${c_w}" "${c_0}")"
   footer
   echo
-  local proto remote local_ip my_ip peer_ip mtu dev port="null"
+  local proto remote local_ip my_ip peer_ip mtu dev port="null" wg_peer="" def_my="10.99.1.1" def_peer="10.99.1.2"
   proto=$(lc "$(ask "Protocol [gre|ipip|gretap|vxlan|geneve|sit|l2tp|wireguard|peyvand_light]" "gre")")
   case "$proto" in
     gre|ipip|gretap|sit) port="null" ;;
@@ -2425,24 +2428,34 @@ ltm_create_tunnel(){
     peyvand_light) ltm_light_setup; return $? ;;
     *) warn "unsupported protocol: $proto"; return 1 ;;
   esac
-  if [ "$proto" != "wireguard" ]; then
-    remote=$(ask "Remote server public IP" "")
-    [ -n "$remote" ] || { warn "remote IP required"; return 1; }
-    local_ip=$(ask "Local bind IP" "$(myip)")
-  else
-    remote="0.0.0.0"
-    local_ip="0.0.0.0"
+  remote=$(ask "Remote server public IP" "")
+  [ -n "$remote" ] || { warn "remote IP required"; return 1; }
+  local_ip=$(ask "Local bind IP" "$(myip)")
+  if [ "$proto" = "wireguard" ]; then
+    wg_peer=$(ask "Peer WireGuard public key" "")
+    [ -n "$wg_peer" ] || { warn "peer WireGuard public key required (create the tunnel on the peer first to see its key)"; return 1; }
   fi
-  my_ip=$(ask "Inner local IP" "10.99.1.1")
-  peer_ip=$(ask "Inner peer IP" "10.99.1.2")
+  # Distinct inner subnet per protocol so several tunnels can be up at once;
+  # sit inner addressing is IPv6 (SIT encapsulates IPv6, proto 41).
+  case "$proto" in
+    ipip) def_my="10.99.2.1"; def_peer="10.99.2.2" ;;
+    sit) def_my="fd00:9903::1"; def_peer="fd00:9903::2" ;;
+    gretap) def_my="10.99.4.1"; def_peer="10.99.4.2" ;;
+    vxlan) def_my="10.99.5.1"; def_peer="10.99.5.2" ;;
+    geneve) def_my="10.99.6.1"; def_peer="10.99.6.2" ;;
+    l2tp) def_my="10.99.7.1"; def_peer="10.99.7.2" ;;
+    wireguard) def_my="10.99.8.1"; def_peer="10.99.8.2" ;;
+  esac
+  my_ip=$(ask "Inner local IP" "$def_my")
+  peer_ip=$(ask "Inner peer IP" "$def_peer")
   mtu=$(ask "MTU" "1400")
   [[ "$mtu" =~ ^[0-9]+$ ]] || mtu=1400
   dev="${proto}_0"
 
   mkdir -p "$(ltm_dir)"
-  python3 - "$(ltm_tunnels_json)" "$proto" "$dev" "$local_ip" "$remote" "$my_ip" "$peer_ip" "$mtu" "$port" <<'PY'
+  python3 - "$(ltm_tunnels_json)" "$proto" "$dev" "$local_ip" "$remote" "$my_ip" "$peer_ip" "$mtu" "$port" "$wg_peer" <<'PY'
 import json, os, sys
-path, proto, dev, local_ip, remote, my_ip, peer_ip, mtu, port_s = sys.argv[1:]
+path, proto, dev, local_ip, remote, my_ip, peer_ip, mtu, port_s, wg_peer = sys.argv[1:]
 port = None if port_s == "null" else int(port_s)
 arr = []
 if os.path.exists(path):
@@ -2460,6 +2473,7 @@ arr.append({
     "peer_ip": peer_ip,
     "mtu": int(mtu),
     "port": port,
+    "wg_peer_pubkey": wg_peer,
 })
 tmp = path + ".tmp"
 with open(tmp, "w", encoding="utf-8") as f:
@@ -2477,7 +2491,7 @@ PY
 ltm_light_setup(){
   header "Peyvand Light Setup (Stamped-UDP TUN)"
   box_thin "$SUB_W"
-  box_row "$SUB_W" "$(printf "%sFast encrypted L3 TUN over UDP (default port 2096, mode 0600)%s" "${c_d}" "${c_0}")"
+  box_row "$SUB_W" "$(printf "%sStamped-UDP L3 TUN, obfuscated not encrypted (default port 2096, mode 0600)%s" "${c_d}" "${c_0}")"
   footer
   echo
   local role secret tun_name tun_ip peer_ip mtu listen_addr="" remote_addr=""
@@ -2681,16 +2695,18 @@ menu_tunnel_suite(){ while true; do header "Peyvand Tunneling Suite"
          pair) "$BIN" carrier pair || true ;;
          wrap)
            local kind iface li pi lv rv rem port sni
+           local apply_flag=""; read -rp "  Apply for real? [y/N] (N = dry-run preview): " yn
+           [ "$(lc "$yn")" = y ] && apply_flag="--apply"
            read -rp "  wrap kind [direct|wss|6to4|4in6]: " kind; kind=${kind:-direct}
            read -rp "  iface [gre-tunnel]: " iface; iface=${iface:-gre-tunnel}
            read -rp "  local inner IP: " li; read -rp "  peer inner IP: " pi
            case "$kind" in
              direct|6to4) read -rp "  local IPv4: " lv; read -rp "  remote IPv4: " rv
-               "$BIN" carrier wrap "$kind" --iface "$iface" --local-inner "${li:-10.99.1.1}" --peer-inner "${pi:-10.99.1.2}" --local-v4 "${lv:-}" --remote-v4 "${rv:-}" || true ;;
+               "$BIN" carrier wrap "$kind" --iface "$iface" --local-inner "${li:-10.99.1.1}" --peer-inner "${pi:-10.99.1.2}" --local-v4 "${lv:-}" --remote-v4 "${rv:-}" $apply_flag || true ;;
              4in6) read -rp "  local IPv6: " lv; read -rp "  remote IPv6: " rv
-               "$BIN" carrier wrap "$kind" --iface "$iface" --local-inner "${li:-10.99.1.1}" --peer-inner "${pi:-10.99.1.2}" --local-v6 "${lv:-}" --remote-v6 "${rv:-}" || true ;;
+               "$BIN" carrier wrap "$kind" --iface "$iface" --local-inner "${li:-10.99.1.1}" --peer-inner "${pi:-10.99.1.2}" --local-v6 "${lv:-}" --remote-v6 "${rv:-}" $apply_flag || true ;;
              wss) read -rp "  WSS remote host: " rem; read -rp "  port [8443]: " port; read -rp "  SNI [www.cloudflare.com]: " sni
-               "$BIN" carrier wrap wss --iface "$iface" --local-inner "${li:-10.99.1.1}" --peer-inner "${pi:-10.99.1.2}" --remote "${rem:-}" --port "${port:-8443}" --sni "${sni:-www.cloudflare.com}" || true ;;
+               "$BIN" carrier wrap wss --iface "$iface" --local-inner "${li:-10.99.1.1}" --peer-inner "${pi:-10.99.1.2}" --remote "${rem:-}" --port "${port:-8443}" --sni "${sni:-www.cloudflare.com}" $apply_flag || true ;;
              *) warn "unknown wrap kind" ;;
            esac ;;
          mtu)
@@ -3387,23 +3403,81 @@ menu_peyvand_gost_relay(){
   echo "  Per-method render/apply, chaining, TCP+UDP forwarding are also reachable from CLI Command Runner."
 }
 
+frp_ensure(){
+  # install_frp first, unless pinned frps+frpc are already present.
+  mkdir -p /etc/frp 2>/dev/null || true
+  if [ -x /usr/local/bin/frps ] && [ -x /usr/local/bin/frpc ] \
+     && [ "$(/usr/local/bin/frps --version 2>/dev/null | tr -d 'v \r\n')" = "$FRP_VER" ] \
+     && [ "$(/usr/local/bin/frpc --version 2>/dev/null | tr -d 'v \r\n')" = "$FRP_VER" ]; then
+    ok "frp $FRP_VER present"
+    return 0
+  fi
+  install_frp
+}
+
 menu_advanced_frp(){
   local transports=(frp-quic frp-wss-cdn frp-kcp-turbo frp-tcpmux-sni frp-xtcp frp-sudp frp-stealth-tls)
-  local i pick t server listen token port
-  header "Advanced FRP (all 7 methods + classic tcp/kcp/quic/websocket + Backhaul)"
+  local i pick t side server listen token ctrl fwd pub bundle
+  header "Advanced FRP (real deploy: Iran frps + foreign frpc + bundle)"
   RDY_BAD=0; frp_readiness
   for i in "${!transports[@]}"; do echo "  $((i+1))) ${transports[$i]}"; done
-  pick=$(ask "FRP transport number or name" "1")
+  pick=$(ask "FRP transport number or name" "7")
   if [[ "$pick" =~ ^[0-9]+$ ]]; then
     if [ "$pick" -ge 1 ] && [ "$pick" -le "${#transports[@]}" ]; then t="${transports[$((pick-1))]}"; else t=""; fi
   else t=$(lc "$pick"); fi
-  [ -n "$t" ] || return 1
-  server=$(ask "FRP server address" "127.0.0.1"); listen=$(ask "Local listen address" "0.0.0.0"); port=$(ask "Port" "443"); token=$(ask "Shared token (blank=auto)" "")
-  "$BIN" frp-render "$t" --server-addr "$server" --listen-addr "$listen" --port "$port" ${token:+--token "$token"} || true
+  [ -n "$t" ] || { warn "no transport selected"; return 1; }
+  case "$t" in
+    frp-quic) warn "frp-quic: QUIC was BLOCKED by QUIC-specific DPI on the tested Iran path (config valid). Do not assume it works on filtered paths.";;
+    frp-wss-cdn) echo "  note: renders plain websocket + inner TLS (frps cannot terminate outer TLS for direct wss; a CDN/proxy front is optional for true wss).";;
+    frp-sudp) echo "  note: sudp visitor binds a UDP port on Iran (forwards a UDP service; it cannot carry the TCP Peyvand carrier).";;
+    frp-tcpmux-sni) echo "  note: dial via HTTP CONNECT to control+1 with domain p<forward-port>.peyvand.invalid.";;
+    frp-xtcp) echo "  note: Iran side also runs the xtcp visitor binding 127.0.0.1:<forward-port> for Entry.";;
+  esac
+  echo "  1) Deploy IRAN side (frps here; prints foreign bundle)"
+  echo "  2) Deploy FOREIGN side (paste bundle; frpc provider here)"
+  echo "  3) Render only (print frps/frpc/visitor configs, install nothing)"
+  side=$(ask "Side [1/2/3]" "1")
+  case "$side" in
+    1)
+      frp_ensure || { err "frp install failed; not deploying"; return 1; }
+      pub=$(ask "This (Iran) server public IP" "$(myip)")
+      valid_ipv4 "$pub" || { warn "invalid public IPv4: $pub"; return 1; }
+      ctrl=$(ask "Control port (frps bind)" "7000")
+      fwd=$(ask "Forwarded port(s), comma separated" "443")
+      token=$(ask "Shared token (blank=auto)" "")
+      [ -n "$token" ] || token=$("$BIN" secret 2>/dev/null | head -c 32)
+      [ -n "$token" ] || { err "could not generate token"; return 1; }
+      echo "  Deploying $t frps on Iran (control $ctrl, forwarded $fwd)..."
+      if "$BIN" setup iran --engine frp --transport "$t" --local-pub "$pub" --ctrl-port "$ctrl" --ports "$fwd" --token "$token"; then
+        ok "Iran side deployed. Next: on the FOREIGN server run this menu, choose side 2, paste the foreign_bundle= line above."
+        case "$t" in
+          frp-xtcp) echo "  Entry dial target: 127.0.0.1:<forward-port> (xtcp visitor).";;
+          frp-sudp) echo "  UDP service target: 127.0.0.1:<forward-port>/udp (sudp visitor).";;
+          frp-tcpmux-sni) echo "  tcpmux CONNECT target: $pub:$((ctrl+1)) domain p<forward-port>.peyvand.invalid.";;
+          *) echo "  Forwarded target: $pub:<forward-port> (frps remotePort).";;
+        esac
+      else err "Iran setup failed (see output above)"; return 1; fi
+      ;;
+    2)
+      frp_ensure || { err "frp install failed; not deploying"; return 1; }
+      bundle=$(ask "Paste foreign_bundle (hsh1_...)" "")
+      [ -n "$bundle" ] || { warn "no bundle given"; return 1; }
+      echo "  Deploying foreign frpc provider from bundle..."
+      if "$BIN" setup from-bundle "$bundle"; then
+        ok "Foreign side deployed: frpc forwards this host's local port(s) to Iran frps."
+      else err "foreign setup failed (see output above)"; return 1; fi
+      ;;
+    3)
+      server=$(ask "FRP server (Iran) address" "127.0.0.1"); listen=$(ask "Local listen address" "0.0.0.0")
+      ctrl=$(ask "Control port" "7000"); fwd=$(ask "Forwarded port" "443")
+      token=$(ask "Shared token (blank=auto)" "")
+      "$BIN" frp-render "$t" --server-addr "$server" --listen-addr "$listen" --port "$ctrl" --forward-port "$fwd" ${token:+--token "$token"} || return 1
+      ;;
+    *) warn "unknown side: $side"; return 1;;
+  esac
   echo
   echo "  Classic FRP protocols: tcp kcp quic websocket"
   echo "  Backhaul transports: tcp tcpmux ws wss wsmux wssmux udp"
-  echo "  Use FRP / Backhaul Setup for full rendered units, bundles, rollback, multi-hop."
 }
 
 menu_cli_runner(){

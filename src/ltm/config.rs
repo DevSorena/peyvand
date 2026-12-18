@@ -12,7 +12,7 @@ pub const RESTORE_SERVICE: &str = "peyvand-tunnels-restore";
 pub const RESTORE_UNIT: &str = "/etc/systemd/system/peyvand-tunnels-restore.service";
 
 pub const MODULES: &[&str] = &[
-    "ip_gre", "ip_tunnel", "gretap", "ipip", "tunnel4", "vxlan", "geneve",
+    "ip_gre", "ip_tunnel", "ipip", "vxlan", "geneve", "ip6_gre",
     "sit", "l2tp_core", "l2tp_netlink", "l2tp_ip", "l2tp_eth", "wireguard",
 ];
 

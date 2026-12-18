@@ -1016,6 +1016,7 @@ foreign_inner: {b_ip}/30");
                                 frp_perf: engines::FrpPerfOpts::default(),
                                 fou_port1: 443,
                                 fou_port2: 55555,
+                                ca_pem: None,
                             };
                             let _ = engines::apply_setup(&sr, &paths)?;
                             Ok(())
@@ -1352,6 +1353,7 @@ foreign_inner: {b_ip}/30");
                         },
                         fou_port1: a.num("fou1", 443) as u16,
                         fou_port2: a.num("fou2", 55555) as u16,
+                        ca_pem: None,
                     };
                     let out = engines::apply_setup(&req, &paths)?;
                     println!("units={:?} configs={:?}", out.unit_names, out.config_paths);
@@ -2183,25 +2185,62 @@ action:     {}",
             }
         }
                 "frp-render" => {
-            // `peyvand frp-render <frp-*> [--server-addr A] [--listen-addr A] [--token T] [--port N]`
-            let transport = argv.get(1).cloned().ok_or_else(|| anyhow::anyhow!("usage: peyvand frp-render <frp-*>"))?;
+            // `peyvand frp-render <frp-*> [--server-addr A] [--listen-addr A]
+            //   [--token T] [--port CTRL] [--forward-port PORT]`
+            // --port is the frp control port (default 7000); --forward-port is
+            // the forwarded service port (default 443). They must differ.
+            let transport = argv.get(1).cloned().ok_or_else(|| anyhow::anyhow!("usage: peyvand frp-render <frp-*> [--port CTRL] [--forward-port PORT]"))?;
             if !engines::is_frp_advanced(&transport) {
                 bail!("unknown advanced FRP transport '{transport}'; expected {:?}", engines::FRP_ADVANCED);
+            }
+            let ctrl_port: u16 = a.get("port").and_then(|p| p.parse().ok()).unwrap_or(7000);
+            let forward_port: u16 = a.get("forward-port").and_then(|p| p.parse().ok()).unwrap_or(443);
+            if ctrl_port == 0 || forward_port == 0 {
+                bail!("--port and --forward-port must be > 0");
+            }
+            if ctrl_port == forward_port {
+                bail!("--port (control, {ctrl_port}) and --forward-port ({forward_port}) must differ");
             }
             let fc = engines::FrpConfig {
                 unit_suffix: String::new(),
                 bind_addr: a.get("listen-addr").unwrap_or_else(|| "0.0.0.0".into()),
                 server_addr: a.get("server-addr").unwrap_or_else(|| "127.0.0.1".into()),
-                bind_port: a.get("port").and_then(|p| p.parse().ok()).unwrap_or(443),
-                transport,
+                bind_port: ctrl_port,
+                transport: transport.clone(),
                 token: a.get("token").or_else(|| a.get("password")).unwrap_or_else(|| hex(&util::rand_bytes::<16>())),
-                ports: vec![a.get("port").and_then(|p| p.parse().ok()).unwrap_or(443)],
-                perf: engines::FrpPerfOpts { proxy_protocol: "v2".into(), bandwidth_mb: 0, health_check: true },
+                ports: vec![forward_port],
+                // PROXY protocol OFF: the Exit camo listener cannot parse a
+                // PPv2 header (enable only for a PP-aware backend).
+                perf: engines::FrpPerfOpts { proxy_protocol: "off".into(), bandwidth_mb: 0, health_check: true },
             };
-            println!("=== frps.toml ===");
-            println!("{}", fc.render_frps_toml()?);
-            println!("=== frpc.toml ===");
-            println!("{}", fc.render_frpc_toml()?);
+            let stealth = engines::FrpStealthOpts::from_env();
+            println!("=== frps.toml (Iran side) ===");
+            println!("{}", engines::render_frp_advanced_frps(&fc, &stealth)?);
+            println!("=== frpc.toml (foreign provider side) ===");
+            println!("{}", engines::render_frp_advanced_frpc(&fc, &stealth)?);
+            if engines::frp_visitor_variant(&transport) {
+                println!("=== frpc-visitor.toml (Iran side, binds 127.0.0.1:{forward_port}{}) ===",
+                    if transport == "frp-sudp" { " UDP" } else { "" });
+                println!("{}", engines::render_frp_advanced_visitor(&fc, &stealth)?);
+            }
+            if transport == "frp-tcpmux-sni" {
+                println!("# tcpmux usage: HTTP CONNECT to the tcpmux port (control+1 = {}),", ctrl_port + 1);
+                println!("# e.g. curl --proxytunnel -x http://IRAN:{} http://p{forward_port}.peyvand.invalid/", ctrl_port + 1);
+            }
+            if engines::frp_tls_variant(&transport) {
+                println!("# TLS control: Iran setup generates /etc/frp/peyvand-frp.crt|.key (self-signed);");
+                println!("# the cert PEM travels in the foreign bundle (_ca-...) and foreign setup");
+                println!("# writes /etc/frp/peyvand-frp-ca.crt for trustedCaFile pinning.");
+            }
+            if transport == "frp-wss-cdn" {
+                println!("# frp-wss-cdn renders plain websocket + inner TLS: frps cannot terminate");
+                println!("# outer TLS for direct wss. True wss needs a TLS-terminating CDN/proxy");
+                println!("# front forwarding plain websocket to frps.");
+            }
+            if transport == "frp-quic" {
+                println!("# note: QUIC was BLOCKED by QUIC-specific DPI on the tested Iran path");
+                println!("# (config valid); do not assume it works on filtered paths.");
+            }
         }
         "peyvand-gost-relay" => {
             // `peyvand peyvand-gost-relay <transport> [--listen ADDR] [--username U] [--password P] [--render] [--apply]`

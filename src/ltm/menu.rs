@@ -170,18 +170,41 @@ fn create_tunnel() -> Result<()> {
             s
         }
     };
+    // Distinct inner subnet per protocol so several tunnels can be up at
+    // once (the old single 10.99.1.x default made them collide); sit inner
+    // addressing is IPv6 because SIT encapsulates IPv6.
+    let (def_my, def_peer) = match proto.id {
+        "ipip" => ("10.99.2.1", "10.99.2.2"),
+        "sit" => ("fd00:9903::1", "fd00:9903::2"),
+        "gretap" => ("10.99.4.1", "10.99.4.2"),
+        "vxlan" => ("10.99.5.1", "10.99.5.2"),
+        "geneve" => ("10.99.6.1", "10.99.6.2"),
+        "l2tp" => ("10.99.7.1", "10.99.7.2"),
+        "wireguard" => ("10.99.8.1", "10.99.8.2"),
+        _ => ("10.99.1.1", "10.99.1.2"),
+    };
     let my_ip = {
-        let s = read_line("Inner local IP [10.99.1.1]: ");
-        if s.is_empty() { "10.99.1.1".into() } else { s }
+        let s = read_line(&format!("Inner local IP [{def_my}]: "));
+        if s.is_empty() { def_my.into() } else { s }
     };
     let peer_ip = {
-        let s = read_line("Inner peer IP [10.99.1.2]: ");
-        if s.is_empty() { "10.99.1.2".into() } else { s }
+        let s = read_line(&format!("Inner peer IP [{def_peer}]: "));
+        if s.is_empty() { def_peer.into() } else { s }
+    };
+    let wg_peer_pubkey = if proto.id == "wireguard" {
+        let s = read_line("Peer WireGuard public key: ");
+        if s.trim().is_empty() {
+            println!("WireGuard needs the peer public key; create the tunnel on the peer first to get its key, or paste it now.");
+            return Ok(());
+        }
+        Some(s.trim().to_string())
+    } else {
+        None
     };
     let mtu: u32 = read_line("MTU [1400]: ").parse().unwrap_or(1400);
     let dev = format!("{}_0", proto.id);
     println!("[*] Creating {} on {} ...", proto.name, dev);
-    TunnelDriver::setup(proto.id, &dev, &local, &remote, &my_ip, &peer_ip, mtu, proto.port)?;
+    TunnelDriver::setup(proto.id, &dev, &local, &remote, &my_ip, &peer_ip, mtu, proto.port, wg_peer_pubkey.as_deref())?;
     persistence::add_tunnel(SavedTunnel {
         proto: proto.id.into(),
         dev: dev.clone(),
@@ -191,6 +214,7 @@ fn create_tunnel() -> Result<()> {
         peer_ip,
         mtu,
         port: proto.port,
+        wg_peer_pubkey,
     })?;
     println!("[+] Tunnel {dev} is up. Mirror settings on the remote (swap inner IPs).");
     Ok(())

@@ -447,6 +447,12 @@ install_method_tools() {
     need iperf3   || missing="$missing iperf3"
     need setcap   || missing="$missing libcap2-bin"
     need modprobe || missing="$missing kmod"
+  else
+    # Caps (ghost/spoof raw engine) and spoof still need these even with
+    # LTM off; previously PEYVAND_WITH_LTM=0 left install_caps without setcap.
+    need setcap   || missing="$missing libcap2-bin"
+    need wg       || missing="$missing wireguard-tools"
+    need nft      || missing="$missing nftables"
   fi
   if [ "$with_ltm" = 1 ] || [ "${PEYVAND_WITH_XRAY:-1}" = 1 ]; then
     need unzip   || missing="$missing unzip"
@@ -522,7 +528,7 @@ install_kernel_modules() {
   # Same module list the binary itself modprobes (src/ltm/config.rs MODULES)
   # plus tun for peyvand_light. Containers/OpenVZ cannot load modules: that
   # is a host limit, reported per module, never hidden.
-  local mods="ip_gre ip_tunnel gretap ipip tunnel4 vxlan geneve sit l2tp_core l2tp_netlink l2tp_ip l2tp_eth wireguard tun"
+  local mods="ip_gre ip_tunnel ipip vxlan geneve ip6_gre sit l2tp_core l2tp_netlink l2tp_ip l2tp_eth wireguard tun"
   local loaded="" failed="" m
   if ! need modprobe; then
     helper_fail "kernel modules" "modprobe missing (install kmod); kernel tunnels cannot be created" \
@@ -622,10 +628,18 @@ install_frp() {
   # (menu g -> 6). Keep the two in sync when bumping.
   local ver="${PEYVAND_FRP_VERSION:-0.72.1}" name url want=""
   ver="${ver#v}"
+  # /etc/frp must exist even when binaries are already present.
+  mkdir -p /etc/frp 2>>"$LOG" && chmod 0700 /etc/frp 2>>"$LOG" || true
   if [ -x "$PREFIX/frps" ] && [ -x "$PREFIX/frpc" ] && [ "${PEYVAND_HELPERS_FORCE:-0}" != 1 ]; then
-    ok "frp present: $("$PREFIX/frps" --version 2>/dev/null || echo "frps/frpc in $PREFIX")"
-    helper_note "frp: present (deploy: manager 12 -> 9 Advanced FRP; pair-test: FRP_ADVANCED_ADDRS=frp-quic://HOST:PORT)"
-    return 0
+    local have_s have_c
+    have_s=$("$PREFIX/frps" --version 2>/dev/null | tr -dc '0-9.')
+    have_c=$("$PREFIX/frpc" --version 2>/dev/null | tr -dc '0-9.')
+    if [ "$have_s" = "$ver" ] && [ "$have_c" = "$ver" ]; then
+      ok "frp present: $ver"
+      helper_note "frp: present (deploy: manager 12 -> 9 Advanced FRP; pair-test: FRP_ADVANCED_ADDRS=frp-quic://HOST:PORT)"
+      return 0
+    fi
+    say "frp present but version '${have_s:-unknown}/${have_c:-unknown}' != pinned $ver: reinstalling pinned frp..."
   fi
   name="frp_${ver}_linux_$ARCH"
   url="https://github.com/fatedier/frp/releases/download/v$ver"
@@ -783,6 +797,11 @@ has_global_ipv6() {
         addr="${addr%%\%*}"
         case "$addr" in ::1|::) continue ;; esac
         first="${addr%%:*}"
+        # ULA fc00::/7 is scope-global but not a public address; tcp6/udp6/g6
+        # need a provider-assigned global address, so ULA must not count.
+        if [[ "$first" =~ ^[0-9a-f]+$ ]] && (( 16#$first >= 16#fc00 && 16#$first <= 16#fdff )); then
+          continue
+        fi
         # link-local fe80::/10 = first hextet fe80..febf (scope global
         # should already exclude it; check anyway for odd ip output)
         if [[ "$first" =~ ^[0-9a-f]+$ ]] && (( 16#$first >= 16#fe80 && 16#$first <= 16#febf )); then
@@ -799,6 +818,7 @@ has_global_ipv6() {
     case "$hex" in
       00000000000000000000000000000000|00000000000000000000000000000001) continue ;;
       fe8*|fe9*|fea*|feb*) continue ;; # fe80::/10, zero-padded hex form
+      fc*|fd*) continue ;; # ULA fc00::/7, zero-padded hex form
     esac
     return 0
   done < /proc/net/if_inet6
@@ -829,7 +849,7 @@ helper_next_steps() {
   echo "    keys (manager 12 -> 8/9, suite 8/9). Binaries are ready."
   echo "  - spoof: peer IP + spoof-IP list + spf1_ bundle (peyvand spoof"
   echo "    gen|import|apply); upstream anti-spoofing may still drop it."
-  echo "  - ghost: calibrate H_DPI on this path (manager Path Diagnostics 9);"
+  echo "  - ghost: desync sender/calibration not implemented yet (manager Path Diagnostics 9 shows the plan only);"
   echo "    pair-test keeps ghost NOT_TESTED by design."
   echo "  - ssh/sshfwd: keypair + restricted authorized_keys on the peer"
   echo "    (peyvand sshfwd gen|apply|lock-key); sshd here was not enabled/"
@@ -848,7 +868,7 @@ helper_next_steps() {
 }
 
 if [ "${PEYVAND_WITH_HELPERS:-1}" = 1 ]; then
-  if [ "${PEYVAND_WITH_LTM:-1}" = 1 ] || [ "${PEYVAND_WITH_SSH:-1}" = 1 ] || [ "${PEYVAND_WITH_XRAY:-1}" = 1 ]; then
+  if [ "${PEYVAND_WITH_LTM:-1}" = 1 ] || [ "${PEYVAND_WITH_SSH:-1}" = 1 ] || [ "${PEYVAND_WITH_XRAY:-1}" = 1 ] || [ "${PEYVAND_WITH_CAPS:-1}" = 1 ]; then
     install_method_tools
   fi
   if [ "${PEYVAND_WITH_LTM:-1}" = 1 ]; then install_kernel_modules

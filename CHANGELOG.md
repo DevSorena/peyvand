@@ -1,3 +1,68 @@
+## v0.52.0 (2026-12-18) — advanced FRP variants fixed and really deployable
+
+Live audit (Iran <-> foreign Exit, frp 0.72.1) found none of the 7 advanced
+FRP variants could be deployed end-to-end from the manager, and most rendered
+configs were broken. This release fixes the render, the deploy flow, and the
+pair-test scoring that let a broken variant "win" on a bare TCP accept.
+
+- **Manager Advanced FRP is a real two-side deploy** (was print-only):
+  installs pinned frp if missing/wrong version, Iran side runs
+  `peyvand setup iran --engine frp --transport <t>` and prints the foreign
+  bundle, foreign side pastes the bundle (`setup from-bundle`); render-only
+  remains an explicit choice. `frp-render` takes separate `--port` (control,
+  default 7000) and `--forward-port` (default 443), refuses equal ports, and
+  prints frps + frpc provider + visitor (xtcp/sudp) sections with usage notes.
+- **TLS control with pinned cert**: `frp-stealth-tls`, `frp-wss-cdn`,
+  `frp-tcpmux-sni`, `frp-xtcp`, `frp-sudp` render frps
+  `transport.tls.force=true` with `/etc/frp/peyvand-frp.crt|.key` and frpc
+  `tls.enable + disableCustomTLSFirstByte + serverName + trustedCaFile`.
+  Iran setup generates the self-signed cert (SAN = server name, reused if
+  present, key 0600); the cert PEM travels in the foreign bundle as a new
+  `_ca-<base64url>` part (old bundles still parse) and foreign setup writes
+  `/etc/frp/peyvand-frp-ca.crt` before starting frpc. Plain-TCP frp control
+  from Iran is DPI-hung, so TLS control is the default, not an option.
+  `PEYVAND_FRP_TRUSTED_CA_FILE` overrides the pin path.
+- **`frp-wss-cdn` is websocket + inner TLS**: frps does not terminate outer
+  TLS, so direct `wss` to frps never worked. The variant now renders
+  `transport.protocol="websocket"` with inner TLS/SNI camouflage; true wss
+  needs a TLS-terminating CDN/reverse-proxy front (documented in render
+  output and manager). Name/registry unchanged.
+- **`frp-tcpmux-sni`**: `tcpmuxHTTPConnectPort = control+1` (was = bindPort,
+  bind conflict), per-port `customDomains=["p<port>.peyvand.invalid"]`, dead
+  https proxy (no vhostHTTPSPort) removed. Dial via HTTP CONNECT to
+  control+1 naming `p<port>.peyvand.invalid`.
+- **`frp-xtcp` / `frp-sudp`**: invalid `remotePort` removed, STUN moved to
+  top-level `natHoleStunServer`, and Iran setup now also writes and starts
+  the visitor (`frpc-visitor` unit, `[[visitors]]`, binds 127.0.0.1:<port>
+  for Entry). The sudp visitor binds **UDP** — it forwards a UDP service and
+  cannot carry the TCP Peyvand carrier; labelled as such in the manager.
+- **PROXY-protocol v2 OFF by default everywhere** (was forced for stealth and
+  in frp-render): it prepended a header the Exit camo listener cannot parse,
+  killing the data plane while TCP accept still succeeded. Explicit opt-in
+  only (`PEYVAND_FRP_PROXY_PROTOCOL_V2=1`, PP-aware backend).
+- **Validation + preflight**: advanced variants require forwarded ports,
+  forwarded != control (and != tcpmux port), token charset checked for TOML
+  safety; setup runs `frps/frpc verify -c` on rendered configs before
+  starting units and rolls back on failure. Health-check script rewritten
+  honest (unit active + verify + TCP connect; no false TLS-1.2 assertion,
+  no always-pass UDP check).
+- **Pair-test honesty**: FRP relay rows now require the authenticated echo —
+  TCP-accept-only is BLOCKED/`[tcp-accept-only]`, not dialable, never a
+  winner (regression-tested with an accept-only listener).
+- **install.sh**: existing frp binaries are version-checked against the
+  pinned 0.72.1 and reinstalled if different; `/etc/frp` is always created.
+- **`frp-quic` honesty**: config is valid, but QUIC was BLOCKED by
+  QUIC-specific DPI on the tested Iran path (KCP/plain UDP passed on the
+  same path). Do not assume quic works on filtered paths; `frp-kcp-turbo`
+  passed as rendered.
+
+Also included (remaining-method completion fixes from the unreleased queue):
+
+- Kernel LTM: wireguard now really configures keys/peer/endpoint/allowed-ips (private key generated once beside tunnels.json, 0600; manager asks for remote + peer public key and prints this side's key) instead of a keyless, peerless interface. gretap gets its inner address/route (previously skipped, peer unaddressable). sit inner addressing is IPv6 (SIT encapsulates IPv6; IPv4 inner never forwarded). Per-protocol inner-subnet defaults so several tunnels can be up at once. Module list: dropped bogus `gretap`/`tunnel4`, added `ip6_gre` (install.sh + LTM config).
+- Manager: GRE wrap menu now asks and passes `--apply` (previously dry-run only, so gre-4in6/gre-6to4 were never created from the menu). Pair-test responder binds `::` whenever public IPv6 exists, so tcp6/udp6 can reach it with an IPv4 pair link. Peyvand Light labelled obfuscated, not encrypted.
+- install.sh: `has_global_ipv6` no longer counts ULA fc00::/7 as public IPv6; setcap/wireguard-tools/nftables are installed even with `PEYVAND_WITH_LTM=0` (caps/spoof need them); ghost next-step text no longer claims a calibration flow that does not exist.
+- cluster/mesh/lb: mesh join-code persists state even when `--secret` is supplied; LB serve fails over to the next backend on connect failure and updates member health (failover/latency previously never reacted).
+
 ## v0.51.0 (2026-12-18) — single-Exit method switching, adaptive idle, flap dampening, deeper honest pair-test
 
 ### Single Iran + single foreign: switch the METHOD, not the host

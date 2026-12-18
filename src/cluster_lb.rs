@@ -183,8 +183,22 @@ impl LbPoolRuntime {
 
     /// Selects the next target backend according to `self.mode`.
     pub fn pick(&self, client_ip: Option<IpAddr>) -> Option<LbTarget> {
+        self.pick_excluding(client_ip, &[])
+    }
+
+    /// Like `pick`, but never returns a link in `exclude` (backends already
+    /// tried for this connection). If every non-excluded backend is marked
+    /// unhealthy, the least-bad one is still returned so a recovered backend
+    /// can become healthy again instead of being blacklisted forever.
+    pub fn pick_excluding(&self, client_ip: Option<IpAddr>, exclude: &[u32]) -> Option<LbTarget> {
         let g = self.targets.lock().unwrap_or_else(|e| e.into_inner());
-        let healthy: Vec<&LbTarget> = g.iter().filter(|t| t.healthy).collect();
+        let mut healthy: Vec<&LbTarget> = g
+            .iter()
+            .filter(|t| t.healthy && !exclude.contains(&t.link_id))
+            .collect();
+        if healthy.is_empty() {
+            healthy = g.iter().filter(|t| !exclude.contains(&t.link_id)).collect();
+        }
         if healthy.is_empty() {
             return None;
         }
@@ -282,19 +296,39 @@ impl LbPoolRuntime {
             let pool = self.clone();
             let act = active.clone();
             tokio::spawn(async move {
-                let Some(target) = pool.pick(Some(peer.ip())) else {
-                    return;
-                };
-                pool.inc_conns(target.link_id, 1);
-                act.fetch_add(1, Ordering::Relaxed);
-                let res = timeout(Duration::from_secs(4), TcpStream::connect(&target.addr)).await;
-                if let Ok(Ok(mut backend)) = res {
+                // Try the picked backend first, then the rest: a dead first
+                // backend must fail over, not drop the client (failover mode
+                // previously never failed over because health was never
+                // updated and connect failure just returned).
+                let mut tried: Vec<u32> = Vec::new();
+                let mut connected = None;
+                loop {
+                    let Some(target) = pool.pick_excluding(Some(peer.ip()), &tried) else {
+                        break;
+                    };
+                    tried.push(target.link_id);
+                    pool.inc_conns(target.link_id, 1);
+                    let res = timeout(Duration::from_secs(4), TcpStream::connect(&target.addr)).await;
+                    match res {
+                        Ok(Ok(backend)) => {
+                            pool.update_member_health(target.link_id, true, 0.0);
+                            connected = Some((target.link_id, backend));
+                            break;
+                        }
+                        _ => {
+                            pool.update_member_health(target.link_id, false, 0.0);
+                            pool.inc_conns(target.link_id, -1);
+                        }
+                    }
+                }
+                if let Some((link_id, mut backend)) = connected {
+                    act.fetch_add(1, Ordering::Relaxed);
                     let _ = client.set_nodelay(true);
                     let _ = backend.set_nodelay(true);
                     let _ = copy_bidirectional(&mut client, &mut backend).await;
+                    pool.inc_conns(link_id, -1);
+                    act.fetch_sub(1, Ordering::Relaxed);
                 }
-                pool.inc_conns(target.link_id, -1);
-                act.fetch_sub(1, Ordering::Relaxed);
             });
         }
     }

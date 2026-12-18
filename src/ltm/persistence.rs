@@ -16,6 +16,7 @@ pub struct SavedTunnel {
     pub peer_ip: String,
     pub mtu: u32,
     pub port: Option<u16>,
+    pub wg_peer_pubkey: Option<String>,
 }
 
 fn get_str(obj: &str, key: &str) -> Option<String> {
@@ -57,6 +58,7 @@ pub fn load_tunnels() -> Vec<SavedTunnel> {
             my_ip: get_str(&obj, "my_ip").unwrap_or_default(),
             peer_ip: get_str(&obj, "peer_ip").unwrap_or_default(),
             mtu: get_str(&obj, "mtu").and_then(|s| s.parse().ok()).unwrap_or(1400),
+            wg_peer_pubkey: get_str(&obj, "wg_peer_pubkey").filter(|s| !s.is_empty() && s != "null"),
             port: get_str(&obj, "port").and_then(|s| {
                 if s == "null" {
                     None
@@ -77,9 +79,10 @@ pub fn save_tunnels(list: &[SavedTunnel]) -> Result<()> {
             .port
             .map(|p| p.to_string())
             .unwrap_or_else(|| "null".into());
+        let wg = t.wg_peer_pubkey.as_deref().unwrap_or("");
         parts.push(format!(
-            "{{\"proto\":\"{}\",\"dev\":\"{}\",\"local\":\"{}\",\"remote\":\"{}\",\"my_ip\":\"{}\",\"peer_ip\":\"{}\",\"mtu\":{},\"port\":{}}}",
-            t.proto, t.dev, t.local, t.remote, t.my_ip, t.peer_ip, t.mtu, port
+            "{{\"proto\":\"{}\",\"dev\":\"{}\",\"local\":\"{}\",\"remote\":\"{}\",\"my_ip\":\"{}\",\"peer_ip\":\"{}\",\"mtu\":{},\"port\":{},\"wg_peer_pubkey\":\"{}\"}}",
+            t.proto, t.dev, t.local, t.remote, t.my_ip, t.peer_ip, t.mtu, port, wg
         ));
     }
     // Atomic (temp file + rename): a power cut mid-write used to truncate tunnels.json and lose
@@ -104,7 +107,7 @@ pub fn restore_all() -> Result<()> {
         println!("[*] Restoring {} ({})", t.dev, t.proto);
         let mut last = None;
         for attempt in 1..=5 {
-            match TunnelDriver::setup(&t.proto, &t.dev, &t.local, &t.remote, &t.my_ip, &t.peer_ip, t.mtu, t.port) {
+            match TunnelDriver::setup(&t.proto, &t.dev, &t.local, &t.remote, &t.my_ip, &t.peer_ip, t.mtu, t.port, t.wg_peer_pubkey.as_deref()) {
                 Ok(()) => {
                     last = None;
                     break;

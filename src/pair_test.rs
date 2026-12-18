@@ -2560,10 +2560,11 @@ async fn probe_relay_method_uri(
             )
         }
     };
-    // FRP forwarded port: 3 connects, and on each try the authenticated pair
-    // echo. If the forward lands on this responder the echo proves the full
-    // FRP path; if it lands on the Exit camo listener (normal manager setup)
-    // TCP-accept is all pair-test can honestly claim, and it says so.
+    // FRP forwarded port: 3 connects, and on the first try the authenticated
+    // pair echo. TCP-accept alone proves nothing about the data plane (a
+    // PROXY-protocol-poisoned forward accepts TCP and still carries no
+    // Peyvand traffic — that is how frp-stealth-tls once "won" a pair-test),
+    // so without the echo the row is BLOCKED, not dialable, never a winner.
     let mut rtts = Vec::new();
     let mut echo_ok = 0usize;
     let mut err_note = String::new();
@@ -2601,28 +2602,34 @@ async fn probe_relay_method_uri(
     }
     let (rtt, jit) = rtt_stats(&rtts);
     let loss = 100.0 * (1.0 - rtts.len() as f64 / 3.0);
-    let (score, verdict) = compute_proto_score(true, loss, rtt, jit, 0.0, 3.8);
+    let echo_proven = echo_ok > 0;
+    let (score, verdict) = if echo_proven {
+        compute_proto_score(true, loss, rtt, jit, 0.0, 3.8)
+    } else {
+        (0.0, "BLOCKED")
+    };
     ProtoProbeResult {
         name: transport.into(),
         family: transport_family(transport),
         tier: "HARSH",
-        dialable: true,
-        reachable: true,
+        // Echo required: TCP-accept-only is not a dialable pass.
+        dialable: echo_proven,
+        reachable: echo_proven,
         sent: 3,
-        received: rtts.len(),
+        received: if echo_proven { rtts.len() } else { 0 },
         loss_pct: loss,
         rtt_ms: rtt,
         jitter_ms: jit,
         throughput_mbps: 0.0,
         score,
         verdict,
-        note: if echo_ok > 0 {
+        note: if echo_proven {
             format!(
                 "FRP forwarded port {host_port} + authenticated pair echo OK: full relay path exercised"
             )
         } else {
             format!(
-                "relay endpoint {host_port} accepts TCP (forwarded target is not this responder, so no pair echo); full relay auth/data path is exercised by Auto-Setup auto-probe"
+                "[tcp-accept-only] relay endpoint {host_port} accepts TCP but no authenticated pair echo came back (forwarded target is not this responder, or the data plane is broken); not winner-eligible — point the forward at the pair responder or verify the data plane separately"
             )
         },
     }
@@ -4987,6 +4994,35 @@ mod tests {
             assert!(reason.contains(needle), "{name} reason must mention {needle}: {reason}");
             assert!(reason.len() > 40, "{name} reason too vague: {reason}");
         }
+    }
+
+    #[tokio::test]
+    async fn frp_relay_tcp_accept_without_echo_is_blocked_not_winner() {
+        // Listener that accepts TCP but never echoes (e.g. PPv2-poisoned
+        // forward to a plain backend): must be BLOCKED, not dialable.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            loop {
+                match listener.accept().await {
+                    Ok((mut sock, _)) => {
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 64];
+                            let _ = sock.read(&mut buf).await;
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        });
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let uri = format!("frp-stealth-tls://127.0.0.1:{port}");
+        let addr: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let r = probe_relay_method_uri("frp-stealth-tls", &uri, "FRP_ADVANCED_ADDRS", addr, [7u8; 16]).await;
+        srv.abort();
+        assert_eq!(r.verdict, "BLOCKED", "{r:?}");
+        assert!(!r.dialable && !r.reachable && !r.winner_eligible(), "{r:?}");
+        assert!(r.note.contains("tcp-accept-only"), "{}", r.note);
     }
 
     #[test]

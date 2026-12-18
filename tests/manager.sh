@@ -101,8 +101,10 @@ t "exit unit sbsx policy"  grep -q '^Environment=PEYVAND_SBSX_POLICY=parity' "$T
 save_kv "$(conf entry)" AUTOPILOT "on" PADDING "heavy" STEALTH_IDLE "on" PREDICT "on" ALERT_TELEGRAM "123:ABC:999" ALERT_PROXY "socks5h://127.0.0.1:1080"
 write_unit entry >/dev/null 2>&1
 t "entry unit autopilot"    grep -q -- '--autopilot' "$U"
-t "entry unit tg alert"     grep -q -- '--alert-telegram 123:ABC:999' "$U"
-t "entry unit alert proxy"  grep -q -- '--alert-proxy socks5h://127.0.0.1:1080' "$U"
+# v0.50: alert token/proxy live in the 0600 env file, never in the unit.
+tn "entry unit no tg token" grep -q '123:ABC:999' "$U"
+t "entry env tg alert"      grep -q '^PEYVAND_ALERT_TELEGRAM="123:ABC:999"' "$(envf entry)"
+t "entry env alert proxy"   grep -q '^PEYVAND_ALERT_PROXY="socks5h://127.0.0.1:1080"' "$(envf entry)"
 t "entry unit padding"      grep -q '^Environment=PEYVAND_PADDING=heavy' "$U"
 t "entry unit stealth"      grep -q '^Environment=PEYVAND_STEALTH_IDLE=on' "$U"
 t "entry unit predict"      grep -q '^Environment=PEYVAND_PREDICTIVE_RECONNECT=on' "$U"

@@ -1699,6 +1699,12 @@ pub struct HostDegrade {
     baseline: std::collections::HashMap<String, f64>,
     streak: std::collections::HashMap<String, u8>,
     quarantined_until: std::collections::HashMap<String, u64>,
+    /// Best EWMA seen when the host was quarantined. Quarantined members
+    /// get no dials, so their EWMA freezes at the degraded value; without
+    /// probation the detector re-quarantined forever on stale numbers
+    /// (live finding) and the Exit never got a chance to prove recovery.
+    quarantine_best: std::collections::HashMap<String, f64>,
+    probation_until: std::collections::HashMap<String, u64>,
     ticks: u64,
 }
 
@@ -1749,6 +1755,8 @@ impl HostDegrade {
                 let alpha = if best < base { 0.2 } else { 0.05 };
                 self.baseline
                     .insert(host.clone(), base * (1.0 - alpha) + best * alpha);
+                self.quarantine_best.remove(host);
+                self.probation_until.remove(host);
                 if self.quarantined_until.remove(host).is_some() {
                     events.push(HostEvent::Recovered { host: host.clone() });
                 }
@@ -1760,6 +1768,33 @@ impl HostDegrade {
                 .map(|(_, (b, _))| *b)
                 .min_by(|a, b| a.total_cmp(b))
                 .unwrap_or(f64::MAX);
+            // Probation after quarantine expiry on a frozen EWMA: let
+            // dials resume for a minute so the EWMA refreshes; only a
+            // fresh (changed) degraded reading can re-quarantine.
+            let quarantine_expired = self
+                .quarantined_until
+                .get(host)
+                .is_some_and(|until| *until <= now);
+            if quarantine_expired
+                && self
+                    .quarantine_best
+                    .get(host)
+                    .is_some_and(|qb| (best - qb).abs() < 1.0)
+            {
+                self.quarantined_until.remove(host);
+                self.quarantine_best.remove(host);
+                self.streak.insert(host.clone(), 0);
+                self.probation_until.insert(host.clone(), now + 60);
+                events.push(HostEvent::Recovered { host: host.clone() });
+                continue;
+            }
+            if self
+                .probation_until
+                .get(host)
+                .is_some_and(|until| *until > now)
+            {
+                continue;
+            }
             let candidate = best >= base + 250.0 && best >= base * 1.8 && other_best <= best - 200.0;
             if !candidate {
                 if best < base + 150.0 {
@@ -1784,6 +1819,7 @@ impl HostDegrade {
                     .unwrap_or_default();
                 self.quarantined_until
                     .insert(host.clone(), now + DEGRADED_QUARANTINE_SECS);
+                self.quarantine_best.insert(host.clone(), best);
                 events.push(HostEvent::Quarantine {
                     host: host.clone(),
                     target,
@@ -3359,6 +3395,25 @@ mod tests {
         ];
         assert!(d3.observe(&moderate, 100).is_empty());
         assert_eq!(d3.observe(&moderate, 110).len(), 1);
+        // Frozen EWMA after quarantine expiry: probation, not an endless
+        // re-quarantine loop (quarantined members get no dials, so their
+        // EWMA cannot move). A fresh degraded reading after probation
+        // re-quarantines.
+        let mut d4 = HostDegrade::default();
+        for t in 0..6 {
+            d4.observe(&healthy, t * 10);
+        }
+        assert_eq!(d4.observe(&degraded, 100).len(), 1);
+        let after_expiry = 100 + DEGRADED_QUARANTINE_SECS + 10;
+        let ev = d4.observe(&degraded, after_expiry);
+        assert!(matches!(&ev[..], [HostEvent::Recovered { host }] if host == "exit2"));
+        assert!(d4.observe(&degraded, after_expiry + 30).is_empty(), "probation");
+        let fresh = vec![
+            snap("sbsx://exit2:4443", 900.0),
+            snap("sbsx://exit1:4443", 272.0),
+        ];
+        let ev = d4.observe(&fresh, after_expiry + 70);
+        assert!(matches!(&ev[..], [HostEvent::Quarantine { host, .. }] if host == "exit2"));
     }
 
     #[test]

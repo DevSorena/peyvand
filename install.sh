@@ -90,6 +90,10 @@ fi
 
 command -v systemctl >/dev/null || die "systemd is required."
 [ "$REPO" != "OWNER/peyvand" ] || die "Set PEYVAND_REPO=owner/repo before running."
+# Custom PREFIX may not exist yet (default /usr/local/bin always does): create it
+# up front, before any backup/install writes into it, and fail clearly if we cannot.
+mkdir -p "$PREFIX" 2>/dev/null || die "Cannot create install directory PREFIX=$PREFIX (check the path and permissions)."
+[ -d "$PREFIX" ] || die "PREFIX=$PREFIX exists but is not a directory."
 
 case "$(uname -m)" in
   x86_64|amd64)  ARCH=amd64 ;;

@@ -17,6 +17,7 @@ need(){ command -v "$1" >/dev/null 2>&1 || { echo "[x] missing: $1"; exit 1; }; 
 
 install_from_source(){
   need go
+  mkdir -p "$BIN_DIR" || { echo "[x] cannot create BIN_DIR=$BIN_DIR"; exit 1; }
   echo "[+] building $BIN from $PEYVAND_GOST_REPO_DIR"
   ( cd "$PEYVAND_GOST_REPO_DIR"
     GOPROXY="${GOPROXY:-direct}" go build \
@@ -27,6 +28,7 @@ install_from_source(){
 
 install_from_release(){
   need curl
+  mkdir -p "$BIN_DIR" || { echo "[x] cannot create BIN_DIR=$BIN_DIR"; exit 1; }
   local arch os url
   os=$(uname -s | tr '[:upper:]' '[:lower:]')
   arch=$(uname -m); case "$arch" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; esac

@@ -1733,14 +1733,13 @@ impl HostDegrade {
                 let Some(base) = self.baseline.get(host) else {
                     return false;
                 };
+                // Probation hosts are probed too: dials alone are too
+                // rare to refresh EWMA, so without probes the frozen
+                // degraded reading re-quarantines at probation end.
                 if self
                     .quarantined_until
                     .get(host)
                     .is_some_and(|until| *until > now)
-                    || self
-                        .probation_until
-                        .get(host)
-                        .is_some_and(|until| *until > now)
                 {
                     return false;
                 }
@@ -1827,7 +1826,7 @@ impl HostDegrade {
             if quarantine_expired {
                 self.quarantined_until.remove(host);
                 self.streak.insert(host.clone(), 0);
-                self.probation_until.insert(host.clone(), now + 60);
+                self.probation_until.insert(host.clone(), now + 120);
                 events.push(HostEvent::Recovered { host: host.clone() });
                 continue;
             }
@@ -3484,7 +3483,7 @@ mod tests {
             snap("sbsx://exit2:4443", 900.0),
             snap("sbsx://exit1:4443", 272.0),
         ];
-        let ev = d4.observe(&fresh, after_expiry + 70);
+        let ev = d4.observe(&fresh, after_expiry + 130);
         assert!(matches!(&ev[..], [HostEvent::Quarantine { host, .. }] if host == "exit2"));
     }
 

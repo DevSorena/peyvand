@@ -254,6 +254,21 @@ pub struct QualityDropDetector {
 
 impl QualityDropDetector {
     pub fn reset(&mut self) { *self = Self::default(); }
+    /// Clear the drop state but keep the learned healthy baselines.
+    /// Used after a same-Exit method switch (single foreign server):
+    /// resetting fully would relearn the degraded numbers as the new
+    /// normal and blind the detector to a still-bad method.
+    pub fn reset_keeping_baseline(&mut self) {
+        let (r, j, g) = (
+            self.baseline_rtt_ms,
+            self.baseline_jitter_ms,
+            self.baseline_goodput_kbps,
+        );
+        *self = Self::default();
+        self.baseline_rtt_ms = r;
+        self.baseline_jitter_ms = j;
+        self.baseline_goodput_kbps = g;
+    }
     /// True from the `Drop` event until recovery is confirmed. The monitor
     /// keeps acting on a latched drop (subject to its own dwell/retry gates)
     /// instead of losing the event if one tick could not switch.
@@ -1676,6 +1691,102 @@ pub fn steering_target<'a>(
         .min_by(|a, b| a.composite_score.total_cmp(&b.composite_score))
 }
 
+/// True when every configured member sits on one Exit host (the common
+/// one-Iran + one-foreign setup). Steering/quarantine then have nowhere
+/// to steer to: the only useful move is switching tunnel *method* on
+/// the same host.
+pub fn single_host(addrs: &[String]) -> bool {
+    match addrs.first() {
+        None => false,
+        Some(first) => addrs.iter().all(|a| host_of(a) == host_of(first)),
+    }
+}
+
+/// Alternative carrier methods to the SAME Exit, generated from the
+/// canonical Exit listener layout the manager installs (setup_exit
+/// defaults: main TCP/camo port also serves sbsx/auto, zalzal 4444,
+/// shabnam 4445, sarab 4446, udp 4447, sangar 8443, ws 2052, wss 2053,
+/// ktunnel 2083, sadaf 2084, nafas 2085, tufan 2086, peygham 2087,
+/// fnt 2088). Assumptions, all probe-verified before any switch: the
+/// Exit was set up with the manager's multi-carrier listeners and the
+/// shared --exit-pub / camo secret apply (true for one Exit). Methods
+/// needing extra material are never generated: gost (relay token +
+/// helper binary), badsaba (delegated DNS zone), spoof (external
+/// relay), ssh. A generated address that does not answer simply fails
+/// its probe and is never forced. Opt out with
+/// PEYVAND_SINGLE_EXIT_EXPAND=0.
+pub fn same_host_candidates(existing: &[String], current: &str) -> Vec<String> {
+    // Opt-outs: PEYVAND_SINGLE_EXIT_EXPAND=0, or manager toggles
+    // PEYVAND_CANDIDATE_METHODS=off / PEYVAND_METHOD_SWITCH=off.
+    let opted_out = ["PEYVAND_SINGLE_EXIT_EXPAND", "PEYVAND_CANDIDATE_METHODS", "PEYVAND_METHOD_SWITCH"]
+        .iter()
+        .any(|k| {
+            std::env::var(k)
+                .map(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
+                .unwrap_or(false)
+        });
+    if opted_out {
+        return Vec::new();
+    }
+    let host = host_of(current);
+    if host.is_empty() {
+        return Vec::new();
+    }
+    let host_disp = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    // Main port: only tcp/auto/sbsx members reveal it; anything else
+    // (udp 4447, ws 2052, ...) says nothing about the main listener.
+    let main_port = match carrier_of(current) {
+        "tcp" | "auto" | "sbsx" => current
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.split(|c| c == ';' || c == '/' || c == '?').next())
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(443),
+        _ => 443,
+    };
+    let table: Vec<String> = vec![
+        format!("{host_disp}:{main_port}"),
+        format!("auto://{host_disp}:{main_port}"),
+        format!("sbsx://{host_disp}:{main_port}"),
+        format!("ws://{host_disp}:2052"),
+        format!("wss://{host_disp}:2053"),
+        format!("ktunnel://{host_disp}:2083"),
+        format!("udp://{host_disp}:4447"),
+        format!("zalzal://{host_disp}:4444"),
+        format!("shabnam://{host_disp}:4445?cloak=quic"),
+        format!("sarab://{host_disp}:4446"),
+        format!("sangar://{host_disp}:8443"),
+        format!("sadaf://{host_disp}:2084"),
+        format!("nafas://{host_disp}:2085"),
+        format!("tufan://{host_disp}:2086"),
+        format!("peygham://{host_disp}:2087"),
+        format!("fnt://{host_disp}:2088"),
+    ];
+    let have_carriers: std::collections::HashSet<&str> =
+        existing.iter().map(|a| carrier_of(a)).collect();
+    table
+        .into_iter()
+        .filter(|a| a != current)
+        .filter(|a| !existing.iter().any(|e| e == a))
+        .filter(|a| !have_carriers.contains(carrier_of(a)))
+        .collect()
+}
+
+/// Configured addresses plus, for a single-Exit pool, generated
+/// same-host methods. Multi-Exit pools are returned unchanged:
+/// steering to the other Exit is strictly better there.
+pub fn expand_candidates(existing: &[String], current: &str) -> Vec<String> {
+    let mut out = existing.to_vec();
+    if single_host(existing) {
+        out.extend(same_host_candidates(existing, current));
+    }
+    out
+}
+
 /// Best (lowest) EWMA RTT among up members on `host`, when measured.
 pub fn host_best_ewma(snap: &[crate::health::Snap], host: &str) -> Option<f64> {
     snap.iter()
@@ -1892,7 +2003,11 @@ where
     Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
 {
     let health_snaps = exits.snapshot();
-    let mut cands: Vec<String> = order_candidates_with_health(l, st, now, all_addrs, &health_snaps)
+    // Single Exit: there is no other host to prefer, so generate the
+    // alternative methods to the same host and probe them all. This is
+    // what makes a one-method setup switchable at all.
+    let expanded = expand_candidates(all_addrs, current);
+    let mut cands: Vec<String> = order_candidates_with_health(l, st, now, &expanded, &health_snaps)
         .into_iter()
         .filter(|a| a.as_str() != current)
         .collect();
@@ -1940,6 +2055,7 @@ where
     // quality baseline reset would then relearn the bad numbers as normal).
     // Same-host remains the fallback when nothing else answered.
     let cur_host = host_of(current);
+    let ranked_addrs = ranked.clone();
     let best = match ranked
         .iter()
         .find(|a| host_of(a) != cur_host)
@@ -1949,6 +2065,13 @@ where
         Some(b) => b,
         None => return Err("no other carrier answered".to_string()),
     };
+    // Generated methods that answered join the pool (warm failover for
+    // next time); the winner must be a member before it can be forced
+    // or verified fresh_up.
+    for a in &ranked_addrs {
+        exits.ensure_member(a);
+    }
+    exits.ensure_member(&best);
     let c = carrier_of(&best);
     let f: &F = &**probe;
     let prev = exits.forced();
@@ -2177,7 +2300,7 @@ where
     let mut cycle_count: u64 = 0;
     let all_addrs: Vec<String> = exits.snapshot().into_iter().map(|s| s.addr).collect();
     if !l.monitor_only && all_addrs.len() < 2 {
-        eprintln!("[autopilot] WARNING: only one --exit configured; give one --exit per carrier (tcp, sbsx://, udp://, ktunnel://) so there is something to switch to");
+        eprintln!("[autopilot] one --exit configured; alternative methods to the same Exit will be generated and probe-verified on degradation/failure (PEYVAND_SINGLE_EXIT_EXPAND=0 disables)");
     }
     if l.monitor_only {
         eprintln!("[autopilot] monitor only: alerts on down/up, no carrier switching");
@@ -2332,7 +2455,7 @@ where
         }
         if up {
             // Hot spares: while all is well, find out which carriers would answer right now.
-            if (spare_enabled || prewarm_due(&st, local_hour(tick_now, l.tz_offset_min), quality_drop.is_latched())) && !quality_drop.is_severe_latched() && !l.monitor_only && now_unix() >= next_spare_at && crate::brain::emission_allow(now_unix()) {
+            if (spare_enabled || prewarm_due(&st, local_hour(tick_now, l.tz_offset_min), quality_drop.is_latched())) && !quality_drop.is_severe_latched() && !l.monitor_only && now_unix() >= next_spare_at && crate::brain::emission_allow(now_unix()) && (crate::pool::idle_mode() == crate::pool::IdleMode::Active || quality_drop.is_latched()) {
                 next_spare_at = now_unix() + jittered_secs(SPARE_CHECK_SECS, crate::util::rand_bytes::<1>()[0]);
                 let mut hs = Vec::new();
                 for a in all_addrs.clone() {
@@ -2390,6 +2513,10 @@ where
             // instead of being a one-tick event that a closed gate can swallow.
             let quality_drop_detected =
                 quality_event == QualityEvent::Drop || quality_drop.is_latched();
+            if quality_drop_detected || quality_drop.suspect_severe() {
+                // Suspicion: adaptive idle probing ramps to full at once.
+                crate::pool::note_suspicion();
+            }
             // Fast steering: the moment a severe sample is suspected (and
             // for as long as a drop is latched), new dials stop egressing
             // the degraded Exit when another Exit is up: quarantine every
@@ -2468,8 +2595,22 @@ where
             {
                 last_cycle_at = tick_now;
                 cycle_count = cycle_count.saturating_add(1);
+                // Single Exit with few configured methods: the intel
+                // cycle also discovers which generated same-host methods
+                // answer, so a later degradation switches instantly
+                // instead of probing cold. Answered ones join the pool.
+                let cycle_addrs = if single_host(&all_addrs)
+                    && (all_addrs.len() < 3 || quality_drop.is_latched())
+                {
+                    expand_candidates(
+                        &all_addrs,
+                        cur_addr.as_deref().or_else(|| all_addrs.first().map(|a| a.as_str())).unwrap_or(""),
+                    )
+                } else {
+                    all_addrs.clone()
+                };
                 let mut hs = Vec::new();
-                for a in all_addrs.clone() {
+                for a in cycle_addrs.clone() {
                     let (p, a2) = (probe.clone(), a.clone());
                     let jit = crate::util::rand_range(0, 250) as u64;
                     hs.push((a, tokio::spawn(async move {
@@ -2500,7 +2641,10 @@ where
                     }
                 }
                 let health_snaps = exits.snapshot();
-                let ranked_addrs = order_candidates_with_health(&l, &st, tick_now, &all_addrs, &health_snaps)
+                for (a, _) in &verified {
+                    exits.ensure_member(a);
+                }
+                let ranked_addrs = order_candidates_with_health(&l, &st, tick_now, &cycle_addrs, &health_snaps)
                     .into_iter()
                     .filter(|a| verified.iter().any(|(v, _)| v == a))
                     .collect::<Vec<_>>();
@@ -2521,7 +2665,7 @@ where
                 let detail = format!(
                     "سنجش: {}/{} مسیر پاسخ دادند | رتبه کریرها: {}\n{}\n{}",
                     verified.len(),
-                    all_addrs.len(),
+                    cycle_addrs.len(),
                     if ranked_carriers.is_empty() { "—".to_string() } else { ranked_carriers.join(" > ") },
                     decision.describe_fa(&current_carrier),
                     quality_drop.snapshot().format_fa("کیفیت فعلی"),
@@ -2591,10 +2735,28 @@ where
                                     crate::brain::thrash_failure(carrier_of(&cur), tick_now);
                                 }
                                 if quality_drop_detected {
-                                    // Baseline belonged to the old carrier; relearn
-                                    // it on the new one instead of judging it by
-                                    // the strangled path's numbers.
-                                    quality_drop.reset();
+                                    if host_of(&new_addr) == host_of(&cur) {
+                                        // Same Exit, new method: keep the
+                                        // healthy baseline so a still-bad
+                                        // method is detected against it
+                                        // instead of teaching the detector
+                                        // that collapse is normal. Quarantine
+                                        // the old method for new dials (the
+                                        // pool now has other members; if it
+                                        // ever ends up alone, quarantine is
+                                        // ignored and never strands it).
+                                        quality_drop.reset_keeping_baseline();
+                                        exits.mark_degraded(
+                                            &cur,
+                                            Duration::from_secs(DEGRADED_QUARANTINE_SECS),
+                                        );
+                                    } else {
+                                        // Baseline belonged to the old Exit;
+                                        // relearn it on the new one instead
+                                        // of judging it by the strangled
+                                        // path's numbers.
+                                        quality_drop.reset();
+                                    }
                                 }
                                 last_switch = Some((new_addr.clone(), now_unix()));
                                 let m = format!("{why}: moved {} -> {}", carrier_of(&cur), carrier_of(&new_addr));
@@ -2766,7 +2928,14 @@ where
             save(&st);
         }
         let now = now_unix();
-        match decide(&l, &st, now, since.elapsed().as_secs(), seen_up) {
+        // Single Exit, every member down: waiting the full down_min only
+        // delays the method switch that is the sole possible recovery.
+        // Cap the wait at one minute (cooldown/daily gates still apply).
+        let mut l_eff = l.clone();
+        if single_host(&all_addrs) && snap.iter().all(|s| !s.up) {
+            l_eff.down_min = l_eff.down_min.min(1);
+        }
+        match decide(&l_eff, &st, now, since.elapsed().as_secs(), seen_up) {
             Verdict::Wait(why) => {
                 let bucket = why.split(" of ").next().unwrap_or("").to_string();
                 if bucket != last_wait {
@@ -2777,7 +2946,13 @@ where
                 if !l.monitor_only && why.starts_with("next run in") && now >= next_canary_at && crate::brain::emission_allow(now) {
                     next_canary_at = now + jittered_secs(canary_interval_at(&l, &st, now), crate::util::rand_bytes::<1>()[0]);
                     let mut hs = Vec::new();
-                    for a in all_addrs.clone() {
+                    // Single Exit: canary also checks generated methods,
+                    // so a method that still answers ends the cooldown.
+                    let canary_addrs = expand_candidates(
+                        &all_addrs,
+                        last_known_addr.as_deref().or_else(|| all_addrs.first().map(|a| a.as_str())).unwrap_or(""),
+                    );
+                    for a in canary_addrs {
                         let (p, a2) = (probe.clone(), a.clone());
                         hs.push((a, tokio::spawn(async move { tokio::time::timeout(Duration::from_secs(10), p(a2)).await })));
                     }
@@ -2790,6 +2965,7 @@ where
                         }
                     }
                     if let Some(a) = alive {
+                        exits.ensure_member(&a);
                         st.bypass_cooldown = true;
                         st.record_window(local_hour(now, l.tz_offset_min));
                         let m = format!("{} answers again; cooldown skipped", carrier_of(&a));
@@ -2815,7 +2991,13 @@ where
                         }
                     }
                 }
-                let cands = order_candidates_with_health(&l, &st, now, &all_addrs, &health_snaps);
+                // Single Exit: generate same-host methods so a dead
+                // configured method is not the end of the road.
+                let run_addrs = expand_candidates(
+                    &all_addrs,
+                    last_known_addr.as_deref().or_else(|| all_addrs.first().map(|a| a.as_str())).unwrap_or(""),
+                );
+                let cands = order_candidates_with_health(&l, &st, now, &run_addrs, &health_snaps);
                 st.push("ranking", &explain_ranking(&l, &st, now, &cands, &health_snaps));
                 st.runs.push(now);
                 st.runs.retain(|&r| now.saturating_sub(r) < 86400 * 2);
@@ -2915,7 +3097,7 @@ where
                     if ranked.is_empty() {
                         st.bump_streak();
                         let m = format!(
-                            "no allowed carrier got through the path test ({}); next run waits {} min",
+                            "no allowed carrier got through the path test ({}); previous choice restored; next run waits {} min",
                             diag.describe(),
                             effective_cooldown_min(l.cooldown_min, st.fail_streak)
                         );
@@ -2932,7 +3114,7 @@ where
                     cands
                 };
                 if diag_all_reachable {
-                    order = order_candidates_with_health(&l, &st, now, &all_addrs, &health_snaps);
+                    order = order_candidates_with_health(&l, &st, now, &run_addrs, &health_snaps);
                 }
                 // 3. move, verify with bounded per-try and total-run deadlines, roll back
                 let mut tried = Vec::new();
@@ -2943,6 +3125,7 @@ where
                         st.push("run_timeout", "autopilot run deadline reached before all candidates");
                         break;
                     }
+                    exits.ensure_member(&a);
                     let prev = exits.forced();
                     exits.force(Some(a.clone()));
                     let try_started = Instant::now();
@@ -3378,6 +3561,8 @@ mod tests {
             intel_score: None,
             intel_observations: 0,
             composite_score: score,
+            flapping: false,
+            dampened: false,
         };
         let snaps = vec![
             snap("wss://bad:443", 900.0),
@@ -3410,6 +3595,8 @@ mod tests {
             intel_score: None,
             intel_observations: 0,
             composite_score: ewma,
+            flapping: false,
+            dampened: false,
         };
         // Healthy: exit2 best 160, exit1 best 270 (live baselines).
         let healthy = vec![
@@ -3606,9 +3793,12 @@ mod tests {
         e
     }
     fn open_all(e: &Exits) {
+        // v0.51 breaker: timeout failures must span >=3s (or burst >=8)
+        // to trip; three instant failures are one blip, not a dead member.
+        let now = Instant::now();
         for a in ["1.1.1.1:443", "udp://1.1.1.1:444"] {
-            for _ in 0..3 {
-                e.fail_kind(a, FailureKind::Timeout);
+            for back in [4, 2, 0] {
+                e.fail_kind_at(a, FailureKind::Timeout, now - Duration::from_secs(back));
             }
         }
     }
@@ -3651,12 +3841,16 @@ mod tests {
         let e = two_exits();
         let path = tmp("fail");
         // the path test passes for tcp, but the real link never comes up and the nudge probe fails
-        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let n2 = n.clone();
+        // v0.51: single-host expansion probes generated methods too, so
+        // "first two probes" is no longer the path test. Tcp answers its
+        // path-test probe exactly once; every later probe (nudge) fails.
+        let tcp_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tcp2 = tcp_answered.clone();
         let probe = move |a: String| {
-            let first = n2.fetch_add(1, Relaxed) < 2; // the two path-test probes
+            let first_tcp = a == "1.1.1.1:443"
+                && !tcp2.swap(true, Relaxed);
             async move {
-                if first && a == "1.1.1.1:443" { Ok(Duration::from_millis(10)) } else { Err(anyhow::anyhow!("no")) }
+                if first_tcp { Ok(Duration::from_millis(10)) } else { Err(anyhow::anyhow!("no")) }
             }
         };
         e.force(Some("keep-me".into())); // an earlier choice must come back after rollback
@@ -4122,5 +4316,83 @@ mod sentinel_tests {
         // Nothing verified: stay (never switch into the void).
         assert_eq!(decide_cycle(&[], "wss", true, true), CycleDecision::Stay);
         assert!(decide_cycle(&ranked, "sbsx", true, false).describe_fa("sbsx").contains("سوییچ"));
+    }
+
+    #[test]
+    fn single_host_candidate_expansion_generates_methods() {
+        // One configured method only: alternatives to the same Exit appear.
+        let one = vec!["udp://203.0.113.7:4447".to_string()];
+        assert!(single_host(&one));
+        let gen = same_host_candidates(&one, &one[0]);
+        assert!(gen.contains(&"ws://203.0.113.7:2052".to_string()), "{gen:?}");
+        assert!(gen.contains(&"sbsx://203.0.113.7:443".to_string()), "{gen:?}");
+        assert!(gen.contains(&"203.0.113.7:443".to_string()), "{gen:?}");
+        assert!(!gen.iter().any(|a| carrier_of(a) == "udp"), "no duplicate method: {gen:?}");
+        assert!(!gen.iter().any(|a| matches!(carrier_of(a), "gost" | "badsaba" | "spoof" | "ssh")));
+        // Main port is learned from a tcp/auto/sbsx member.
+        let tcp = vec!["203.0.113.7:8443".to_string()];
+        let gen = same_host_candidates(&tcp, &tcp[0]);
+        assert!(gen.contains(&"sbsx://203.0.113.7:8443".to_string()), "{gen:?}");
+        assert!(gen.contains(&"udp://203.0.113.7:4447".to_string()), "{gen:?}");
+        // IPv6 host stays bracketed.
+        let v6 = vec!["ws://[2404:a140::1]:2052".to_string()];
+        let gen = same_host_candidates(&v6, &v6[0]);
+        assert!(gen.iter().all(|a| a.contains("[2404:a140::1]")), "{gen:?}");
+        // Multi-Exit pools never expand: steering beats method switching.
+        let two = vec!["ws://203.0.113.7:2052".to_string(), "ws://198.51.100.9:2052".to_string()];
+        assert!(!single_host(&two));
+        assert_eq!(expand_candidates(&two, &two[0]), two);
+        // Single host, several methods: only the missing ones are added.
+        let multi = vec![
+            "ws://203.0.113.7:2052".to_string(),
+            "udp://203.0.113.7:4447".to_string(),
+        ];
+        let expanded = expand_candidates(&multi, &multi[0]);
+        assert!(expanded.len() > multi.len());
+        assert_eq!(expanded.iter().filter(|a| carrier_of(a) == "ws").count(), 1);
+    }
+
+    #[test]
+    fn single_host_method_switch_keeps_healthy_baseline() {
+        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 60.0, jitter_ms: 3.0, goodput_kbps: 2000.0, streams_active: 2, frozen: false };
+        let mut q = QualityDropDetector::new();
+        for _ in 0..5 {
+            q.observe(healthy);
+        }
+        let base = q.baseline_rtt_ms.unwrap();
+        let bad = QualitySample { loss_pct: 40.0, rtt_ms: 600.0, ..healthy };
+        q.observe(bad);
+        assert_eq!(q.observe(bad), QualityEvent::Drop);
+        assert!(q.is_severe_latched(), "fast lane must fire on the only Exit too");
+        // Same-host method switch: baseline survives, latch clears, and a
+        // still-bad new method re-detects against the healthy baseline.
+        q.reset_keeping_baseline();
+        assert_eq!(q.baseline_rtt_ms, Some(base));
+        assert!(!q.is_latched());
+        q.observe(bad);
+        assert_eq!(q.observe(bad), QualityEvent::Drop);
+        // Steering has nowhere to go on one host (no quarantine of the
+        // only Exit); voluntary_switch falls back to same-host methods.
+        let snap = |addr: &str| crate::health::Snap {
+            addr: addr.into(),
+            ewma_ms: 60.0,
+            jitter_ms: 0.0,
+            cusum: 0.0,
+            fails: 0,
+            timeout_fails: 0,
+            reset_fails: 0,
+            stalls: 0,
+            circuit: crate::health::CircuitState::Closed,
+            up: true,
+            selectable: true,
+            half_open_probe_in_flight: false,
+            intel_score: None,
+            intel_observations: 0,
+            composite_score: 60.0,
+            flapping: false,
+            dampened: false,
+        };
+        let snaps = vec![snap("udp://203.0.113.7:4447"), snap("ws://203.0.113.7:2052")];
+        assert!(steering_target(&snaps, "udp://203.0.113.7:4447").is_none());
     }
 }

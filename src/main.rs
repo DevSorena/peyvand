@@ -333,6 +333,14 @@ async fn main() -> Result<()> {
         }
     }
     let a = Args::parse(&argv[1..]);
+    // FD-exhaustion defence (live 2026-12-18 EMFILE collapse): a tunnel node
+    // must never run on the systemd-default soft limit of 1024 while its
+    // connection caps assume thousands. Raise soft toward hard before any
+    // listener/dialer starts; entry::run/exit::run repeat this (idempotent)
+    // so library embedders get the same protection.
+    if matches!(cmd.as_str(), "entry" | "exit" | "bridge") {
+        util::raise_fd_soft_limit();
+    }
     match cmd.as_str() {
         "ui" | "tui" | "menu" | "dashboard" => {
             // `peyvand ui` -> live dashboard, `peyvand menu` -> peyvand-manager or built-in v0.38 Control Center

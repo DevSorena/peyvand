@@ -38,7 +38,10 @@ pub const SBSX_RF_HDR_LEN: usize = 8;
 pub const SBSX_TAG_LEN: usize = 16;
 pub const SBSX_RF_TAG_LEN: usize = 8;
 pub const MAX_SBSX_PAYLOAD: usize = 1120;
-const MAX_SBSX_SESSIONS_PER_IP: usize = 32;
+// Per-IP session cap: 256, matching the UDP carrier. 32 was below one
+// Entry pool's legitimate carrier count behind a single NAT IP, so a
+// preferred SBS-X member silently dropped SYNs once the pool grew.
+const MAX_SBSX_SESSIONS_PER_IP: usize = 256;
 const MAX_REASM_BURSTS: usize = 256;
 const MAX_REORDER_BURSTS: usize = 256;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
@@ -2117,7 +2120,7 @@ impl SbsxCarrierListener {
 
                 {
                     let g = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.len() >= 1024 {
+                    if g.len() >= 4096 {
                         continue;
                     }
                     let per_ip = g.values().filter(|(ip, _)| *ip == src.ip()).count();

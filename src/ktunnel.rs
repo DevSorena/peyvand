@@ -235,7 +235,13 @@ pub async fn connect(
 
 struct FlowTx {
     flow_id: u16,
-    active: AtomicBool,
+    // Arc so the per-flow writer task can flag itself inactive WITHOUT
+    // holding an Arc<FlowTx>: FlowTx owns the mpsc Sender, so a writer
+    // holding it kept its own channel open forever — frx.recv() never
+    // returned None, the writer task and its socket half leaked for every
+    // ktunnel session ever dialed (live: 160 ESTAB sockets per Exit with
+    // ktunnel_sessions=0).
+    active: Arc<AtomicBool>,
     tx: mpsc::Sender<(u64, Vec<u8>)>,
 }
 
@@ -256,20 +262,21 @@ fn spawn_multiflow_bridge(subflows: Vec<(u16, TcpStream)>, key: Vec<u8>) -> BoxR
         let (ftx, mut frx) = mpsc::channel::<(u64, Vec<u8>)>(64);
         let entry = Arc::new(FlowTx {
             flow_id,
-            active: AtomicBool::new(true),
+            active: Arc::new(AtomicBool::new(true)),
             tx: ftx,
         });
         flow_senders.push(entry.clone());
 
-        // Per-subflow writer
-        let entry_wr = entry.clone();
+        // Per-subflow writer (holds only the active flag, never FlowTx —
+        // see the FlowTx comment: holding the Sender leaks the socket)
+        let entry_wr = entry.active.clone();
         tokio::spawn(async move {
             while let Some((_global_seq, wire_rec)) = frx.recv().await {
                 if wr.write_all(&wire_rec).await.is_err() {
                     break;
                 }
             }
-            entry_wr.active.store(false, Relaxed);
+            entry_wr.store(false, Relaxed);
             let _ = wr.shutdown().await;
         });
 
@@ -579,5 +586,39 @@ mod tests {
 
         let got = srv.await.unwrap();
         assert_eq!(got, payload);
+    }
+
+    #[tokio::test]
+    async fn ktunnel_bridge_releases_flow_sockets_on_close() {
+        // Regression (live FD leak): the per-flow writer held Arc<FlowTx>,
+        // which owns the mpsc Sender it was receiving from, so its channel
+        // never closed and every ktunnel session leaked 8 ESTAB sockets.
+        let baseline = stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed);
+        let key = b"ktunnel-shared-secret-key-32byte".to_vec();
+        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let mut listener = KtunnelListener::bind(&addr.to_string(), key.clone())
+            .await
+            .unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4];
+            let _ = s.read_exact(&mut buf).await;
+            let _ = s.shutdown().await;
+        });
+        let mut cli = connect(&addr.to_string(), &key, 8, Duration::from_secs(3))
+            .await
+            .unwrap();
+        cli.write_all(b"ping").await.unwrap();
+        cli.shutdown().await.unwrap();
+        drop(cli);
+        let _ = timeout(Duration::from_secs(5), srv).await;
+        // All flow reader tasks must exit (flows_active back to baseline).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed) > baseline {
+            assert!(Instant::now() < deadline, "ktunnel flows leaked: {} > baseline {baseline}", stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed));
+            sleep(Duration::from_millis(50)).await;
+        }
     }
 }

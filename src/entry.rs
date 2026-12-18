@@ -37,6 +37,85 @@ pub const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_WINDOW: Duration = Duration::from_secs(15);
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Concurrent-dial caps (live 2026-12-18 FD-exhaustion collapse). The pool
+/// *target* may be 128 links, but 128 simultaneous dials meant 128 sockets,
+/// 128 handshakes and — against a 1024-FD Exit — an EMFILE storm that
+/// tripped every circuit and left 0 selectable exits. Dial *concurrency*
+/// is therefore capped far below the pool target: the pool still refills to
+/// full size, in waves, without ever stampeding an Exit or the local FD
+/// table. Per-member caps are tighter for datagram carriers (udp/sbsx and
+/// the auto cascade that starts with them), whose Exit-side session tables
+/// are the scarce resource.
+pub const MAX_CONCURRENT_DIALS: usize = 24;
+pub const MAX_CONCURRENT_DIALS_DATAGRAM: usize = 4;
+pub const MAX_CONCURRENT_DIALS_OTHER: usize = 8;
+
+/// Per-member concurrent-dial cap for an `--exit` address.
+pub fn member_dial_cap(addr: &str) -> usize {
+    const DATAGRAM_SCHEMES: &[&str] = &[
+        "udp://", "sbsx://", "auto://", "zalzal://", "shabnam://", "sarab://",
+        "badsaba://", "ktunnel://", "fnt://",
+    ];
+    if DATAGRAM_SCHEMES.iter().any(|p| addr.starts_with(p)) {
+        MAX_CONCURRENT_DIALS_DATAGRAM
+    } else {
+        MAX_CONCURRENT_DIALS_OTHER
+    }
+}
+
+fn global_dial_sem() -> Arc<Semaphore> {
+    static SEM: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DIALS))).clone()
+}
+
+fn member_dial_sem(addr: &str) -> Arc<Semaphore> {
+    static SEMS: std::sync::OnceLock<StdMutex<HashMap<String, Arc<Semaphore>>>> =
+        std::sync::OnceLock::new();
+    let map = SEMS.get_or_init(|| StdMutex::new(HashMap::new()));
+    let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+    g.entry(addr.to_string())
+        .or_insert_with(|| Arc::new(Semaphore::new(member_dial_cap(addr))))
+        .clone()
+}
+
+/// Acquire the per-member permit first, then the global one: waiters beyond
+/// a member's cap park without holding global slots other members could
+/// use, and global holders never wait on a member permit, so no deadlock.
+/// Parked dialers hold no socket/FD while waiting.
+async fn acquire_dial_permits(
+    addr: &str,
+) -> (
+    tokio::sync::OwnedSemaphorePermit,
+    tokio::sync::OwnedSemaphorePermit,
+) {
+    let member = member_dial_sem(addr)
+        .acquire_owned()
+        .await
+        .expect("member dial semaphore never closes");
+    let global = global_dial_sem()
+        .acquire_owned()
+        .await
+        .expect("global dial semaphore never closes");
+    (member, global)
+}
+
+/// RAII release of a `pick()` pending slot. The old code released the slot
+/// at the end of `dial_once`, so a hedged loser dropped mid-dial (or a
+/// burst dial cancelled by its timeout) leaked the pending count forever,
+/// permanently inflating that member's apparent load. The guard lives in
+/// `dial()` across both hedged attempts and releases on every exit path,
+/// including future cancellation.
+struct PickGuard<'a> {
+    exits: &'a Exits,
+    addr: String,
+}
+
+impl Drop for PickGuard<'_> {
+    fn drop(&mut self) {
+        self.exits.release_pick(&self.addr);
+    }
+}
+
 /// Dual-cap Bridge handshake limiter: global cap + per-prefix (/64, /24) cap (SPEC §1.2, §8 Test #2).
 pub struct BridgeHandshakeLimiter {
     max_total: usize,
@@ -99,6 +178,21 @@ struct LinkPool {
     q: StdMutex<VecDeque<Link>>,
     has_item: Notify,
     has_space: Notify,
+    /// Dialers currently holding a reservation (dialing or waiting to push).
+    dialing: std::sync::atomic::AtomicUsize,
+}
+
+/// RAII dial reservation: released when the dialer finishes (link pushed,
+/// dial failed, or future cancelled).
+struct DialReservation {
+    pool: Arc<LinkPool>,
+}
+impl Drop for DialReservation {
+    fn drop(&mut self) {
+        self.pool
+            .dialing
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl LinkPool {
@@ -109,11 +203,36 @@ impl LinkPool {
             q: StdMutex::new(VecDeque::with_capacity(cap.max(1))),
             has_item: Notify::new(),
             has_space: Notify::new(),
+            dialing: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
     fn ready_len(&self) -> usize {
         self.q.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Reserve one dial slot toward `target` pooled links, or None when
+    /// ready + already-dialing links already meet the target. Without
+    /// this every one of the (up to 128) dialer tasks dialed a link and
+    /// then parked in push_wait holding it live: total live links ran
+    /// ~220 against a 128 pool (live 2026-12-18: 108 udp sessions on one
+    /// Exit, and when the forced member was ktunnel, >1100 FDs). Parked
+    /// dialers now hold no socket at all.
+    fn try_reserve_dial(self: &Arc<Self>, target: usize) -> Option<DialReservation> {
+        use std::sync::atomic::Ordering::Relaxed;
+        loop {
+            let dialing = self.dialing.load(Relaxed);
+            if self.ready_len() + dialing >= target.max(1) {
+                return None;
+            }
+            if self
+                .dialing
+                .compare_exchange(dialing, dialing + 1, Relaxed, Relaxed)
+                .is_ok()
+            {
+                return Some(DialReservation { pool: self.clone() });
+            }
+        }
     }
 
     fn try_push(&self, lk: Link) -> Result<(), Link> {
@@ -187,6 +306,23 @@ impl LinkPool {
         stats::LINKS_READY.store(0, Relaxed);
         drop(q);
         if n > 0 {
+            self.has_space.notify_waiters();
+        }
+        n
+    }
+
+    /// Drop pooled links beyond `keep` (adaptive idle: excess warm links
+    /// are pure rotation/keepalive cost when nobody is using the tunnel).
+    fn drain_excess(&self, keep: usize) -> usize {
+        let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        let before = q.len();
+        while q.len() > keep {
+            q.pop_back();
+        }
+        let n = before - q.len();
+        if n > 0 {
+            stats::LINKS_READY.store(q.len() as i64, Relaxed);
+            drop(q);
             self.has_space.notify_waiters();
         }
         n
@@ -303,6 +439,41 @@ impl MuxPool {
         }
     }
 
+    /// Configured carrier target, shrunk to one warm carrier in idle
+    /// mode (adaptive idle probing; demand snaps back to full).
+    fn effective_target(&self) -> usize {
+        crate::pool::idle_targets(
+            crate::pool::idle_mode(),
+            1,
+            1,
+            self.target_carriers,
+        )
+        .1
+    }
+
+    fn drain_excess_idle_carriers(&self, keep: usize) -> usize {
+        let mut list = self.carriers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut closed = 0usize;
+        let mut kept = 0usize;
+        list.retain(|c| {
+            if !c.is_usable() {
+                return false;
+            }
+            if kept < keep {
+                kept += 1;
+                return true;
+            }
+            if c.close_if_idle() {
+                closed += 1;
+                false
+            } else {
+                kept += 1;
+                true
+            }
+        });
+        closed
+    }
+
     fn needs_more(&self) -> bool {
         let mut list = self.carriers.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|c| c.is_usable());
@@ -314,10 +485,14 @@ impl MuxPool {
         {
             return true;
         }
-        if list.len() < self.target_carriers {
+        if list.len() < self.effective_target() {
             return true;
         }
-        list.len() < MAX_MUX_CARRIERS && list.iter().map(|c| c.load()).min().unwrap_or(0) >= GROW_AT_STREAMS_PER_CARRIER
+        // Load-driven growth only in Active mode: idle carriers have no
+        // streams by definition, and demand flips the mode first.
+        crate::pool::idle_mode() == crate::pool::IdleMode::Active
+            && list.len() < MAX_MUX_CARRIERS
+            && list.iter().map(|c| c.load()).min().unwrap_or(0) >= GROW_AT_STREAMS_PER_CARRIER
     }
 
     async fn ensure_carrier(
@@ -331,7 +506,7 @@ impl MuxPool {
             // Growth because of load is done in the background by `warm`: a request must never wait
             // for a brand-new carrier's handshake when a working one is already there (that made the
             // first burst of short requests several seconds slower on every carrier type).
-            let below_target = self.carriers.lock().unwrap_or_else(|e| e.into_inner()).len() < self.target_carriers;
+            let below_target = self.carriers.lock().unwrap_or_else(|e| e.into_inner()).len() < self.effective_target();
             let carrier_degraded =
                 carrier.addr().is_some_and(crate::health::addr_is_degraded);
             if !carrier_degraded && (!below_target || carrier.load() < 2) {
@@ -401,6 +576,7 @@ impl MuxPool {
         adaptive: &AdaptiveRuntime,
         target_addr: &[u8],
     ) -> ResumableOpenResult {
+        crate::pool::note_demand();
         for _ in 0..4 {
             if let Some(carrier) = self.ensure_carrier(pool, cfg, direct, adaptive).await {
                 match carrier
@@ -425,6 +601,7 @@ impl MuxPool {
         adaptive: &AdaptiveRuntime,
         target_addr: &[u8],
     ) -> MuxOpenResult {
+        crate::pool::note_demand();
         for _ in 0..4 {
             if let Some(carrier) = self.ensure_carrier(pool, cfg, direct, adaptive).await {
                 match carrier.open_stream(target_addr).await {
@@ -452,6 +629,9 @@ impl EntryCfg {
 }
 
 pub async fn run(cfg: EntryCfg) -> Result<()> {
+    // FD-exhaustion defence: raise RLIMIT_NOFILE soft toward hard before
+    // any dialer/listener starts (idempotent; main() already did this).
+    crate::util::raise_fd_soft_limit();
     if cfg.bridge_listen.is_none() && cfg.exits.is_empty() && cfg.listen_exit.is_none() {
         bail!("entry needs --bridge-listen, --listen-exit, and/or at least one --exit");
     }
@@ -459,6 +639,9 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
         bail!("--bridge-listen requires at least one --allow-bridge <bridge public key>");
     }
     let cfg = Arc::new(cfg);
+    // Startup counts as demand: warm the full pool first; adaptive idle
+    // only engages after 120 s of healthy quiet.
+    crate::pool::note_demand();
     let base_pool = cfg.pool.max(1);
     let direct_mode = !cfg.exits.is_empty();
     let adapt = Adapt::new(AdaptCfg {
@@ -540,18 +723,87 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
     // Background idle pool keepalive sweeper: detects silently dropped NAT/DPI links
     // before any client stalls on acquire().
     {
-        let (pool_sw, mux_sw, cfg_sw, adaptive_sw, ctl_sw) =
-            (pool.clone(), mux_pool.clone(), cfg.clone(), adaptive.clone(), ctl.clone());
+        let (pool_sw, mux_sw, cfg_sw, adaptive_sw, ctl_sw, exits_sw) = (
+            pool.clone(),
+            mux_pool.clone(),
+            cfg.clone(),
+            adaptive.clone(),
+            ctl.clone(),
+            exits.clone(),
+        );
         tokio::spawn(async move {
-            let check_after = (cfg_sw.max_age / 2)
-                .min(Duration::from_secs(20))
-                .max(Duration::from_secs(5));
             while !ctl_sw.is_draining() {
+                // Adaptive idle probing: cadence follows the current mode
+                // (Active keeps the jittered 5.5-10.5 s sweep; a perfectly
+                // periodic probe is a beacon fingerprint either way).
+                let (lo, hi, per_sweep) = crate::pool::idle_mode().sweep();
                 tokio::select! {
-                    // 5.5-10.5 s instead of a fixed 8 s: a perfectly periodic probe is a beacon
-                    // fingerprint for traffic analysis.
-                    _ = sleep(Duration::from_millis(crate::util::rand_range(5_500, 10_500) as u64)) => {}
+                    _ = sleep(Duration::from_millis(crate::util::rand_range(lo as usize, hi as usize) as u64)) => {}
                     _ = ctl_sw.drain_notify.notified() => break,
+                }
+                // Decide the mode for the next stretch. Demand (live
+                // streams) and any member trouble snap back to Active;
+                // healthy + quiet shrinks links/carriers/probes. Weak
+                // measured path (loss/RTT) goes quieter still.
+                if stats::STREAMS_ACTIVE.load(Relaxed) > 0 {
+                    crate::pool::note_demand();
+                }
+                let healthy = !exits_sw.any_unhealthy();
+                if !healthy {
+                    crate::pool::note_suspicion();
+                }
+                // Manager toggles (v0.51): PEYVAND_ADAPTIVE_IDLE=off
+                // keeps full probing always; PEYVAND_WEAK_LINK=on forces
+                // weak-link gentleness, =off disables it, unset/auto =
+                // measured loss/RTT decides.
+                let adaptive_idle = !matches!(
+                    std::env::var("PEYVAND_ADAPTIVE_IDLE").ok().as_deref(),
+                    Some("off") | Some("0") | Some("false")
+                );
+                let weak = match std::env::var("PEYVAND_WEAK_LINK").ok().as_deref() {
+                    Some("on") | Some("1") | Some("true") => true,
+                    Some("off") | Some("0") | Some("false") => false,
+                    _ => {
+                        stats::NLP_LINK_LOSS_PER_MILLE.load(Relaxed) >= 50
+                            || stats::NLP_LINK_RTT_MS.load(Relaxed) >= 400
+                    }
+                };
+                let mode = if adaptive_idle {
+                    crate::pool::idle_mode_decide(
+                    healthy,
+                    crate::pool::secs_since_demand(crate::util::now_unix()),
+                    crate::pool::secs_since_suspicion(crate::util::now_unix()),
+                    weak,
+                    )
+                } else {
+                    crate::pool::IdleMode::Active
+                };
+                if mode != crate::pool::idle_mode() {
+                    eprintln!("[entry] idle mode -> {}", mode.as_str());
+                    crate::pool::set_idle_mode(mode);
+                }
+                let eff_max_age = cfg_sw.max_age * mode.link_age_factor();
+                let check_after = (eff_max_age / 2)
+                    .min(Duration::from_secs(20 * mode.link_age_factor() as u64))
+                    .max(Duration::from_secs(5));
+                if mode != crate::pool::IdleMode::Active {
+                    let (keep_links, keep_carriers) = crate::pool::idle_targets(
+                        mode,
+                        exits_sw.member_count(),
+                        cfg_sw.pool,
+                        cfg_sw.mux_carriers,
+                    );
+                    let n = pool_sw.drain_excess(keep_links);
+                    let m = mux_sw
+                        .as_ref()
+                        .map(|mp| mp.drain_excess_idle_carriers(keep_carriers))
+                        .unwrap_or(0);
+                    if n > 0 || m > 0 {
+                        eprintln!(
+                            "[entry] {}: closed {n} excess pooled link(s), {m} idle carrier(s); one warm path per member kept",
+                            mode.as_str()
+                        );
+                    }
                 }
                 if crate::stealth::is_idle() {
                     let n = pool_sw.drain_all();
@@ -561,8 +813,8 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                     }
                     continue;
                 }
-                for _ in 0..4 {
-                    let Some(mut lk) = pool_sw.evict_expired_and_pop_for_check(cfg_sw.max_age, check_after) else {
+                for _ in 0..per_sweep {
+                    let Some(mut lk) = pool_sw.evict_expired_and_pop_for_check(eff_max_age, check_after) else {
                         break;
                     };
                     if lk.ping(KEEPALIVE_TIMEOUT).await {
@@ -761,10 +1013,35 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                 let mut backoff = adapt.tuning().backoff_min;
                 while !ctl.is_draining() {
                     // Predictive reconnect: before a historically outage-prone hour use every dialer.
+                    if stats::STREAMS_ACTIVE.load(Relaxed) > 0 {
+                        crate::pool::note_demand();
+                    }
                     let target = if crate::predict::prewarm_active() {
                         adapt.tuning().pool_target.max(dialers)
+                    } else if crate::pool::idle_mode() == crate::pool::IdleMode::Active {
+                        // Active floor: at least ~4 warm links per member.
+                        // The adapt target alone is the configured base pool
+                        // (16 by default), which with 15 members + an
+                        // autopilot-forced carrier left every other member
+                        // (udp included) at 0 links once dial reservations
+                        // made the target real (live 2026-12-18). Idle mode
+                        // still shrinks to one warm link per member below.
+                        adapt
+                            .tuning()
+                            .pool_target
+                            .max(exits.member_count() * 4)
+                            .min(dialers.max(1))
                     } else {
-                        adapt.tuning().pool_target
+                        // Adaptive idle: healthy + no demand keeps one warm
+                        // link per member instead of the full pool; demand
+                        // or suspicion flips the mode and this refills.
+                        crate::pool::idle_targets(
+                            crate::pool::idle_mode(),
+                            exits.member_count(),
+                            adapt.tuning().pool_target,
+                            cfg.mux_carriers,
+                        )
+                        .0
                     };
                     if idx >= target || crate::stealth::is_idle() {
                         tokio::select! {
@@ -773,6 +1050,16 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                         }
                         continue;
                     }
+                    // Only dial toward the target: ready + in-flight dials
+                    // already meeting it means this dialer parks socketless
+                    // instead of holding an extra live link in push_wait.
+                    let Some(_reservation) = pool.try_reserve_dial(target) else {
+                        tokio::select! {
+                            _ = sleep(Duration::from_millis(500)) => {}
+                            _ = ctl.drain_notify.notified() => return,
+                        }
+                        continue;
+                    };
                     match dial(&exits, &cfg, tx_impl.as_ref(), &adaptive).await {
                         Ok(l) => {
                             backoff = adapt.tuning().backoff_min;
@@ -781,9 +1068,29 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                             }
                         }
                         Err(e) => {
-                            stats::LINK_FAIL.fetch_add(1, Relaxed);
-                            stats::log_err_rl(&format!("[entry] dial: {e}"));
-                            let wait = adapt.next_backoff(backoff, Instant::now());
+                            let msg = e.to_string();
+                            // All circuits open: every dialer would fail
+                            // the same pick() instantly and log/spin in a
+                            // storm that helps nobody and buries the real
+                            // signal. Back off quietly with jitter instead;
+                            // half-open probing resumes when a cooldown
+                            // expires, at most a few seconds later.
+                            let wait = if msg.contains("no selectable exits") {
+                                Duration::from_millis(
+                                    crate::util::rand_range(1_500, 3_500) as u64,
+                                )
+                            } else {
+                                stats::LINK_FAIL.fetch_add(1, Relaxed);
+                                stats::log_err_rl(&format!("[entry] dial: {e}"));
+                                // EMFILE: local fd exhaustion, not an Exit
+                                // failure. Back every dialer off hard instead
+                                // of storming (the storm is what exhausts fds).
+                                if msg.contains("Too many open files") {
+                                    Duration::from_secs(5)
+                                } else {
+                                    adapt.next_backoff(backoff, Instant::now())
+                                }
+                            };
                             tokio::select! {
                                 _ = crate::netwatch::sleep_or_wake(wait) => {}
                                 _ = ctl.drain_notify.notified() => return,
@@ -797,7 +1104,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
         Some(Arc::new(DirectDialer {
             exits: exits.clone(),
             tx_impl,
-            burst_sem: Arc::new(Semaphore::new(256)),
+            burst_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_DIALS)),
         }))
     } else {
         None
@@ -949,6 +1256,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                     }
                                     link::tune(&c);
                                     let Ok(req) = forward::encode_target_req(&th, target_port) else { return };
+                                    crate::pool::note_demand();
                                     if let Acquired::Link(lk) = acquire(&pool, &cfg, direct.as_deref(), &adaptive, &req).await {
                                         let user = fstate.register_user(peer);
                                         if let Err(e) = forward::pipe_forwarded_tcp_adaptive(lk, c, fstate, user, Some(adaptive)).await {
@@ -1014,6 +1322,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                 );
                                 tokio::spawn(async move {
                                     let _permit = permit;
+                                    crate::pool::note_demand();
                                     if let Acquired::Link(lk) = acquire(&pool, &cfg, direct.as_deref(), &adaptive, &[2]).await {
                                         let user = fstate.register_user(peer);
                                         if let Err(e) = forward::relay_forwarded_udp(
@@ -1112,6 +1421,10 @@ async fn dial_once(
     addr: String,
     t: Tuning,
 ) -> Result<Link> {
+    // Bounded dial concurrency (global + per-member). Held for the whole
+    // carrier dial + Noise handshake; released on drop, including when a
+    // hedged loser future is dropped or a burst timeout cancels us.
+    let _dial_permits = acquire_dial_permits(&addr).await;
     let t0 = Instant::now();
     let ct = if addr.starts_with("auto://") {
         // The auto cascade tries sbsx/udp/ktunnel/wss before tcp; with the plain
@@ -1141,8 +1454,8 @@ async fn dial_once(
         }
     }
     .await;
-    // The pick's pending slot ends here either way; a live link counts via slot().
-    exits.release_pick(&addr);
+    // The pick's pending slot is released by the caller's PickGuard (so a
+    // cancelled/hedged-loser dial cannot leak it); a live link counts via slot().
     match res {
         Ok(l) => {
             let rtt = t0.elapsed();
@@ -1160,7 +1473,9 @@ async fn dial_once(
         }
         Err((e, stage)) => {
             let kind = Exits::classify_error(&e);
-            exits.fail_kind(&addr, kind);
+            if !Exits::is_local_resource_error(&e) {
+                exits.fail_kind(&addr, kind);
+            }
             let ev = match kind {
                 FailureKind::Timeout => TransportEvent::HandshakeTimeout,
                 FailureKind::Reset => TransportEvent::EarlyReset { bytes_transferred: 0 },
@@ -1213,11 +1528,24 @@ async fn dial(
         adapt::record_global(Event::DialFail { sig: Sig::CircuitOpen });
         bail!("no selectable exits")
     };
+    let _pick1 = PickGuard { exits, addr: a1.clone() };
     if t.hedge < 2 {
         return dial_once(exits, cfg, tx_impl, adaptive, a1, t).await;
     }
     let a2 = exits.pick_other(&a1).unwrap_or_else(|| a1.clone());
+    // pick_other() registered a pending slot only when it returned Some;
+    // the a1-clone fallback registered nothing, so guard only a real pick.
+    let _pick2 = if a2 != a1 {
+        Some(PickGuard { exits, addr: a2.clone() })
+    } else {
+        None
+    };
     adapt::HEDGED_DIALS.fetch_add(1, Relaxed);
+    // Hedged race: the first success wins and the loser future is dropped
+    // at its current await point (socket closed, dial permits and pick
+    // slot released) instead of running to completion and holding an
+    // Exit session + FDs nobody will use. Only when the first finisher
+    // *fails* do we await the other attempt.
     let fa = dial_once(exits, cfg, tx_impl, adaptive, a1, t);
     let fb = dial_once(exits, cfg, tx_impl, adaptive, a2, t);
     tokio::pin!(fa);
@@ -1361,7 +1689,10 @@ async fn acquire_inner(
         let Some(mut lk) = got else { return Acquired::Unavailable };
 
         let age = lk.age();
-        if age > t.max_age {
+        // Idle mode deliberately keeps warm links up to 10x max_age
+        // (rotation handshakes dominate idle cost); the req/resp check
+        // below proves the link live before it carries user traffic.
+        if age > t.max_age * 10 {
             continue;
         }
         if lk.send(req).await.is_err() {
@@ -1404,6 +1735,8 @@ async fn handle_socks(
 ) -> Result<()> {
     link::tune(&c);
     let (cmd, addr) = timeout(SOCKS_HANDSHAKE_TIMEOUT, socks_handshake(&mut c)).await??;
+    // Real user demand: full probing/pool targets resume immediately.
+    crate::pool::note_demand();
     match cmd {
         1 => {
             let t_open = Instant::now();
@@ -1594,6 +1927,32 @@ pub async fn socks_handshake(c: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dial_reservations_bound_live_links_to_target() {
+        // Live shape: 128 dialers each held a live link in push_wait on top
+        // of the 128-link pool (~220 live links, 108 udp sessions).
+        let pool = LinkPool::new(128);
+        let r1 = pool.try_reserve_dial(2).expect("first reservation");
+        let r2 = pool.try_reserve_dial(2).expect("second reservation");
+        assert!(pool.try_reserve_dial(2).is_none(), "target met: park socketless");
+        drop(r1);
+        let _r3 = pool.try_reserve_dial(2).expect("released slot reusable");
+        drop(r2);
+    }
+
+    #[test]
+    fn dial_concurrency_caps_are_far_below_pool_target() {
+        assert_eq!(MAX_CONCURRENT_DIALS, 24);
+        assert_eq!(member_dial_cap("udp://203.0.113.5:4447"), 4);
+        assert_eq!(member_dial_cap("sbsx://203.0.113.5:4447"), 4);
+        assert_eq!(member_dial_cap("auto://203.0.113.5:443"), 4);
+        assert_eq!(member_dial_cap("203.0.113.5:443"), 8);
+        assert_eq!(member_dial_cap("ws://203.0.113.5:2052"), 8);
+        // Even if every member is a datagram carrier, per-member caps keep
+        // one Exit from absorbing the whole global dial budget.
+        assert!(member_dial_cap("udp://x:1") < MAX_CONCURRENT_DIALS);
+    }
 
     #[tokio::test]
     async fn neg_bridge_handshake_prefix_flood_bounded() {

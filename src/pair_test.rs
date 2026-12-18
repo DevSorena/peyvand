@@ -25,7 +25,7 @@ use crate::sarab::{CoverHeaderMode, EpochKeyRing, PolyFrame};
 use crate::sbsx::{self, SbsxHeader};
 use crate::simorgh::EntropyBudgetShaper;
 use crate::transport::{AutoTransport, Transport};
-use crate::transport_engine::{CarrierKind, TransportRegistry};
+use crate::transport_engine::{CarrierKind, KcpFecCarrier, QuicStreamFramer, TransportRegistry};
 use crate::util::{ct_eq, detect_tz_offset_min, hex, now_unix, rand_bytes, unhex};
 use anyhow::{bail, Context, Result};
 use hmac::{Hmac, Mac};
@@ -365,6 +365,23 @@ impl ProtoProbeResult {
         self.reachable && !self.is_loopback_echo()
     }
 
+    /// Profile/kernel/generic/helper probe rows: really exercised on the path
+    /// (codec framing, saved tunnel iface, configured relay variant, helper
+    /// endpoint), but the row name is not a dialable carrier URI auto-setup
+    /// could apply, so it must never win or seed intelligence. The marker is
+    /// part of the note the operator reads, not hidden state.
+    pub fn is_non_winner_probe(&self) -> bool {
+        self.note.contains("[profile-probe:")
+            || self.note.contains("[kernel-probe:")
+            || self.note.contains("[generic-relay:")
+            || self.note.contains("[helper-probe:")
+    }
+
+    /// Eligible for winner/failover/harsh/wartime selection.
+    pub fn winner_eligible(&self) -> bool {
+        self.real_reachable() && !self.is_non_winner_probe()
+    }
+
     /// Composite per-tunnel score emitted by `compute_proto_score`, clamped for display.
     pub fn score_pct(&self) -> f64 {
         if self.score.is_finite() { self.score.clamp(0.0, 100.0) } else { 0.0 }
@@ -448,28 +465,62 @@ fn carrier_result_present(results: &[ProtoProbeResult], name: &str) -> bool {
     false
 }
 
+/// Reason category for the NOT_TESTED summary grouping (counts by cause,
+/// not one undifferentiated pile). Stable strings: manager/env may parse them.
+pub fn not_tested_category(name: &str) -> &'static str {
+    match name {
+        "gost" | "gost-tls" | "peyvand-gost-relay" => "gost-relay-not-deployed",
+        n if n.starts_with("peyvand-gost-relay-") => "gost-relay-not-deployed",
+        "frp" => "frp-not-deployed",
+        n if n.starts_with("frp-") => "frp-not-deployed",
+        "tcp6" | "udp6" | "g6" => "ipv6-not-configured",
+        "gre" | "ipip" | "sit" | "gretap" | "vxlan" | "geneve" | "l2tp" | "wireguard"
+        | "peyvand_light" | "gre-4in6" | "gre-6to4" => "kernel-tunnel-not-created",
+        "backhaul" | "xray" | "sshfwd" | "cluster" | "mesh" | "lb" | "rescue" | "revpath"
+        | "pathtest" => "helper-engine-not-a-carrier",
+        "ark" | "kcp-fec" | "quic-stream" | "wave" | "phantom" | "ghost" | "masque"
+        | "media" | "siphon" | "chrono" => "profile-no-dial-path",
+        _ => "other",
+    }
+}
+
 /// Why a method has no live result in this run, and what to do to test it.
 /// Every NOT_TESTED row must carry one of these — a bare NOT_TESTED with no
 /// reason (the old behaviour) tells the operator nothing.
 pub fn not_tested_reason(name: &str, dialable: bool) -> String {
     match name {
-        "gost" | "gost-tls" => "no Gost relay configured for this test; set PEYVAND_GOST_TEST_RELAY=gost://RELAY:PORT (manager fills this from the Entry pool) or deploy Gost on the Exit".into(),
-        "peyvand-gost-relay" => "no Peyvand-Gost relay deployed/configured; deploy via manager Gost menu or set PEYVAND_GOST_RELAY_ADDRS".into(),
+        "gost" | "gost-tls" => "no Gost relay configured for this test; set PEYVAND_GOST_TEST_RELAY=gost://RELAY:PORT (manager fills this from the Entry pool) or deploy Gost on the Exit (manager: Complete Feature Console > Gost + Peyvand-Gost Relay)".into(),
+        "peyvand-gost-relay" => "no Peyvand-Gost relay variant deployed/configured; deploy one via manager Complete Feature Console > Gost + Peyvand-Gost Relay, or set PEYVAND_GOST_RELAY_ADDRS=peyvand-gost-relay-tls://HOST:PORT (any one variant makes this generic row probe it for real)".into(),
         n if n.starts_with("peyvand-gost-relay-") => format!(
-            "relay {n} not deployed/configured on this path; deploy via manager Gost menu or set PEYVAND_GOST_RELAY_ADDRS={n}://HOST:PORT"
+            "relay {n} not deployed/configured on this path; deploy via manager Complete Feature Console > Gost + Peyvand-Gost Relay or set PEYVAND_GOST_RELAY_ADDRS={n}://HOST:PORT; or ephemeral-test it: PEYVAND_PAIR_EPHEMERAL_RELAY=1 here + PEYVAND_PAIR_ALLOW_EPHEMERAL_RELAY=1 on the responder (needs peyvand-gost binary + relay cert on responder, firewall open base+10..base+16)"
         ),
-        "frp" => "no FRP relay deployed/configured; deploy via manager Advanced FRP menu or set FRP_ADVANCED_ADDRS".into(),
+        "frp" => "no FRP method deployed/configured; deploy via manager Complete Feature Console > Advanced FRP + Backhaul, or set FRP_ADVANCED_ADDRS=frp-quic://HOST:PORT (any one method makes this generic row probe it for real)".into(),
         n if n.starts_with("frp-") => format!(
-            "FRP method {n} not deployed/configured on this path; deploy via manager Advanced FRP menu or set FRP_ADVANCED_ADDRS={n}://HOST:PORT"
+            "FRP method {n} not deployed/configured on this path; deploy via manager Complete Feature Console > Advanced FRP + Backhaul or set FRP_ADVANCED_ADDRS={n}://HOST:PORT (forwarded TCP port on frps); pair-test cannot spawn frps+frpc ephemerally (needs token + both-side config), so no fake pass"
         ),
-        "tcp6" | "udp6" => "pair link is IPv4, so IPv6 was not exercised; start the responder with the server public IPv6 (manager auto-detects it) and re-run".into(),
-        "g6" => "IPv6 GRE link is not created by pair-test; create it in the manager IPv6 GRE menu (key g) on both servers, then run g6 doctor".into(),
-        "gre" | "ipip" | "sit" | "gretap" | "vxlan" | "geneve" | "l2tp" | "wireguard" | "peyvand_light" => {
-            "kernel tunnel (LTM): needs interface setup on both servers, not a pair-test probe; create it in the manager LTM menu".into()
-        }
-        "xray" | "sshfwd" | "cluster" | "mesh" | "lb" | "rescue" | "revpath" | "pathtest" | "backhaul" => {
-            "helper/engine, not a dialable carrier in this matrix; use its manager menu entry to deploy/test it".into()
-        }
+        "tcp6" | "udp6" => "pair link is IPv4 and no peer IPv6 was given, so IPv6 was not exercised; re-run with PEYVAND_PAIR_PEER_V6=<responder public IPv6> (responder must bind ::, manager 2-Server Conn Test > Start Responder auto-detects it) or start the responder with the public IPv6 in the pair link".into(),
+        "g6" => "no saved IPv6 GRE link with its interface up on this server; create it in manager IPv6 GRE + FRP menu (key g: item 1 Set up IRAN side / item 2 Join on FOREIGN side), check item 4 IPv6 Doctor (g6 doctor), then re-run: pair-test probes the inner peer for real".into(),
+        "gre-4in6" | "gre-6to4" => format!(
+            "kernel GRE wrap {name} is not created by pair-test and no inner peer is configured; create it on both servers in manager Peyvand Tunneling Suite > item 6 GRE Wraps & /30 Pair, then set PEYVAND_PAIR_KERNEL_PEERS={name}=<inner peer IP> and re-run for a real inner-path echo"
+        ),
+        "peyvand_light" => "Peyvand Light kernel tunnel not probed: no inner peer configured; set it up in manager Linux Tunnel Manager (Core LTM) > item 2 Peyvand Light Setup on both servers, then set PEYVAND_PAIR_KERNEL_PEERS=peyvand_light=<inner peer IP> and re-run".into(),
+        "gre" | "ipip" | "sit" | "gretap" | "vxlan" | "geneve" | "l2tp" | "wireguard" => format!(
+            "kernel tunnel (LTM) {name}: no saved tunnel with its interface up on this server; create it on both servers in manager Linux Tunnel Manager (Core LTM) > item 1 Create Kernel Tunnel (restore: item 4 Saved Tunnels & Restore), then re-run: pair-test echoes the saved inner peer for real; or set PEYVAND_PAIR_KERNEL_PEERS={name}=<inner peer IP>"
+        ),
+        "backhaul" => "helper/engine, not a dialable carrier; deploy both sides in manager Peyvand Tunneling Suite > item 8 FRP / Backhaul Setup (bh1_ bundle), then set PEYVAND_PAIR_HELPER_ADDRS=backhaul=<forwarded HOST:PORT> to probe the endpoint, or use its own health check".into(),
+        "xray" => "helper/engine, not a dialable carrier; set up in manager Peyvand Tunneling Suite > item 9 Xray REALITY keygen (peyvand xray), then set PEYVAND_PAIR_HELPER_ADDRS=xray=<HOST:PORT> to probe the endpoint accepts TCP (full REALITY session is xray's own test)".into(),
+        "sshfwd" => "helper/engine, not a dialable carrier; set up with peyvand sshfwd (manager Peyvand Tunneling Suite > item 9), then set PEYVAND_PAIR_HELPER_ADDRS=sshfwd=<forwarded HOST:PORT> to probe it (authenticated echo if it forwards to this responder)".into(),
+        "cluster" | "mesh" | "lb" => format!(
+            "helper/engine {name}, not a dialable carrier and not a single endpoint to probe; build/check it in manager Peyvand Tunneling Suite > item 11 Cluster Hub Mesh & LB (hc1_ join code), then pair-test the member carriers it balances"
+        ),
+        "rescue" => "helper/engine, not a dialable carrier; it is an egress/rescue path check, run it from manager Complete Feature Console > item 11 Carrier Swap & Discovery (rescue), not from the pair matrix".into(),
+        "revpath" => "diagnostic, not a carrier: run manager Peyvand Tunneling Suite > item 4 Reverse-Path Doctor against the GRE iface/inner IPs; pair-test rows above already show the forward path".into(),
+        "pathtest" => "diagnostic, not a carrier: it is the other tester; run manager Peyvand Tunneling Suite > item 3 Multi-carrier PathTest (pt1_ code) for its carrier benchmark".into(),
+        "ghost" => "profile with no transport::dial path: ghost-TCP desync needs a CAP_NET_RAW raw-socket decoy with calibrated H_DPI, which pair-test will not craft; calibrate/check in manager Path Diagnostics > item 9 Ghost Plan (underlying tcp row shows the path it would desync)".into(),
+        "ark" | "kcp-fec" | "quic-stream" | "wave" | "phantom" | "masque" | "media"
+        | "siphon" | "chrono" => format!(
+            "profile {name} has no transport::dial path; its codec/parameters are profile-probed over the real path in full/quick mode, so re-run without --mode wartime to exercise it (never a winner, labelled with the underlying carrier)"
+        ),
         _ if dialable => "registered dialable carrier, but this responder returned no result for it; test against a matching listener/relay (auto-probe via Auto-Setup)".into(),
         _ => "registered profile/helper carrier with no transport::dial path in this build; reported for completeness, nothing to dial".into(),
     }
@@ -521,8 +572,8 @@ impl PairMatrixReport {
         // Loopback echo rows are never eligible (see is_loopback_echo).
         let best_primary = results
             .iter()
-            .find(|r| r.real_reachable() && r.dialable)
-            .or_else(|| results.iter().find(|r| r.real_reachable()))
+            .find(|r| r.winner_eligible() && r.dialable)
+            .or_else(|| results.iter().find(|r| r.winner_eligible()))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "auto".to_string());
 
@@ -534,9 +585,9 @@ impl PairMatrixReport {
 
         let best_failover = results
             .iter()
-            .find(|r| r.real_reachable() && r.dialable && r.name != best_primary && r.family != primary_fam)
-            .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable && r.name != best_primary))
-            .or_else(|| results.iter().find(|r| r.real_reachable() && r.name != best_primary))
+            .find(|r| r.winner_eligible() && r.dialable && r.name != best_primary && r.family != primary_fam)
+            .or_else(|| results.iter().find(|r| r.winner_eligible() && r.dialable && r.name != best_primary))
+            .or_else(|| results.iter().find(|r| r.winner_eligible() && r.name != best_primary))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "badsaba".to_string());
 
@@ -549,8 +600,8 @@ impl PairMatrixReport {
         };
         let best_harsh = results
             .iter()
-            .find(|r| r.real_reachable() && r.dialable && is_harsh_carrier(&r.name))
-            .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable))
+            .find(|r| r.winner_eligible() && r.dialable && is_harsh_carrier(&r.name))
+            .or_else(|| results.iter().find(|r| r.winner_eligible() && r.dialable))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "sangar".to_string());
 
@@ -563,31 +614,31 @@ impl PairMatrixReport {
 
         let tcp_family_up = results
             .iter()
-            .any(|r| r.real_reachable() && matches!(r.name.as_str(), "tcp" | "tcp+camo" | "ws" | "wss" | "ktunnel" | "sangar"));
+            .any(|r| r.winner_eligible() && matches!(r.name.as_str(), "tcp" | "tcp+camo" | "ws" | "wss" | "ktunnel" | "sangar"));
         let udp_fast_up = results
             .iter()
-            .any(|r| r.real_reachable() && matches!(r.name.as_str(), "udp" | "sbsx" | "sbsx+morph" | "zalzal" | "shabnam" | "sarab" | "fnt"));
+            .any(|r| r.winner_eligible() && matches!(r.name.as_str(), "udp" | "sbsx" | "sbsx+morph" | "zalzal" | "shabnam" | "sarab" | "fnt"));
         let dns_up = results
             .iter()
-            .any(|r| r.real_reachable() && matches!(r.name.as_str(), "badsaba" | "beacon"));
-        let any_up = results.iter().any(|r| r.real_reachable());
+            .any(|r| r.winner_eligible() && matches!(r.name.as_str(), "badsaba" | "beacon"));
+        let any_up = results.iter().any(|r| r.winner_eligible());
 
         // In wartime / blackout scenarios (or when normal TCP+UDP fail), prioritize BADSABA (DNS) first!
         let best_wartime = if !tcp_family_up && !udp_fast_up {
             results
                 .iter()
-                .find(|r| r.real_reachable() && r.name == "badsaba")
-                .or_else(|| results.iter().find(|r| r.real_reachable() && r.tier == "WARTIME" && r.dialable))
-                .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable))
-                .or_else(|| results.iter().find(|r| r.real_reachable()))
+                .find(|r| r.winner_eligible() && r.name == "badsaba")
+                .or_else(|| results.iter().find(|r| r.winner_eligible() && r.tier == "WARTIME" && r.dialable))
+                .or_else(|| results.iter().find(|r| r.winner_eligible() && r.dialable))
+                .or_else(|| results.iter().find(|r| r.winner_eligible()))
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| "badsaba".to_string())
         } else {
             results
                 .iter()
-                .find(|r| r.real_reachable() && r.tier == "WARTIME" && r.dialable)
-                .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable && is_wartime_carrier(&r.name)))
-                .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable))
+                .find(|r| r.winner_eligible() && r.tier == "WARTIME" && r.dialable)
+                .or_else(|| results.iter().find(|r| r.winner_eligible() && r.dialable && is_wartime_carrier(&r.name)))
+                .or_else(|| results.iter().find(|r| r.winner_eligible() && r.dialable))
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| "badsaba".to_string())
         };
@@ -744,7 +795,7 @@ impl PairMatrixReport {
             .count();
         let n_untested = self.results.len() - n_tested;
         let why = |name: &str| -> String {
-            match self.results.iter().find(|r| r.name == name && r.real_reachable()) {
+            match self.results.iter().find(|r| r.name == name && r.winner_eligible()) {
                 Some(r) => format!(
                     "score {:.1}, rtt {:.1}ms, loss {:.0}%, family {}",
                     r.score, r.rtt_ms, r.loss_pct, r.family
@@ -754,10 +805,31 @@ impl PairMatrixReport {
         };
         out.push_str("--------------------------------------------------------------------------------------------------------\n");
         out.push_str(&format!("  [NETWORK ASSESSMENT]     {}\n", self.network_assessment));
+        let profile_pass = self
+            .results
+            .iter()
+            .filter(|r| r.real_reachable() && r.is_non_winner_probe())
+            .count();
         out.push_str(&format!(
-            "  [COVERAGE]               {} methods listed: {n_tested} tested ({n_pass} passed on the real path, {loopback_cnt} loopback-only, {n_blocked} blocked), {n_untested} not tested (reason per row below)\n",
+            "  [COVERAGE]               {} methods listed: {n_tested} tested ({n_pass} passed on the real path incl. {profile_pass} profile/kernel/generic probes that never win, {loopback_cnt} loopback-only, {n_blocked} blocked), {n_untested} not tested (reason per row below)\n",
             self.results.len()
         ));
+        if n_untested > 0 {
+            let mut cats: Vec<(&'static str, usize)> = Vec::new();
+            for r in self.results.iter().filter(|r| r.verdict == "NOT_TESTED") {
+                let c = not_tested_category(&r.name);
+                match cats.iter_mut().find(|(k, _)| *k == c) {
+                    Some((_, n)) => *n += 1,
+                    None => cats.push((c, 1)),
+                }
+            }
+            cats.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            let grouped: Vec<String> = cats.iter().map(|(c, n)| format!("{c}={n}")).collect();
+            out.push_str(&format!(
+                "  [NOT TESTED BY REASON]   {}\n",
+                grouped.join(" ")
+            ));
+        }
         out.push_str(&format!("  [TUNNEL SUMMARY]         {pass_dial}/{tested_dial} tested dialable tunnels PASSED  |  {pass_war}/{tot_war} tested wartime/DNS checks PASSED\n"));
         out.push_str(&format!("  [WINNER #1 PRIMARY]      {}  ({})\n", self.best_primary, why(&self.best_primary)));
         out.push_str(&format!("  [WINNER #2 FAILOVER]     {}  ({})\n", self.best_failover, why(&self.best_failover)));
@@ -801,20 +873,45 @@ impl PairMatrixReport {
         out
     }
 
+    fn not_tested_in_category(&self, category: &str) -> usize {
+        self.results
+            .iter()
+            .filter(|r| r.verdict == "NOT_TESTED" && not_tested_category(&r.name) == category)
+            .count()
+    }
+
     pub fn to_env_text(&self) -> String {
         format!(
-            "PAIR_HOST={}\nPAIR_BASE_PORT={}\nPAIR_MODE={}\nPAIR_METHODS_TOTAL={}\nPAIR_TESTED_COUNT={}\nPAIR_PASSED_COUNT={}\nPAIR_BLOCKED_COUNT={}\nPAIR_NOT_TESTED_COUNT={}\nBEST_PRIMARY_CARRIER={}\nBEST_FAILOVER_CARRIER={}\nBEST_HARSH_CARRIER={}\nBEST_WARTIME_CARRIER={}\nPMTU_BLACKHOLE={}\nRECOMMENDED_MORPH={}\nRECOMMENDED_SBSX_PROFILE={}\nRECOMMENDED_AUTO_VANGUARD={}\nRECOMMENDED_BADSABA_FALLBACK={}\nNETWORK_ASSESSMENT=\"{}\"\n",
+            "PAIR_HOST={}\nPAIR_BASE_PORT={}\nPAIR_MODE={}\nPAIR_METHODS_TOTAL={}\nPAIR_TESTED_COUNT={}\nPAIR_REAL_TESTED_COUNT={}\nPAIR_PASSED_COUNT={}\nPAIR_PROFILE_PASSED_COUNT={}\nPAIR_LOOPBACK_COUNT={}\nPAIR_BLOCKED_COUNT={}\nPAIR_NOT_TESTED_COUNT={}\nPAIR_NOT_TESTED_GOST_RELAY_COUNT={}\nPAIR_NOT_TESTED_FRP_COUNT={}\nPAIR_NOT_TESTED_IPV6_COUNT={}\nPAIR_NOT_TESTED_KERNEL_COUNT={}\nPAIR_NOT_TESTED_HELPER_COUNT={}\nPAIR_NOT_TESTED_PROFILE_COUNT={}\nBEST_PRIMARY_CARRIER={}\nBEST_FAILOVER_CARRIER={}\nBEST_HARSH_CARRIER={}\nBEST_WARTIME_CARRIER={}\nPMTU_BLACKHOLE={}\nRECOMMENDED_MORPH={}\nRECOMMENDED_SBSX_PROFILE={}\nRECOMMENDED_AUTO_VANGUARD={}\nRECOMMENDED_BADSABA_FALLBACK={}\nNETWORK_ASSESSMENT=\"{}\"\n",
             self.host,
             self.base_port,
             self.mode.as_str(),
             self.results.len(),
             self.results.iter().filter(|r| r.verdict != "NOT_TESTED").count(),
+            self.results
+                .iter()
+                .filter(|r| r.verdict != "NOT_TESTED" && !r.is_loopback_echo())
+                .count(),
             self.results.iter().filter(|r| r.real_reachable()).count(),
+            self.results
+                .iter()
+                .filter(|r| r.real_reachable() && r.is_non_winner_probe())
+                .count(),
+            self.results
+                .iter()
+                .filter(|r| r.reachable && r.is_loopback_echo())
+                .count(),
             self.results
                 .iter()
                 .filter(|r| !r.reachable && r.verdict != "NOT_TESTED")
                 .count(),
             self.results.iter().filter(|r| r.verdict == "NOT_TESTED").count(),
+            self.not_tested_in_category("gost-relay-not-deployed"),
+            self.not_tested_in_category("frp-not-deployed"),
+            self.not_tested_in_category("ipv6-not-configured"),
+            self.not_tested_in_category("kernel-tunnel-not-created"),
+            self.not_tested_in_category("helper-engine-not-a-carrier"),
+            self.not_tested_in_category("profile-no-dial-path"),
             self.best_primary,
             self.best_failover,
             self.best_harsh,
@@ -836,7 +933,7 @@ impl PairMatrixReport {
             // used to punish carriers (gost, relays, IPv6) that never ran.
             // Loopback echoes carry no path information: seeding them recorded a
             // 1.7 ms "win" for peygham/nafas/sadaf/tufan on every pair-test.
-            if !r.dialable || r.verdict == "NOT_TESTED" || r.is_loopback_echo() {
+            if !r.dialable || r.verdict == "NOT_TESTED" || r.is_loopback_echo() || r.is_non_winner_probe() {
                 continue;
             }
             let loss_pm = (r.loss_pct * 10.0).round().clamp(0.0, 1000.0) as u16;
@@ -885,7 +982,7 @@ impl PairMatrixReport {
         for r in &self.results {
             // Loopback echoes carry no path information: seeding them recorded a
             // 1.7 ms "win" for peygham/nafas/sadaf/tufan on every pair-test.
-            if !r.dialable || r.verdict == "NOT_TESTED" || r.is_loopback_echo() {
+            if !r.dialable || r.verdict == "NOT_TESTED" || r.is_loopback_echo() || r.is_non_winner_probe() {
                 continue;
             }
             let key = match r.name.as_str() {
@@ -1012,8 +1109,481 @@ async fn measure_tcp_bulk_mbps(stream: &mut TcpStream) -> f64 {
     measure_tcp_bulk_mbps_sized(stream, b"BULK", TCP_BULK_BYTES).await
 }
 
+// ============================================================================
+// Profile probes: registered profiles with real codecs/parameters but no
+// transport::dial path (kcp-fec, quic-stream, masque, media, siphon, chrono,
+// ark, wave, phantom). The client wraps an authenticated nonce in the
+// profile's own wire framing and the responder unwraps it with the same
+// module codec, verifies, and echoes in the same framing. That exercises the
+// profile's parameters on the real path; it is NOT a dialable carrier, so
+// rows are dialable=false, note-labelled "[profile-probe: <underlying> ...]",
+// and can never win or seed intelligence (see is_non_winner_probe).
+// ghost stays NOT_TESTED: its desync decoy needs CAP_NET_RAW raw sockets.
+// ============================================================================
+
+fn profile_nonce(token: &[u8; 16], name: &str, i: usize) -> [u8; 8] {
+    let m = mac16(token, b"profile-nonce", format!("{name}:{i}").as_bytes());
+    let mut n = [0u8; 8];
+    n.copy_from_slice(&m[..8]);
+    n
+}
+
+fn profile_payload(token: &[u8; 16], label: &[u8], nonce: &[u8; 8]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(24);
+    p.extend_from_slice(nonce);
+    p.extend_from_slice(&mac16(token, label, nonce));
+    p
+}
+
+fn profile_payload_ok(token: &[u8; 16], label: &[u8], payload: &[u8]) -> Option<[u8; 8]> {
+    if payload.len() != 24 {
+        return None;
+    }
+    let mut nonce = [0u8; 8];
+    nonce.copy_from_slice(&payload[..8]);
+    ct_eq(&payload[8..24], &mac16(token, label, &nonce)).then_some(nonce)
+}
+
+/// KCP-FEC shards derived from the nonce; the responder must recover shard B
+/// from A + parity (B itself never crosses the wire).
+fn kcp_fec_shards(nonce: &[u8; 8]) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let a: Vec<u8> = (0..32).map(|i| nonce[i % 8] ^ (i as u8)).collect();
+    let b: Vec<u8> = (0..32).map(|i| nonce[(i + 3) % 8] ^ 0xA5 ^ (i as u8)).collect();
+    let parity = KcpFecCarrier::build_parity_shard(&[&a, &b]);
+    (a, b, parity)
+}
+
+fn chrono_hopper(token: &[u8; 16]) -> crate::chrono_hop::ChronoHopper {
+    let mut secret = [0u8; 32];
+    secret[..16].copy_from_slice(token);
+    secret[16..].copy_from_slice(token);
+    crate::chrono_hop::ChronoHopper::new().with_secret(secret)
+}
+
+/// Client packet for one UDP profile probe round.
+fn profile_udp_packet(name: &str, token: &[u8; 16], i: usize) -> Vec<u8> {
+    let nonce = profile_nonce(token, name, i);
+    match name {
+        "kcp-fec" => {
+            let (a, _b, parity) = kcp_fec_shards(&nonce);
+            let mut body = Vec::with_capacity(72);
+            body.extend_from_slice(&nonce);
+            body.extend_from_slice(&a);
+            body.extend_from_slice(&parity);
+            let mut pkt = b"KKCP".to_vec();
+            pkt.extend_from_slice(&body);
+            pkt.extend_from_slice(&mac16(token, b"kcp-fec", &body));
+            pkt
+        }
+        "quic-stream" => QuicStreamFramer::encode_stream_frame(
+            u64::from_be_bytes(profile_nonce(token, "quic-conn", 0)),
+            i as u64,
+            0,
+            true,
+            &profile_payload(token, b"quic-stream", &nonce),
+        ),
+        "masque" => crate::mirage_edge::MasqueCapsule::datagram(profile_payload(
+            token,
+            b"masque",
+            &nonce,
+        ))
+        .encode()
+        .unwrap_or_default(),
+        "media" => {
+            let ssrc = u32::from_be_bytes([token[0], token[1], token[2], token[3]]);
+            let mut pacer = crate::mirage_edge::MediaPacer::opus(ssrc);
+            for _ in 0..i {
+                let _ = pacer.next_frame(Vec::new());
+            }
+            pacer
+                .next_frame(profile_payload(token, b"media", &nonce))
+                .seal(token)
+        }
+        "siphon" => crate::siphon::build_siphon_dns_query(
+            0x5100u16.wrapping_add(i as u16),
+            "kh.test",
+            crate::siphon::DnsRecordKind::Txt,
+            &profile_payload(token, b"siphon", &nonce),
+        )
+        .unwrap_or_default(),
+        "chrono" => {
+            let slot = chrono_hopper(token).current_slot(now_unix());
+            let mut body = Vec::with_capacity(16);
+            body.extend_from_slice(&slot.token);
+            body.extend_from_slice(&nonce);
+            let mut pkt = b"KCHR".to_vec();
+            pkt.extend_from_slice(&body);
+            pkt.extend_from_slice(&mac16(token, b"chrono", &body));
+            pkt
+        }
+        "ark" => {
+            let now = now_unix();
+            let mut pkt = b"KARK".to_vec();
+            pkt.extend_from_slice(&mac16(token, b"ark-id", &nonce));
+            pkt.push(200); // priority: SOS-class bundle
+            pkt.extend_from_slice(&(now + 300).to_be_bytes());
+            pkt.extend_from_slice(&profile_payload(token, b"ark", &nonce));
+            pkt
+        }
+        "wave" => {
+            let wave_id = u64::from_be_bytes(profile_nonce(token, "wave-id", i));
+            let mut body = Vec::with_capacity(18);
+            body.extend_from_slice(&wave_id.to_be_bytes());
+            body.push(4); // ttl
+            body.push(0); // hop_count
+            body.extend_from_slice(&nonce);
+            let mut pkt = b"KWAV".to_vec();
+            pkt.extend_from_slice(&body);
+            pkt.extend_from_slice(&mac16(token, b"wave", &body));
+            pkt
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Responder side of the UDP profile probes. Strict MAC/codec checks only;
+/// returns None for anything that is not a verified profile packet, so the
+/// caller can run this before the carrier handlers.
+fn profile_udp_echo(
+    pkt: &[u8],
+    token: &[u8; 16],
+    ark_store: &mut crate::radio_wave::ArkBundleStore,
+    wave_router: &mut crate::radio_wave::WaveMeshRouter,
+) -> Option<Vec<u8>> {
+    if pkt.len() == 4 + 72 + 16 && &pkt[0..4] == b"KKCP" {
+        let body = &pkt[4..76];
+        if !ct_eq(&pkt[76..92], &mac16(token, b"kcp-fec", body)) {
+            return None;
+        }
+        let mut nonce = [0u8; 8];
+        nonce.copy_from_slice(&body[..8]);
+        let (a, b, _parity) = kcp_fec_shards(&nonce);
+        if body[8..40] != a[..] {
+            return None;
+        }
+        // Recover the shard that never crossed the wire, from A + parity.
+        let recovered =
+            KcpFecCarrier::recover_missing_shard(&[&body[8..40]], &body[40..72], 32).ok()?;
+        if recovered != b {
+            return None;
+        }
+        let mut rep = b"KKOK".to_vec();
+        rep.extend_from_slice(&nonce);
+        rep.extend_from_slice(&mac16(token, b"kcp-fec-ok", &nonce));
+        return Some(rep);
+    }
+    if pkt.len() == 4 + 16 + 16 && &pkt[0..4] == b"KCHR" {
+        let body = &pkt[4..20];
+        if !ct_eq(&pkt[20..36], &mac16(token, b"chrono", body)) {
+            return None;
+        }
+        let slot = chrono_hopper(token).verify_token(&body[..8], now_unix())?;
+        let mut tail = Vec::with_capacity(11);
+        tail.extend_from_slice(&body[8..16]);
+        tail.extend_from_slice(&slot.port.to_be_bytes());
+        tail.push(slot.profile_idx);
+        let mut rep = b"KCHO".to_vec();
+        rep.extend_from_slice(&tail);
+        rep.extend_from_slice(&mac16(token, b"chrono-ok", &tail));
+        return Some(rep);
+    }
+    if pkt.len() == 4 + 16 + 1 + 8 + 24 && &pkt[0..4] == b"KARK" {
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&pkt[4..20]);
+        let bundle = crate::radio_wave::ArkBundle {
+            id,
+            priority: pkt[20],
+            created_unix: now_unix(),
+            expires_unix: u64::from_be_bytes(pkt[21..29].try_into().ok()?),
+            payload: pkt[29..53].to_vec(),
+        };
+        let nonce = profile_payload_ok(token, b"ark", &bundle.payload)?;
+        if id != mac16(token, b"ark-id", &nonce) {
+            return None;
+        }
+        // Real DTN store semantics: dedup + expiry + priority drain.
+        if !ark_store.enqueue(bundle, now_unix()) {
+            return None;
+        }
+        let drained = ark_store.drain_window(1, now_unix());
+        if drained.len() != 1 || drained[0].id != id {
+            return None;
+        }
+        let mut rep = b"KAOK".to_vec();
+        rep.extend_from_slice(&nonce);
+        rep.extend_from_slice(&mac16(token, b"ark-ok", &nonce));
+        return Some(rep);
+    }
+    if pkt.len() == 4 + 18 + 16 && &pkt[0..4] == b"KWAV" {
+        let body = &pkt[4..22];
+        if !ct_eq(&pkt[22..38], &mac16(token, b"wave", body)) {
+            return None;
+        }
+        let wave_pkt = crate::radio_wave::WavePacket {
+            wave_id: u64::from_be_bytes(body[..8].try_into().ok()?),
+            ttl: body[8],
+            hop_count: body[9],
+            payload: body[10..18].to_vec(),
+        };
+        let (_local, fwd) = wave_router.ingest(wave_pkt)?;
+        let fwd = fwd?;
+        let mut tail = Vec::with_capacity(10);
+        tail.extend_from_slice(&fwd.payload);
+        tail.push(fwd.ttl);
+        tail.push(fwd.hop_count);
+        let mut rep = b"KWOK".to_vec();
+        rep.extend_from_slice(&tail);
+        rep.extend_from_slice(&mac16(token, b"wave-ok", &tail));
+        return Some(rep);
+    }
+    // Siphon: DNS-shaped query carrying a fountain symbol in the qname;
+    // answer with a real TXT response like a resolver would.
+    if let Some((txid, _kind, symbol)) = crate::siphon::parse_siphon_dns_query(pkt, "kh.test") {
+        if let Some(nonce) = profile_payload_ok(token, b"siphon", &symbol) {
+            let (_tx, _qname, q_end) = parse_dns_query(pkt)?;
+            let txt = profile_payload(token, b"siphon-ok", &nonce);
+            return Some(build_dns_txt_response(txid, &pkt[12..q_end], &txt));
+        }
+        return None;
+    }
+    // MASQUE CONNECT-UDP capsule framing (no HTTP/3 session: labelled so).
+    if let Some((capsule, used)) = crate::mirage_edge::MasqueCapsule::decode(pkt) {
+        if used == pkt.len() {
+            if let Some(nonce) = profile_payload_ok(token, b"masque", &capsule.payload) {
+                return crate::mirage_edge::MasqueCapsule::datagram(profile_payload(
+                    token,
+                    b"masque-ok",
+                    &nonce,
+                ))
+                .encode();
+            }
+        }
+    }
+    // Media SRTP frame (opus pacing parameters, SRTP auth tag).
+    if let Some(frame) = crate::mirage_edge::MediaSrtpFrame::open(token, pkt) {
+        if let Some(nonce) = profile_payload_ok(token, b"media", &frame.payload) {
+            let reply = crate::mirage_edge::MediaSrtpFrame {
+                payload_type: frame.payload_type,
+                seq: frame.seq.wrapping_add(1),
+                timestamp: frame.timestamp.wrapping_add(960),
+                ssrc: frame.ssrc,
+                payload: profile_payload(token, b"media-ok", &nonce),
+            };
+            return Some(reply.seal(token));
+        }
+    }
+    // QUIC STREAM frame codec (not a QUIC handshake: labelled so).
+    if let Ok((_cid, _sid, _off, _fin, data)) = QuicStreamFramer::decode_stream_frame(pkt) {
+        if let Some(nonce) = profile_payload_ok(token, b"quic-stream", data) {
+            return Some(QuicStreamFramer::encode_stream_frame(
+                u64::from_be_bytes(profile_nonce(token, "quic-conn", 0)),
+                _sid,
+                0,
+                true,
+                &profile_payload(token, b"quic-stream-ok", &nonce),
+            ));
+        }
+    }
+    None
+}
+
+/// Client-side reply check for one UDP profile probe round.
+fn profile_udp_reply_ok(name: &str, token: &[u8; 16], i: usize, reply: &[u8]) -> bool {
+    let nonce = profile_nonce(token, name, i);
+    match name {
+        "kcp-fec" => {
+            reply.len() == 28
+                && &reply[0..4] == b"KKOK"
+                && reply[4..12] == nonce
+                && ct_eq(&reply[12..28], &mac16(token, b"kcp-fec-ok", &nonce))
+        }
+        "quic-stream" => QuicStreamFramer::decode_stream_frame(reply)
+            .is_ok_and(|(_c, _s, _o, _f, data)| {
+                profile_payload_ok(token, b"quic-stream-ok", data) == Some(nonce)
+            }),
+        "masque" => crate::mirage_edge::MasqueCapsule::decode(reply).is_some_and(|(c, used)| {
+            used == reply.len()
+                && profile_payload_ok(token, b"masque-ok", &c.payload) == Some(nonce)
+        }),
+        "media" => crate::mirage_edge::MediaSrtpFrame::open(token, reply).is_some_and(|f| {
+            profile_payload_ok(token, b"media-ok", &f.payload) == Some(nonce)
+        }),
+        "siphon" => parse_dns_txt_response(reply, 0x5100u16.wrapping_add(i as u16))
+            .is_some_and(|txt| profile_payload_ok(token, b"siphon-ok", &txt) == Some(nonce)),
+        "chrono" => {
+            reply.len() == 4 + 11 + 16
+                && &reply[0..4] == b"KCHO"
+                && reply[4..12] == nonce
+                && ct_eq(&reply[15..31], &mac16(token, b"chrono-ok", &reply[4..15]))
+                && chrono_hopper(token)
+                    .ports
+                    .contains(&u16::from_be_bytes([reply[12], reply[13]]))
+        }
+        "ark" => {
+            reply.len() == 28
+                && &reply[0..4] == b"KAOK"
+                && reply[4..12] == nonce
+                && ct_eq(&reply[12..28], &mac16(token, b"ark-ok", &nonce))
+        }
+        "wave" => {
+            reply.len() == 4 + 10 + 16
+                && &reply[0..4] == b"KWOK"
+                && reply[4..12] == nonce
+                && reply[12] == 3 // ttl 4 -> 3 after one mesh hop
+                && reply[13] == 1 // hop_count 0 -> 1
+                && ct_eq(&reply[14..30], &mac16(token, b"wave-ok", &reply[4..14]))
+        }
+        _ => false,
+    }
+}
+
+/// Ephemeral Peyvand-Gost relay on the RESPONDER, for pair-test only.
+///
+/// The relay must live on the responder side: a relay spawned on the entry
+/// side would forward plain TCP across the path and the wss/quic/grpc/h2/obfs
+/// framing would never be exercised (a relabelled fake). Spawning a process
+/// at a peer's request is a real capability, so it is gated hard:
+///   * responder env PEYVAND_PAIR_ALLOW_EPHEMERAL_RELAY=1 (default off),
+///   * request authenticated with the pair token (KRLY arm),
+///   * only the 7 known relay variants, fixed ports base+10..base+16
+///     (manager must open those in the firewall),
+///   * relay password derived from the pair token, never sent,
+///   * child killed after 120 s, temp config removed with it.
+/// Returns the relay port, or a KRNO reason code:
+/// 0=disabled, 1=peyvand-gost binary missing, 2=relay cert missing,
+/// 3=spawn/render failed, 4=unknown variant.
+async fn spawn_ephemeral_gost_relay(
+    variant: &str,
+    base_port: u16,
+    token: &[u8; 16],
+) -> Result<u16, u8> {
+    let idx = crate::gost_engine::PEYVAND_GOST_RELAY_TRANSPORTS
+        .iter()
+        .position(|t| *t == variant)
+        .ok_or(4u8)?;
+    if std::env::var("PEYVAND_PAIR_ALLOW_EPHEMERAL_RELAY").as_deref() != Ok("1") {
+        return Err(0);
+    }
+    let bin = crate::gost_transport::find_binary_for_test().ok_or(1u8)?;
+    // Every variant except kcp terminates TLS with the deployed relay cert
+    // (render_relay_service points at these paths).
+    if variant != "peyvand-gost-relay-kcp"
+        && (!std::path::Path::new("/etc/peyvand/peyvand-relay-cert.pem").exists()
+            || !std::path::Path::new("/etc/peyvand/peyvand-relay-key.pem").exists())
+    {
+        return Err(2);
+    }
+    let port = base_port.saturating_add(10 + idx as u16);
+    let password = hex(&mac16(token, b"ephemeral-gost-pw", variant.as_bytes()));
+    let rendered = crate::gost_engine::render_relay_service(
+        variant,
+        &format!("0.0.0.0:{port}"),
+        "peyvand",
+        &password,
+        Some("peyvand-pair-ephemeral"),
+    )
+    .map_err(|_| 3u8)?;
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "peyvand-pair-ephemeral-{}-{port}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&tmp_dir).map_err(|_| 3u8)?;
+    let cfg = tmp_dir.join("relay.yaml");
+    std::fs::write(&cfg, rendered).map_err(|_| 3u8)?;
+    // Wrap in `timeout 120`: the tokio kill task below dies with the
+    // responder process (it exits when the pair session ends), which used to
+    // orphan ephemeral relays on base+10..16 forever and break the next
+    // run's spawn (port still bound). timeout enforces the cap externally.
+    let mut child = std::process::Command::new("timeout")
+        .arg("120")
+        .arg(&bin)
+        .arg("-C")
+        .arg(&cfg)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| 3u8)?;
+    // Give it a moment to bind; a dead child is a spawn failure, not a pass.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    match child.try_wait() {
+        Ok(None) => {}
+        _ => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(3);
+        }
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    });
+    Ok(port)
+}
+
+/// Entry side: ask the responder for an ephemeral relay for `variant`.
+/// Only attempted when PEYVAND_PAIR_EPHEMERAL_RELAY=1 on this side too, so a
+/// default pair-test never asks a peer to spawn anything.
+async fn request_ephemeral_gost_relay(
+    addr: SocketAddr,
+    token: [u8; 16],
+    variant: &str,
+) -> Result<u16, String> {
+    if std::env::var("PEYVAND_PAIR_EPHEMERAL_RELAY").as_deref() != Ok("1") {
+        return Err("ephemeral relay not requested (PEYVAND_PAIR_EPHEMERAL_RELAY unset)".into());
+    }
+    let nonce = rand_bytes::<16>();
+    let mut mac_data = nonce.to_vec();
+    mac_data.extend_from_slice(variant.as_bytes());
+    let mut pkt = b"KRLY".to_vec();
+    pkt.extend_from_slice(&nonce);
+    pkt.extend_from_slice(&mac16(&token, b"ephemeral-relay", &mac_data));
+    pkt.push(variant.len() as u8);
+    pkt.extend_from_slice(variant.as_bytes());
+    let mut stream = timeout(TCP_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| "ephemeral relay request connect timeout".to_string())?
+        .map_err(|e| format!("ephemeral relay request connect: {e}"))?;
+    timeout(TCP_TIMEOUT, stream.write_all(&pkt))
+        .await
+        .map_err(|_| "ephemeral relay request write timeout".to_string())?
+        .map_err(|e| format!("ephemeral relay request write: {e}"))?;
+    let mut head = [0u8; 4];
+    timeout(TCP_TIMEOUT, stream.read_exact(&mut head))
+        .await
+        .map_err(|_| "responder did not answer ephemeral relay request (old responder?)".to_string())?
+        .map_err(|e| format!("ephemeral relay reply: {e}"))?;
+    if &head == b"KRNO" {
+        let mut code = [0u8; 1];
+        let _ = timeout(TCP_TIMEOUT, stream.read_exact(&mut code)).await;
+        return Err(match code[0] {
+            0 => "responder has PEYVAND_PAIR_ALLOW_EPHEMERAL_RELAY unset (manager must opt in on the responder)".into(),
+            1 => "peyvand-gost binary missing on responder".into(),
+            2 => "relay cert /etc/peyvand/peyvand-relay-cert.pem missing on responder (deploy one TLS relay first)".into(),
+            4 => "unknown relay variant".into(),
+            _ => "ephemeral relay spawn failed on responder".into(),
+        });
+    }
+    if &head != b"KROK" {
+        return Err("unexpected ephemeral relay reply".into());
+    }
+    let mut tail = [0u8; 2 + 16];
+    timeout(TCP_TIMEOUT, stream.read_exact(&mut tail))
+        .await
+        .map_err(|_| "ephemeral relay reply timeout".to_string())?
+        .map_err(|e| format!("ephemeral relay reply: {e}"))?;
+    let port = u16::from_be_bytes([tail[0], tail[1]]);
+    let mut mac_data = nonce.to_vec();
+    mac_data.extend_from_slice(&port.to_be_bytes());
+    if !ct_eq(&tail[2..18], &mac16(&token, b"ephemeral-relay-ok", &mac_data)) {
+        return Err("ephemeral relay reply not authenticated".into());
+    }
+    Ok(port)
+}
+
 async fn handle_tcp_client(
     mut stream: TcpStream,
+    base_port: u16,
     token: [u8; 16],
     done_notify: Arc<Notify>,
     report_slot: Arc<tokio::sync::Mutex<Option<String>>>,
@@ -1147,6 +1717,79 @@ async fn handle_tcp_client(
             let _ = stream.write_all(&ack).await;
             maybe_serve_tcp_bulk(&mut stream).await;
         }
+        // Phantom-split profile probe: real SplitFrame + split-token verify,
+        // echoed as a Downlink frame on the same connection (labelled: true
+        // asymmetric up/down exits are not exercised by one pair link).
+        b"KPHN" => {
+            let mut lb = [0u8; 2];
+            if timeout(TCP_TIMEOUT, stream.read_exact(&mut lb)).await.is_err() {
+                return;
+            }
+            let n = u16::from_be_bytes(lb) as usize;
+            if n == 0 || n > 4096 {
+                return;
+            }
+            let mut buf = vec![0u8; n];
+            if timeout(TCP_TIMEOUT, stream.read_exact(&mut buf)).await.is_err() {
+                return;
+            }
+            let Some(frame) = crate::phantom_split::SplitFrame::decode(&buf) else { return };
+            if frame.dir != crate::phantom_split::SplitDir::Uplink
+                || !crate::phantom_split::verify_split_token(&token, 0x5041_4952, 1, &frame.token)
+            {
+                return;
+            }
+            let Some(nonce) = profile_payload_ok(&token, b"phantom", &frame.payload) else {
+                return;
+            };
+            let reply = crate::phantom_split::SplitFrame {
+                dir: crate::phantom_split::SplitDir::Downlink,
+                token: frame.token,
+                seq: frame.seq,
+                payload: profile_payload(&token, b"phantom-ok", &nonce),
+            };
+            let Some(wire) = reply.encode() else { return };
+            let mut pkt = b"KPHO".to_vec();
+            pkt.extend_from_slice(&(wire.len() as u16).to_be_bytes());
+            pkt.extend_from_slice(&wire);
+            let _ = stream.write_all(&pkt).await;
+        }
+        // Ephemeral Peyvand-Gost relay request (opt-in both sides, see
+        // spawn_ephemeral_gost_relay). Default: KRNO, nothing spawned.
+        b"KRLY" => {
+            let mut hdr = [0u8; 16 + 16 + 1];
+            if timeout(TCP_TIMEOUT, stream.read_exact(&mut hdr)).await.is_err() {
+                return;
+            }
+            let vlen = hdr[32] as usize;
+            if vlen == 0 || vlen > 40 {
+                return;
+            }
+            let mut vbuf = vec![0u8; vlen];
+            if timeout(TCP_TIMEOUT, stream.read_exact(&mut vbuf)).await.is_err() {
+                return;
+            }
+            let Ok(variant) = std::str::from_utf8(&vbuf) else { return };
+            let mut mac_data = hdr[..16].to_vec();
+            mac_data.extend_from_slice(variant.as_bytes());
+            if !ct_eq(&hdr[16..32], &mac16(&token, b"ephemeral-relay", &mac_data)) {
+                return;
+            }
+            match spawn_ephemeral_gost_relay(variant, base_port, &token).await {
+                Ok(port) => {
+                    let mut tail = hdr[..16].to_vec();
+                    tail.extend_from_slice(&port.to_be_bytes());
+                    let mut pkt = b"KROK".to_vec();
+                    pkt.extend_from_slice(&port.to_be_bytes());
+                    pkt.extend_from_slice(&mac16(&token, b"ephemeral-relay-ok", &tail));
+                    let _ = stream.write_all(&pkt).await;
+                }
+                Err(code) => {
+                    let _ = stream.write_all(b"KRNO").await;
+                    let _ = stream.write_all(&[code]).await;
+                }
+            }
+        }
         b"KREP" => {
             let mut hdr = [0u8; 20];
             if timeout(TCP_TIMEOUT, stream.read_exact(&mut hdr)).await.is_err() {
@@ -1181,6 +1824,8 @@ async fn run_udp_responder(sock: Arc<UdpSocket>, token: [u8; 16], stop: Arc<Noti
     let chirp = ChirpCodec::new(&token);
     let beacon = BeaconDnsCodec::new(&token, "kh.test").ok();
     let mut morph_hint = false;
+    let mut ark_store = crate::radio_wave::ArkBundleStore::new(64, 256 * 1024);
+    let mut wave_router = crate::radio_wave::WaveMeshRouter::new(256);
     let mut buf = vec![0u8; 2048];
 
     loop {
@@ -1190,6 +1835,14 @@ async fn run_udp_responder(sock: Arc<UdpSocket>, token: [u8; 16], stop: Arc<Noti
         };
         let Ok((n, src)) = recv else { continue };
         let pkt = &buf[..n];
+
+        // Profile probes (kcp-fec/quic-stream/masque/media/siphon/chrono/
+        // ark/wave): codec framing verified with the pair token, echoed in
+        // the same framing. Strict MAC checks, so carrier packets fall through.
+        if let Some(reply) = profile_udp_echo(pkt, &token, &mut ark_store, &mut wave_router) {
+            let _ = sock.send_to(&reply, src).await;
+            continue;
+        }
 
         if n == 30 && (&pkt[0..4] == b"KUDP" || &pkt[0..4] == b"KFHS") {
             let lbl = &pkt[0..4];
@@ -1405,7 +2058,7 @@ pub async fn run_pair_server(
                         let dn = done.clone();
                         let rs = report_slot.clone();
                         tokio::spawn(async move {
-                            handle_tcp_client(stream, tok, dn, rs).await;
+                            handle_tcp_client(stream, actual_base, tok, dn, rs).await;
                         });
                     }
                 }
@@ -1711,11 +2364,20 @@ async fn probe_gost_uri(name: &str, uri: &str, token: [u8; 16]) -> ProtoProbeRes
     let mut err_note = String::new();
     for _ in 0..3 {
         let t0 = Instant::now();
+        // Configured relays derive their password from the camo secret
+        // (entry dial path), not the pair token; ephemeral relays carry
+        // ?token= explicitly. Honour PEYVAND_CAMO_SECRET when present so
+        // a CLI pair-test against a deployed relay authenticates.
+        let gost_secret: Vec<u8> = std::env::var("PEYVAND_CAMO_SECRET")
+            .ok()
+            .and_then(|h| crate::util::unhex(h.trim()).ok())
+            .filter(|b| b.len() >= 16)
+            .unwrap_or_else(|| token.to_vec());
         let dial = async {
             if uri.starts_with("gost://") {
-                crate::gost_transport::connect_gost(uri, &token, Duration::from_secs(5)).await
+                crate::gost_transport::connect_gost(uri, &gost_secret, Duration::from_secs(5)).await
             } else {
-                crate::gost_transport::connect(uri, &token, Duration::from_secs(5)).await
+                crate::gost_transport::connect(uri, &gost_secret, Duration::from_secs(5)).await
             }
         };
         let mut stream = match timeout(Duration::from_secs(8), dial)
@@ -1751,7 +2413,7 @@ async fn probe_gost_uri(name: &str, uri: &str, token: [u8; 16]) -> ProtoProbeRes
                 ok += 1;
             }
             _ => {
-                err_note = "no authenticated echo through Gost relay".into();
+                err_note = "no authenticated echo through Gost relay (check relay token: PEYVAND_GOST_TOKEN or PEYVAND_CAMO_SECRET must match the deployed relay)".into();
                 break;
             }
         }
@@ -1810,23 +2472,70 @@ fn uri_host_port(uri: &str) -> Option<String> {
 /// configured relay endpoint we probe that endpoint; without one the row is
 /// NOT_TESTED with the exact reason and how to enable it.
 async fn probe_relay_method(transport: &'static str, env_key: &str, addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
-    let Some(uri) = relay_uri_from_env(env_key, transport) else {
-        return not_tested_result(transport, transport, "HARSH", true, not_tested_reason(transport, true));
-    };
+    if let Some(uri) = relay_uri_from_env(env_key, transport) {
+        return probe_relay_method_uri(transport, &uri, env_key, addr, token).await;
+    }
+    // No deployed relay: optionally ask the responder to spawn an ephemeral
+    // one (opt-in env on BOTH sides; see spawn_ephemeral_gost_relay). FRP has
+    // no ephemeral path (frps+frpc+token on both sides), so it stays honest.
+    if crate::gost_engine::is_peyvand_gost_relay(transport) {
+        match request_ephemeral_gost_relay(addr, token, transport).await {
+            Ok(port) => {
+                let host = if addr.is_ipv6() {
+                    format!("[{}]", addr.ip())
+                } else {
+                    addr.ip().to_string()
+                };
+                let password = hex(&mac16(&token, b"ephemeral-gost-pw", transport.as_bytes()));
+                let uri = format!(
+                    "{transport}://{host}:{port}?target={addr}&username=peyvand&token={password}"
+                );
+                let mut r = probe_gost_uri(transport, &uri, token).await;
+                if r.reachable {
+                    r.note = format!(
+                        "ephemeral relay spawned by responder on :{port} for this test (auto-killed <=120s); {}",
+                        r.note
+                    );
+                }
+                return r;
+            }
+            Err(why) => {
+                if std::env::var("PEYVAND_PAIR_EPHEMERAL_RELAY").as_deref() == Ok("1") {
+                    return not_tested_result(
+                        transport,
+                        transport,
+                        "HARSH",
+                        true,
+                        format!("{}; ephemeral attempt: {why}", not_tested_reason(transport, true)),
+                    );
+                }
+            }
+        }
+    }
+    not_tested_result(transport, transport, "HARSH", true, not_tested_reason(transport, true))
+}
+
+async fn probe_relay_method_uri(
+    transport: &str,
+    uri: &str,
+    env_key: &str,
+    addr: SocketAddr,
+    token: [u8; 16],
+) -> ProtoProbeResult {
     // Gost relays get a REAL probe through the relay to the pair responder
     // (auth + data). A bare TCP connect to the endpoint is wrong for the
     // UDP-based transports (kcp/quic: connection-refused on a healthy relay)
     // and proves nothing about auth for the TCP ones.
-    if crate::gost_transport::scheme_of(&uri).is_some() {
+    if crate::gost_transport::scheme_of(uri).is_some() {
         let sep = if uri.contains('?') { '&' } else { '?' };
         let full = if uri.contains("target=") {
-            uri.clone()
+            uri.to_string()
         } else {
             format!("{uri}{sep}target={addr}")
         };
         return probe_gost_uri(transport, &full, token).await;
     }
-    let Some(host_port) = uri_host_port(&uri) else {
+    let Some(host_port) = uri_host_port(uri) else {
         return not_tested_result(
             transport,
             transport,
@@ -1851,45 +2560,473 @@ async fn probe_relay_method(transport: &'static str, env_key: &str, addr: Socket
             )
         }
     };
-    let t0 = Instant::now();
-    match timeout(TCP_TIMEOUT, TcpStream::connect(target)).await {
-        Ok(Ok(_s)) => {
-            let rtt = t0.elapsed().as_secs_f64() * 1000.0;
-            let (score, verdict) = compute_proto_score(true, 0.0, rtt, 0.0, 0.0, 3.8);
-            ProtoProbeResult {
-                name: transport.into(),
-                family: transport_family(transport),
-                tier: "HARSH",
-                dialable: true,
-                reachable: true,
-                sent: 1,
-                received: 1,
-                loss_pct: 0.0,
-                rtt_ms: rtt,
-                jitter_ms: 0.0,
-                throughput_mbps: 0.0,
-                score,
-                verdict,
-                note: format!(
-                    "relay endpoint {host_port} accepts TCP; full relay auth/data path is exercised by Auto-Setup auto-probe"
-                ),
+    // FRP forwarded port: 3 connects, and on each try the authenticated pair
+    // echo. If the forward lands on this responder the echo proves the full
+    // FRP path; if it lands on the Exit camo listener (normal manager setup)
+    // TCP-accept is all pair-test can honestly claim, and it says so.
+    let mut rtts = Vec::new();
+    let mut echo_ok = 0usize;
+    let mut err_note = String::new();
+    for attempt in 0..3 {
+        let t0 = Instant::now();
+        match timeout(TCP_TIMEOUT, TcpStream::connect(target)).await {
+            Ok(Ok(mut s)) => {
+                rtts.push(t0.elapsed().as_secs_f64() * 1000.0);
+                if attempt > 0 {
+                    continue;
+                }
+                let nonce = rand_bytes::<16>();
+                let mut req = b"KTCP".to_vec();
+                req.extend_from_slice(&nonce);
+                req.extend_from_slice(&mac16(&token, b"tcp", &nonce));
+                if timeout(TCP_TIMEOUT, s.write_all(&req)).await.is_ok() {
+                    let mut rep = [0u8; 20];
+                    if timeout(Duration::from_millis(800), s.read_exact(&mut rep)).await.is_ok()
+                        && &rep[0..4] == b"KTOK"
+                        && ct_eq(&rep[4..20], &mac16(&token, b"tcp-ok", &nonce))
+                    {
+                        echo_ok += 1;
+                    }
+                }
+            }
+            Ok(Err(e)) => err_note = format!("relay endpoint {host_port} refused/unreachable: {e}"),
+            Err(_) => {
+                err_note =
+                    format!("relay endpoint {host_port} connect timeout (filtered or relay down)")
             }
         }
-        Ok(Err(e)) => blocked_result(
-            transport,
-            transport,
-            "HARSH",
-            true,
-            format!("relay endpoint {host_port} refused/unreachable: {e}"),
-        ),
-        Err(_) => blocked_result(
-            transport,
-            transport,
-            "HARSH",
-            true,
-            format!("relay endpoint {host_port} connect timeout (filtered or relay down)"),
-        ),
     }
+    if rtts.is_empty() {
+        return blocked_result(transport, transport, "HARSH", true, err_note);
+    }
+    let (rtt, jit) = rtt_stats(&rtts);
+    let loss = 100.0 * (1.0 - rtts.len() as f64 / 3.0);
+    let (score, verdict) = compute_proto_score(true, loss, rtt, jit, 0.0, 3.8);
+    ProtoProbeResult {
+        name: transport.into(),
+        family: transport_family(transport),
+        tier: "HARSH",
+        dialable: true,
+        reachable: true,
+        sent: 3,
+        received: rtts.len(),
+        loss_pct: loss,
+        rtt_ms: rtt,
+        jitter_ms: jit,
+        throughput_mbps: 0.0,
+        score,
+        verdict,
+        note: if echo_ok > 0 {
+            format!(
+                "FRP forwarded port {host_port} + authenticated pair echo OK: full relay path exercised"
+            )
+        } else {
+            format!(
+                "relay endpoint {host_port} accepts TCP (forwarded target is not this responder, so no pair echo); full relay auth/data path is exercised by Auto-Setup auto-probe"
+            )
+        },
+    }
+}
+
+/// Generic `peyvand-gost-relay` / `frp` rows: probe whichever variant is
+/// actually configured and label it, instead of NOT_TESTED while a variant
+/// row right above it passed. dialable=false + [generic-relay: marker: the
+/// variant row is the dialable/winnable one, this row must not double-win.
+async fn probe_generic_relay(name: &'static str, addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
+    let (env_key, variants): (&str, &[&str]) = if name == "peyvand-gost-relay" {
+        ("PEYVAND_GOST_RELAY_ADDRS", crate::gost_engine::PEYVAND_GOST_RELAY_TRANSPORTS)
+    } else {
+        ("FRP_ADVANCED_ADDRS", crate::engines::FRP_ADVANCED)
+    };
+    for variant in variants {
+        if let Some(uri) = relay_uri_from_env(env_key, variant) {
+            let mut r = probe_relay_method_uri(variant, &uri, env_key, addr, token).await;
+            r.name = name.into();
+            r.family = transport_family(variant);
+            r.dialable = false;
+            r.note = format!(
+                "[generic-relay: via configured {variant}; variant row is the dialable one, never a winner] {}",
+                r.note
+            );
+            return r;
+        }
+    }
+    if name == "peyvand-gost-relay" {
+        if let Ok(relay) = std::env::var("PEYVAND_GOST_TEST_RELAY") {
+            if !relay.trim().is_empty() {
+                let uri = if relay.contains("://") {
+                    relay.clone()
+                } else {
+                    format!("gost://{relay}")
+                };
+                let sep = if uri.contains('?') { '&' } else { '?' };
+                let full = if uri.contains("target=") {
+                    uri
+                } else {
+                    format!("{uri}{sep}target={addr}")
+                };
+                let mut r = probe_gost_uri(name, &full, token).await;
+                r.dialable = false;
+                r.note = format!(
+                    "[generic-relay: via configured gost:// test relay; gost row is the dialable one, never a winner] {}",
+                    r.note
+                );
+                return r;
+            }
+        }
+    }
+    not_tested_result(name, name, "HARSH", false, not_tested_reason(name, false))
+}
+
+/// Phantom-split profile probe over TCP (see KPHN responder arm).
+async fn probe_phantom(addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
+    let name = "phantom";
+    let mut rtts = Vec::new();
+    let mut err_note = String::new();
+    for i in 0..3usize {
+        let nonce = profile_nonce(&token, name, i);
+        let frame = crate::phantom_split::SplitFrame {
+            dir: crate::phantom_split::SplitDir::Uplink,
+            token: crate::phantom_split::derive_split_token(&token, 0x5041_4952, 1),
+            seq: i as u32,
+            payload: profile_payload(&token, b"phantom", &nonce),
+        };
+        let Some(wire) = frame.encode() else { break };
+        let mut pkt = b"KPHN".to_vec();
+        pkt.extend_from_slice(&(wire.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(&wire);
+        let t0 = Instant::now();
+        let attempt = async {
+            let mut s = timeout(TCP_TIMEOUT, TcpStream::connect(addr)).await??;
+            timeout(TCP_TIMEOUT, s.write_all(&pkt)).await??;
+            let mut head = [0u8; 6];
+            timeout(TCP_TIMEOUT, s.read_exact(&mut head)).await??;
+            if &head[0..4] != b"KPHO" {
+                bail!("no phantom echo");
+            }
+            let n = u16::from_be_bytes([head[4], head[5]]) as usize;
+            if n == 0 || n > 4096 {
+                bail!("bad phantom echo length");
+            }
+            let mut buf = vec![0u8; n];
+            timeout(TCP_TIMEOUT, s.read_exact(&mut buf)).await??;
+            let reply = crate::phantom_split::SplitFrame::decode(&buf)
+                .context("phantom echo frame undecodable")?;
+            if reply.dir != crate::phantom_split::SplitDir::Downlink
+                || profile_payload_ok(&token, b"phantom-ok", &reply.payload) != Some(nonce)
+            {
+                bail!("phantom echo not authenticated");
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        match attempt.await {
+            Ok(()) => rtts.push(t0.elapsed().as_secs_f64() * 1000.0),
+            Err(e) => err_note = format!("phantom split-frame echo failed: {e}"),
+        }
+    }
+    if rtts.is_empty() {
+        return blocked_result(name, name, "HARSH", false, err_note);
+    }
+    let loss = 100.0 * (1.0 - rtts.len() as f64 / 3.0);
+    let (rtt, jit) = rtt_stats(&rtts);
+    let (score, verdict) = compute_proto_score(true, loss, rtt, jit, 0.0, 3.0);
+    ProtoProbeResult {
+        name: name.into(),
+        family: transport_family(name),
+        tier: "HARSH",
+        dialable: false,
+        reachable: true,
+        sent: 3,
+        received: rtts.len(),
+        loss_pct: loss,
+        rtt_ms: rtt,
+        jitter_ms: jit,
+        throughput_mbps: 0.0,
+        score,
+        verdict,
+        note: "[profile-probe: phantom SplitFrame + split-token over TCP to responder; single pair link, true asymmetric up/down exits not exercised, never a winner] uplink/downlink frame echo OK".into(),
+    }
+}
+
+/// Parse `name=HOST[:PORT],name2=HOST` env lists (kernel inner peers,
+/// helper endpoints). Pure for tests.
+fn parse_named_addrs(raw: &str) -> Vec<(String, String)> {
+    raw.split(',')
+        .filter_map(|part| {
+            let (name, addr) = part.split_once('=')?;
+            let (name, addr) = (name.trim(), addr.trim());
+            if name.is_empty() || addr.is_empty() {
+                None
+            } else {
+                Some((name.to_string(), addr.to_string()))
+            }
+        })
+        .collect()
+}
+
+fn named_addr_from_env(env_key: &str, name: &str) -> Option<String> {
+    parse_named_addrs(&std::env::var(env_key).ok()?)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, a)| a)
+}
+
+/// Authenticated KTCP echo to an arbitrary address (kernel inner peer, g6
+/// inner peer): proves traffic really crosses that tunnel to the responder.
+async fn probe_ktcp_echo(
+    name: &str,
+    tier: &'static str,
+    target: SocketAddr,
+    token: [u8; 16],
+    note_ok: String,
+    note_fail: String,
+) -> ProtoProbeResult {
+    let mut rtts = Vec::new();
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        if let Ok(Ok(mut s)) = timeout(TCP_TIMEOUT, TcpStream::connect(target)).await {
+            let nonce = rand_bytes::<16>();
+            let mut req = b"KTCP".to_vec();
+            req.extend_from_slice(&nonce);
+            req.extend_from_slice(&mac16(&token, b"tcp", &nonce));
+            if timeout(TCP_TIMEOUT, s.write_all(&req)).await.is_ok() {
+                let mut rep = [0u8; 20];
+                if timeout(TCP_TIMEOUT, s.read_exact(&mut rep)).await.is_ok()
+                    && &rep[0..4] == b"KTOK"
+                    && ct_eq(&rep[4..20], &mac16(&token, b"tcp-ok", &nonce))
+                {
+                    rtts.push(t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+    }
+    if rtts.is_empty() {
+        return blocked_result(name, name, tier, false, note_fail);
+    }
+    let loss = 100.0 * (1.0 - rtts.len() as f64 / 3.0);
+    let (rtt, jit) = rtt_stats(&rtts);
+    let (score, verdict) = compute_proto_score(true, loss, rtt, jit, 0.0, 2.0);
+    ProtoProbeResult {
+        name: name.into(),
+        family: transport_family(name),
+        tier,
+        dialable: false,
+        reachable: true,
+        sent: 3,
+        received: rtts.len(),
+        loss_pct: loss,
+        rtt_ms: rtt,
+        jitter_ms: jit,
+        throughput_mbps: 0.0,
+        score,
+        verdict,
+        note: note_ok,
+    }
+}
+
+async fn resolve_host_port(spec: &str, default_port: u16) -> Option<SocketAddr> {
+    let spec = spec.trim();
+    if let Ok(a) = spec.parse::<SocketAddr>() {
+        return Some(a);
+    }
+    if let Ok(ip) = spec.parse::<std::net::IpAddr>() {
+        return Some(SocketAddr::new(ip, default_port));
+    }
+    if let Some((host, port_s)) = spec.rsplit_once(':') {
+        if !host.contains(':') {
+            if let Ok(port) = port_s.parse::<u16>() {
+                return resolve_target(host, port).await.ok();
+            }
+        }
+    }
+    resolve_target(spec, default_port).await.ok()
+}
+
+/// Kernel tunnel rows (LTM gre/ipip/sit/gretap/vxlan/geneve/l2tp/wireguard/
+/// peyvand_light, GRE wraps gre-4in6/gre-6to4, and g6): pair-test never
+/// creates interfaces, but when one already exists it probes the inner peer
+/// for real instead of hiding behind NOT_TESTED.
+/// Sources, in order: PEYVAND_PAIR_KERNEL_PEERS env, saved LTM tunnels
+/// (tunnels.json) with the iface up, saved g6 links with the iface up.
+async fn probe_kernel_tunnel(name: &'static str, base_port: u16, token: [u8; 16]) -> ProtoProbeResult {
+    let tier = if name == "g6" { "HARSH" } else { "DAILY" };
+    if let Some(spec) = named_addr_from_env("PEYVAND_PAIR_KERNEL_PEERS", name) {
+        return match resolve_host_port(&spec, base_port).await {
+            Some(target) => {
+                probe_ktcp_echo(
+                    name,
+                    tier,
+                    target,
+                    token,
+                    format!("[kernel-probe: inner peer {target} from PEYVAND_PAIR_KERNEL_PEERS; authenticated echo crossed the {name} tunnel, never a winner] inner-path echo OK"),
+                    format!("inner peer {target} (PEYVAND_PAIR_KERNEL_PEERS) did not answer the pair echo: tunnel down, wrong inner IP, or responder not listening on the inner address (bind :: / 0.0.0.0)"),
+                )
+                .await
+            }
+            None => not_tested_result(
+                name,
+                name,
+                tier,
+                false,
+                format!("PEYVAND_PAIR_KERNEL_PEERS entry for {name} is not a valid HOST[:PORT]: {spec}"),
+            ),
+        };
+    }
+    if name == "g6" {
+        for link_name in crate::g6::list_links() {
+            if let Ok(link) = crate::g6::load_link(&link_name) {
+                if crate::g6::iface_up(&link.iface()) {
+                    let peer = link.inner_peer();
+                    if let Some(target) = resolve_host_port(&peer, base_port).await {
+                        return probe_ktcp_echo(
+                            name,
+                            tier,
+                            target,
+                            token,
+                            format!("[kernel-probe: saved g6 link '{link_name}' iface {} up, inner peer {target}; authenticated echo crossed the IPv6 GRE tunnel, never a winner] inner-path echo OK", link.iface()),
+                            format!("g6 link '{link_name}' iface {} is up but inner peer {target} did not answer the pair echo: GRE link broken or responder not listening on the inner address (bind 0.0.0.0/::)", link.iface()),
+                        )
+                        .await;
+                    }
+                } else {
+                    return not_tested_result(
+                        name,
+                        name,
+                        tier,
+                        false,
+                        format!("saved g6 link '{link_name}' exists but iface {} is down; bring it up in manager IPv6 GRE + FRP menu (key g, item 3 Status / item 4 IPv6 Doctor, g6 doctor), then re-run", link.iface()),
+                    );
+                }
+            }
+        }
+        return not_tested_result(name, name, tier, false, not_tested_reason(name, false));
+    }
+    for saved in crate::ltm::persistence::load_tunnels() {
+        if saved.proto != name {
+            continue;
+        }
+        if saved.peer_ip.trim().is_empty() {
+            continue;
+        }
+        if !std::path::Path::new(&format!("/sys/class/net/{}", saved.dev)).exists() {
+            return not_tested_result(
+                name,
+                name,
+                tier,
+                false,
+                format!("saved LTM {name} tunnel dev {} exists in tunnels.json but the interface is down; restore it in manager Linux Tunnel Manager (Core LTM) > item 4 Saved Tunnels & Restore, then re-run", saved.dev),
+            );
+        }
+        return match resolve_host_port(&saved.peer_ip, base_port).await {
+            Some(target) => {
+                probe_ktcp_echo(
+                    name,
+                    tier,
+                    target,
+                    token,
+                    format!("[kernel-probe: saved LTM {name} dev {} up, inner peer {target}; authenticated echo crossed the kernel tunnel, never a winner] inner-path echo OK", saved.dev),
+                    format!("saved LTM {name} dev {} is up but inner peer {target} did not answer the pair echo: tunnel broken, peer inner IP stale, or responder not listening on the inner address (bind 0.0.0.0/::)", saved.dev),
+                )
+                .await
+            }
+            None => not_tested_result(
+                name,
+                name,
+                tier,
+                false,
+                format!("saved LTM {name} peer_ip '{}' is not a valid address; fix it in manager Linux Tunnel Manager (Core LTM) > item 4 Saved Tunnels & Restore", saved.peer_ip),
+            ),
+        };
+    }
+    not_tested_result(name, name, tier, false, not_tested_reason(name, false))
+}
+
+/// Helper/engine rows: backhaul/xray/sshfwd can be endpoint-probed when the
+/// operator points pair-test at the forwarded/listener address; the rest
+/// (cluster/mesh/lb/rescue/revpath/pathtest) are not single endpoints and
+/// stay NOT_TESTED with the exact menu path.
+async fn probe_helper_engine(name: &'static str, base_port: u16, token: [u8; 16]) -> ProtoProbeResult {
+    if matches!(name, "backhaul" | "xray" | "sshfwd") {
+        if let Some(spec) = named_addr_from_env("PEYVAND_PAIR_HELPER_ADDRS", name) {
+            return match resolve_host_port(&spec, base_port).await {
+                Some(target) => {
+                    let mut r = probe_ktcp_echo(
+                        name,
+                        "DAILY",
+                        target,
+                        token,
+                        format!("[helper-probe: {name} endpoint {target} from PEYVAND_PAIR_HELPER_ADDRS forwards to this responder; authenticated echo OK, never a winner] full helper path exercised"),
+                        String::new(),
+                    )
+                    .await;
+                    if !r.reachable {
+                        // No pair echo: fall back to honest TCP-accept evidence.
+                        let t0 = Instant::now();
+                        match timeout(TCP_TIMEOUT, TcpStream::connect(target)).await {
+                            Ok(Ok(_s)) => {
+                                let rtt = t0.elapsed().as_secs_f64() * 1000.0;
+                                let (score, verdict) =
+                                    compute_proto_score(true, 0.0, rtt, 0.0, 0.0, 2.0);
+                                r = ProtoProbeResult {
+                                    name: name.into(),
+                                    family: transport_family(name),
+                                    tier: "DAILY",
+                                    dialable: false,
+                                    reachable: true,
+                                    sent: 1,
+                                    received: 1,
+                                    loss_pct: 0.0,
+                                    rtt_ms: rtt,
+                                    jitter_ms: 0.0,
+                                    throughput_mbps: 0.0,
+                                    score,
+                                    verdict,
+                                    note: format!("[helper-probe: {name} endpoint {target} accepts TCP; forwarded target is not this responder so no pair echo, full session is the helper's own test, never a winner] endpoint reachable"),
+                                };
+                            }
+                            _ => {
+                                r = blocked_result(
+                                    name,
+                                    name,
+                                    "DAILY",
+                                    false,
+                                    format!("{name} endpoint {target} (PEYVAND_PAIR_HELPER_ADDRS) refused/timed out: helper down or wrong forwarded port"),
+                                );
+                            }
+                        }
+                    }
+                    r
+                }
+                None => not_tested_result(
+                    name,
+                    name,
+                    "DAILY",
+                    false,
+                    format!("PEYVAND_PAIR_HELPER_ADDRS entry for {name} is not a valid HOST[:PORT]: {spec}"),
+                ),
+            };
+        }
+    }
+    not_tested_result(name, name, "DAILY", false, not_tested_reason(name, false))
+}
+
+/// Peer IPv6 from PEYVAND_PAIR_PEER_V6 (bare or [bracketed]). Pure for tests.
+fn parse_peer_v6(raw: Option<&str>) -> Option<std::net::Ipv6Addr> {
+    let raw = raw?.trim().trim_start_matches('[').trim_end_matches(']');
+    raw.parse().ok()
+}
+
+/// IPv6 target for tcp6/udp6 when the pair link itself is IPv4: explicit env
+/// first, then a DNS AAAA for a hostname link. None = honestly not tested.
+async fn peer_v6_target(link_host: &str, base_port: u16) -> Option<SocketAddr> {
+    if let Some(ip6) = parse_peer_v6(std::env::var("PEYVAND_PAIR_PEER_V6").ok().as_deref()) {
+        return Some(SocketAddr::new(std::net::IpAddr::V6(ip6), base_port));
+    }
+    if link_host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let mut addrs = tokio::net::lookup_host((link_host, base_port)).await.ok()?;
+    addrs.find(|a| a.is_ipv6())
 }
 
 async fn probe_tcp_raw(addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
@@ -2522,7 +3659,7 @@ pub async fn run_pair_client_with_opts(
     };
     let speed = opts.mode != PairTestMode::Quick;
     let wartime_only = opts.mode == PairTestMode::Wartime;
-    let total_plan = if wartime_only { 13 } else { 26 };
+    let total_plan = if wartime_only { 35 } else { 78 };
     let mut step = 0usize;
     let mut results = Vec::with_capacity(total_plan);
     let mut push_res = |r: ProtoProbeResult| {
@@ -2782,6 +3919,34 @@ pub async fn run_pair_client_with_opts(
     for t in crate::engines::FRP_ADVANCED {
         push_res(probe_relay_method(t, "FRP_ADVANCED_ADDRS", tcp_addr, tok).await);
     }
+    // Generic relay rows probe whichever variant is configured (labelled).
+    push_res(probe_generic_relay("peyvand-gost-relay", tcp_addr, tok).await);
+    push_res(probe_generic_relay("frp", tcp_addr, tok).await);
+
+    // --- Profile probes (codec/parameters on the real path, never winners) ---
+    if !wartime_only {
+        for (name, tier, bonus, note_ok) in [
+            ("kcp-fec", "HARSH", 3.5, "[profile-probe: KcpFecCarrier parity shard over UDP to responder, responder recovered the un-sent shard; not a KCP session, never a winner] FEC recovery echo OK"),
+            ("quic-stream", "HARSH", 3.0, "[profile-probe: QuicStreamFramer STREAM frame over UDP to responder; not a QUIC handshake, never a winner] stream-frame echo OK"),
+            ("masque", "HARSH", 3.5, "[profile-probe: MASQUE CONNECT-UDP capsule framing over UDP to responder; no HTTP/3 session, never a winner] capsule echo OK"),
+            ("media", "HARSH", 3.5, "[profile-probe: MediaSrtpFrame opus pacing + SRTP tag over UDP to responder; never a winner] SRTP frame echo OK"),
+            ("siphon", "WARTIME", 4.4, "[profile-probe: siphon DNS query codec (TXT, kh.test) to responder, TXT answer; resolver striping not exercised, never a winner] DNS symbol echo OK"),
+            ("chrono", "HARSH", 3.0, "[profile-probe: chrono-hop slot token verified by responder (port/profile in reply); traffic on pair port, hopped port not listened on, never a winner] slot echo OK"),
+            ("ark", "WARTIME", 4.4, "[profile-probe: ArkBundle DTN store (dedup/expiry/priority drain) over UDP to responder; custody transfer not exercised, never a winner] bundle echo OK"),
+            ("wave", "HARSH", 3.5, "[profile-probe: WaveMeshRouter ingest (dedup, ttl-1, hop+1) over UDP to responder; multi-hop mesh not exercised, never a winner] wave echo OK"),
+        ] {
+            push_res(
+                probe_udp_burst(
+                    name, name, tier, false, u0, 4, false, bonus, note_ok,
+                    |i| profile_udp_packet(name, &tok, i),
+                    |i, r| profile_udp_reply_ok(name, &tok, i, r),
+                )
+                .await,
+            );
+        }
+        push_res(probe_phantom(tcp_addr, tok).await);
+        push_res(not_tested_result("ghost", "ghost", "HARSH", false, not_tested_reason("ghost", false)));
+    }
 
     // --- WARTIME / BLACKOUT / DNS SURVIVAL FAMILY ---
     let chirp = ChirpCodec::new(&tok);
@@ -2866,13 +4031,19 @@ pub async fn run_pair_client_with_opts(
     );
 
     // --- IPv6 methods ---
-    // With an IPv6 pair link, tcp6/udp6 are probed for real against the
-    // responder; with an IPv4 link they are NOT_TESTED with instructions.
-    // g6 (GRE+FRP) is never created by pair-test, so it always explains itself.
-    if tcp_addr.is_ipv6() {
+    // tcp6/udp6 are probed for real when the pair link is IPv6, when the
+    // operator gives the responder's IPv6 via PEYVAND_PAIR_PEER_V6, or when
+    // a hostname link has an AAAA record. Otherwise NOT_TESTED with the fix.
+    let v6_tcp = if tcp_addr.is_ipv6() {
+        Some(tcp_addr)
+    } else {
+        peer_v6_target(&link.host, link.base_port).await
+    };
+    if let Some(v6_addr) = v6_tcp {
+        let v6_udp = [SocketAddr::new(v6_addr.ip(), link.base_port.saturating_add(1))];
         push_res(
             probe_tcp_variant(
-                tcp_addr, tok, "tcp6", "tcp6", "DAILY", true,
+                v6_addr, tok, "tcp6", "tcp6", "DAILY", true,
                 "TCP over IPv6 authenticated echo OK (IPv6 path open)",
             )
             .await,
@@ -2887,7 +4058,7 @@ pub async fn run_pair_client_with_opts(
             .collect();
         push_res(
             probe_udp_burst(
-                "udp6", "udp6", "DAILY", true, u0, probes, speed, 1.0,
+                "udp6", "udp6", "DAILY", true, &v6_udp, probes, speed, 1.0,
                 "UDP over IPv6 datagrams OK (IPv6 path open)",
                 |i| {
                     let n = v6_nonces[i];
@@ -2910,7 +4081,23 @@ pub async fn run_pair_client_with_opts(
         push_res(not_tested_result("tcp6", "tcp6", "DAILY", true, not_tested_reason("tcp6", true)));
         push_res(not_tested_result("udp6", "udp6", "DAILY", true, not_tested_reason("udp6", true)));
     }
-    push_res(not_tested_result("g6", "g6", "HARSH", true, not_tested_reason("g6", true)));
+    // g6 + kernel tunnels + helpers: probed for real when already created/
+    // configured on this server, NOT_TESTED with the exact setup step else.
+    push_res(probe_kernel_tunnel("g6", link.base_port, tok).await);
+    if !wartime_only {
+        for name in [
+            "gre-4in6", "gre-6to4", "gre", "ipip", "sit", "gretap", "vxlan", "geneve",
+            "l2tp", "wireguard", "peyvand_light",
+        ] {
+            push_res(probe_kernel_tunnel(name, link.base_port, tok).await);
+        }
+        for name in [
+            "backhaul", "xray", "sshfwd", "cluster", "mesh", "lb", "rescue", "revpath",
+            "pathtest",
+        ] {
+            push_res(probe_helper_engine(name, link.base_port, tok).await);
+        }
+    }
 
     // Real SSH reachability check (for ssh:// & sshfwd fallback)
     push_res(probe_ssh_banner(&link.host, opts.ssh_port).await);
@@ -3678,7 +4865,7 @@ mod tests {
                         if let Ok((st, _)) = res {
                             let d2 = dn_tcp.clone();
                             let r2 = rs_tcp.clone();
-                            tokio::spawn(async move { handle_tcp_client(st, tok_tcp, d2, r2).await; });
+                            tokio::spawn(async move { handle_tcp_client(st, base, tok_tcp, d2, r2).await; });
                         }
                     }
                 }
@@ -3694,7 +4881,7 @@ mod tests {
         };
         let report = run_pair_client_with_opts(&link, &opts, None, None).await.unwrap();
         println!("{}", report.format_table());
-        assert!(report.results.len() >= 23, "full matrix must not shrink");
+        assert_eq!(report.results.len(), 78, "full matrix must list exactly the 78 registered methods");
         // gost, every relay/FRP method and the IPv6 methods must be listed.
         for must in ["gost", "tcp6", "udp6", "g6"] {
             assert!(
@@ -3726,6 +4913,17 @@ mod tests {
             assert!(r.reachable, "protocol {} should pass on loopback: {:?}", r.name, r);
             assert!(r.score > 50.0, "protocol {} score too low: {}", r.name, r.score);
         }
+        // Profile probes really ran against the responder and passed, but
+        // are not dialable winners; ghost stays honestly NOT_TESTED.
+        for name in ["kcp-fec", "quic-stream", "masque", "media", "siphon", "chrono", "ark", "wave", "phantom"] {
+            let row = report.results.iter().find(|r| r.name == name).unwrap();
+            assert!(row.reachable, "profile probe {name} should pass on loopback: {:?}", row);
+            assert!(!row.dialable && row.is_non_winner_probe(), "{name} must never win/seed");
+            assert_ne!(report.best_primary, name);
+        }
+        let ghost = report.results.iter().find(|r| r.name == "ghost").unwrap();
+        assert_eq!(ghost.verdict, "NOT_TESTED");
+        assert!(ghost.note.contains("CAP_NET_RAW"), "{}", ghost.note);
         assert_ne!(report.best_primary, report.best_failover);
         let server_got = report_slot.lock().await.clone();
         assert!(server_got.as_deref().is_some_and(|t| t.contains("WINNER #1 PRIMARY") && t.contains("WARTIME / BLACKOUT")));
@@ -3906,6 +5104,162 @@ mod tests {
         assert_eq!(rep.best_primary_carrier, "tcp");
         assert!(!rep.ranked_pool_uris.iter().any(|u| u.contains("127.0.0.1")), "{:?}", rep.ranked_pool_uris);
         assert!(rep.format_table().contains("LOOPBACK"));
+    }
+    #[test]
+    fn profile_codecs_roundtrip_through_responder_echo() {
+        // Every UDP profile probe: client packet -> responder codec echo ->
+        // client verification, exactly as on the wire.
+        let token = [0x42u8; 16];
+        for name in ["kcp-fec", "quic-stream", "masque", "media", "siphon", "chrono", "ark", "wave"] {
+            let mut ark = crate::radio_wave::ArkBundleStore::new(64, 256 * 1024);
+            let mut wave = crate::radio_wave::WaveMeshRouter::new(256);
+            for i in 0..3 {
+                let pkt = profile_udp_packet(name, &token, i);
+                assert!(!pkt.is_empty(), "{name} packet empty");
+                let reply = profile_udp_echo(&pkt, &token, &mut ark, &mut wave)
+                    .unwrap_or_else(|| panic!("{name} responder echo missing for round {i}"));
+                assert!(
+                    profile_udp_reply_ok(name, &token, i, &reply),
+                    "{name} reply failed client verification round {i}"
+                );
+                // Wrong token must never verify (no unauthenticated echo).
+                let mut bad = crate::radio_wave::ArkBundleStore::new(64, 256 * 1024);
+                let mut bad_wave = crate::radio_wave::WaveMeshRouter::new(256);
+                assert!(
+                    profile_udp_echo(&pkt, &[0x99u8; 16], &mut bad, &mut bad_wave).is_none(),
+                    "{name} echoed for a wrong token"
+                );
+            }
+        }
+        // KCP-FEC really recovers the shard that never crossed the wire.
+        let nonce = profile_nonce(&token, "kcp-fec", 0);
+        let (a, b, parity) = kcp_fec_shards(&nonce);
+        assert_eq!(
+            KcpFecCarrier::recover_missing_shard(&[&a], &parity, 32).unwrap(),
+            b
+        );
+    }
+
+    #[test]
+    fn profile_kernel_generic_rows_never_win_and_counts_group() {
+        let results = vec![
+            probe_row("tcp", "STRONG", "direct TCP + 512K burst", 90.0, 85.0),
+            // Faster + higher-scored than tcp, but profile/kernel probes.
+            {
+                let mut r = probe_row("kcp-fec", "STRONG", "[profile-probe: KcpFecCarrier parity shard over UDP] FEC echo OK", 40.0, 95.0);
+                r.dialable = false;
+                r
+            },
+            {
+                let mut r = probe_row("gre", "STRONG", "[kernel-probe: saved LTM gre dev gre0 up] inner echo OK", 5.0, 97.0);
+                r.dialable = false;
+                r
+            },
+            {
+                let mut r = probe_row("peyvand-gost-relay", "STRONG", "[generic-relay: via configured peyvand-gost-relay-tls] echo OK", 50.0, 93.0);
+                r.dialable = false;
+                r
+            },
+            probe_row("peygham", "LOOPBACK", "[loopback-only] CDN/H2 loopback", 1.7, 99.0),
+        ];
+        let rep = PairMatrixReport::build("203.0.113.5".into(), 29440, results);
+        assert_eq!(rep.best_primary, "tcp");
+        for winner in [&rep.best_primary, &rep.best_failover, &rep.best_harsh, &rep.best_wartime] {
+            assert!(
+                !matches!(winner.as_str(), "kcp-fec" | "gre" | "peyvand-gost-relay" | "peygham"),
+                "non-winner probe crowned: {winner}"
+            );
+        }
+        let table = rep.format_table();
+        assert!(table.contains("[NOT TESTED BY REASON]"), "{table}");
+        assert!(table.contains("frp-not-deployed="), "{table}");
+        assert!(table.contains("kernel-tunnel-not-created="), "{table}");
+        assert!(table.contains("3 profile/kernel/generic probes that never win"), "{table}");
+        let env = rep.to_env_text();
+        assert!(env.contains("PAIR_LOOPBACK_COUNT=1"), "{env}");
+        assert!(env.contains("PAIR_PROFILE_PASSED_COUNT=3"), "{env}");
+        // listed = tested + not_tested; passed excludes loopback.
+        let total = rep.results.len();
+        let tested = rep.results.iter().filter(|r| r.verdict != "NOT_TESTED").count();
+        let untested = rep.results.iter().filter(|r| r.verdict == "NOT_TESTED").count();
+        assert_eq!(total, tested + untested);
+        assert!(rep.results.iter().filter(|r| r.verdict == "NOT_TESTED").all(|r| r.sent == 0 && !r.reachable));
+    }
+
+    #[test]
+    fn not_tested_categories_and_exact_prerequisites() {
+        for (name, cat) in [
+            ("peyvand-gost-relay-wss", "gost-relay-not-deployed"),
+            ("peyvand-gost-relay", "gost-relay-not-deployed"),
+            ("frp-xtcp", "frp-not-deployed"),
+            ("frp", "frp-not-deployed"),
+            ("tcp6", "ipv6-not-configured"),
+            ("g6", "ipv6-not-configured"),
+            ("wireguard", "kernel-tunnel-not-created"),
+            ("gre-4in6", "kernel-tunnel-not-created"),
+            ("backhaul", "helper-engine-not-a-carrier"),
+            ("pathtest", "helper-engine-not-a-carrier"),
+            ("ark", "profile-no-dial-path"),
+            ("ghost", "profile-no-dial-path"),
+        ] {
+            assert_eq!(not_tested_category(name), cat, "{name}");
+        }
+        for (name, needle) in [
+            ("ghost", "CAP_NET_RAW"),
+            ("gre-4in6", "PEYVAND_PAIR_KERNEL_PEERS=gre-4in6="),
+            ("gre", "Create Kernel Tunnel"),
+            ("peyvand_light", "Peyvand Light Setup"),
+            ("backhaul", "PEYVAND_PAIR_HELPER_ADDRS=backhaul="),
+            ("xray", "Xray REALITY"),
+            ("cluster", "Cluster Hub Mesh & LB"),
+            ("revpath", "Reverse-Path Doctor"),
+            ("pathtest", "Multi-carrier PathTest"),
+            ("ark", "full/quick"),
+            ("tcp6", "PEYVAND_PAIR_PEER_V6"),
+            ("peyvand-gost-relay-obfs", "PEYVAND_PAIR_ALLOW_EPHEMERAL_RELAY"),
+            ("frp-quic", "cannot spawn frps+frpc"),
+        ] {
+            let reason = not_tested_reason(name, false);
+            assert!(reason.contains(needle), "{name} reason must mention {needle}: {reason}");
+        }
+    }
+
+    #[test]
+    fn peer_v6_and_named_addr_parsing() {
+        assert_eq!(
+            parse_peer_v6(Some("2001:db8::1")),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        assert_eq!(
+            parse_peer_v6(Some("[2001:db8::2]")),
+            Some("2001:db8::2".parse().unwrap())
+        );
+        assert!(parse_peer_v6(Some("203.0.113.5")).is_none());
+        assert!(parse_peer_v6(Some("")).is_none());
+        assert!(parse_peer_v6(None).is_none());
+        assert_eq!(
+            parse_named_addrs("gre=10.99.1.2, wireguard=10.66.0.2:29440,badentry,=x"),
+            vec![
+                ("gre".to_string(), "10.99.1.2".to_string()),
+                ("wireguard".to_string(), "10.66.0.2:29440".to_string()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ephemeral_relay_rejects_unknown_variant_before_env_gate() {
+        // Unknown variant is refused outright; known variants additionally
+        // need the responder opt-in env (not set here, so nothing spawns).
+        assert_eq!(
+            spawn_ephemeral_gost_relay("peyvand-gost-relay-nope", 29440, &[0u8; 16]).await,
+            Err(4)
+        );
+        if std::env::var("PEYVAND_PAIR_ALLOW_EPHEMERAL_RELAY").as_deref() != Ok("1") {
+            assert_eq!(
+                spawn_ephemeral_gost_relay("peyvand-gost-relay-wss", 29440, &[0u8; 16]).await,
+                Err(0)
+            );
+        }
     }
 }
 

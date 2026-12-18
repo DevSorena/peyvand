@@ -20,12 +20,50 @@ use tokio::time::sleep;
 const HISTORY_CAP: usize = 60;
 const CB_TIMEOUT_THRESHOLD: u32 = 3;
 const CB_RESET_THRESHOLD: u32 = 2;
+/// Timeout/other failures must also be *spread over time* before they trip
+/// the breaker. Live 2026-12-18: with up to 128 concurrent dialers, three
+/// dials to the same member timing out in the same instant (one network
+/// blip, or local EMFILE noise) tripped the circuit instantly, and every
+/// member tripping together collapsed the pool to 0 selectable. Three
+/// failures spanning at least this long are independent evidence; a burst
+/// inside the window is one event counted three times. A much larger burst
+/// (`CB_BURST_THRESHOLD` distinct attempts) still trips immediately, so a
+/// genuinely dead member under heavy dial pressure is not kept in rotation.
+/// Resets keep the old immediate rule: an RST is a positive signal from the
+/// peer/path, not an absence of one.
+const CB_TIMEOUT_MIN_SPAN: Duration = Duration::from_secs(3);
+const CB_BURST_THRESHOLD: u32 = 8;
+
+/// Pure trip decision for timeout/other failures: `fails` consecutive
+/// failures whose first-to-last span is `span`.
+fn cb_timeout_trips(fails: u32, span: Duration) -> bool {
+    fails >= CB_BURST_THRESHOLD
+        || (fails >= CB_TIMEOUT_THRESHOLD && span >= CB_TIMEOUT_MIN_SPAN)
+}
 const HYSTERESIS_RATIO: f64 = 0.85;
 const HYSTERESIS_WINS_NEEDED: u8 = 3;
 const HYSTERESIS_TICK_INTERVAL: Duration = Duration::from_secs(10);
 const MIN_SAMPLES_TO_PROMOTE: u32 = 2;
 const CUSUM_SLACK_MS: f64 = 15.0;
 const CUSUM_ALERT_THRESHOLD: f64 = 120.0;
+/// Flap dampening (v0.51): a member cycling up/down (live: udp on Exit2,
+/// handshake timeouts interleaved with successes while the Entry also hit
+/// EMFILE from the dial storm) must stop capturing dials and stop being
+/// re-dialed at full rate, without ever stranding the pool. Transitions
+/// are counted in a sliding window; at FLAP_TRANSITIONS the member is
+/// dampened (skipped for new dials while a healthy member exists, exactly
+/// like the quality quarantine) for an exponentially growing period, its
+/// circuit cooldown grows the same way, and recovery then requires two
+/// consecutive successes before it counts as up again. A lone member is
+/// never dampened away and its cooldown is capped short: dampening must
+/// not strand a single-Exit tunnel.
+const FLAP_WINDOW: Duration = Duration::from_secs(600);
+const FLAP_TRANSITIONS: usize = 6;
+const FLAP_SUSPECT_TRANSITIONS: usize = 4;
+
+fn dampen_secs(level: u32) -> u64 {
+    (30u64 << level.saturating_sub(1).min(4)).min(480)
+}
 
 /// Process-wide mirror of the degraded quarantine. The Entry link pool and
 /// mux carriers hold already-dialed links and have no `Exits` handle at
@@ -88,6 +126,70 @@ struct St {
     intel_score: Option<(f64, u64)>,
     /// Last real successful link on this exit (monotonic time).
     last_ok: Option<Instant>,
+    /// Up/down transition instants inside FLAP_WINDOW (flap detection).
+    transitions: VecDeque<Instant>,
+    /// Consecutive successes since the last failure (recovery hysteresis).
+    consec_ok: u32,
+    /// Dampened until this instant (flapping): skipped for new dials
+    /// while any non-dampened member is selectable.
+    dampened_until: Option<Instant>,
+    /// How many times this member has been dampened (backoff level).
+    flap_level: u32,
+    /// Instants of the current consecutive-failure run (cleared on success),
+    /// so the breaker can require failures spread over time, not one
+    /// concurrent burst. Capped; only the span matters.
+    fail_times: VecDeque<Instant>,
+}
+
+impl St {
+    fn prune_transitions(&mut self, now: Instant) {
+        while self
+            .transitions
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) > FLAP_WINDOW)
+        {
+            self.transitions.pop_front();
+        }
+        if self.transitions.is_empty() {
+            self.flap_level = 0;
+        }
+        if self.dampened_until.is_some_and(|t| t <= now) {
+            self.dampened_until = None;
+        }
+    }
+    fn is_dampened(&self, now: Instant) -> bool {
+        self.dampened_until.is_some_and(|t| t > now)
+    }
+    fn is_flapping(&self, now: Instant) -> bool {
+        self.is_dampened(now)
+            || self
+                .transitions
+                .iter()
+                .filter(|t| now.saturating_duration_since(**t) <= FLAP_WINDOW)
+                .count()
+                >= FLAP_SUSPECT_TRANSITIONS
+    }
+    /// Record an up/down transition; returns true when this transition
+    /// (re)arms dampening. `members` guards the single-Exit case.
+    fn note_transition(&mut self, now: Instant, members: usize) -> bool {
+        self.prune_transitions(now);
+        self.transitions.push_back(now);
+        if self.transitions.len() > 32 {
+            self.transitions.pop_front();
+        }
+        if members > 1 && self.transitions.len() >= FLAP_TRANSITIONS {
+            // Continued flapping extends the dampening (level only grows
+            // on a fresh episode, so one long flap cannot pin the member
+            // at the maximum backoff forever).
+            if !self.is_dampened(now) {
+                self.flap_level = self.flap_level.saturating_add(1);
+            }
+            self.dampened_until =
+                Some(now + Duration::from_secs(dampen_secs(self.flap_level.max(1))));
+            return true;
+        }
+        false
+    }
 }
 
 fn path_intel_active() -> bool {
@@ -126,6 +228,10 @@ pub struct Snap {
     pub intel_observations: u64,
     /// Composite health score used by `pick()` (lower is better).
     pub composite_score: f64,
+    /// Cycling up/down inside the flap window (v0.51 dampening).
+    pub flapping: bool,
+    /// Currently dampened: skipped for new dials while others serve.
+    pub dampened: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +293,24 @@ impl Drop for ExitSlot {
     }
 }
 
+/// Per-member live-link cap for carriers whose one link costs many FDs.
+/// A ktunnel link is 8 TCP subflows on BOTH ends; when autopilot forced
+/// ktunnel (live 2026-12-18) every pool dialer obeyed the force, the pool
+/// filled with 128+ ktunnel links and Entry/Exit FD counts passed 1100
+/// while every other member starved to 0 links (udp included). 16 ktunnel
+/// links (128 subflows, each a full mux carrier) is far beyond traffic
+/// need. Other carriers cost ~1 FD/link and stay uncapped here (pool
+/// target + min-share fairness bound them). The cap only steers *new*
+/// dials while another member is selectable; a lone ktunnel member is
+/// never stranded by it.
+pub fn member_link_cap(addr: &str) -> u32 {
+    if addr.starts_with("ktunnel://") {
+        16
+    } else {
+        u32::MAX
+    }
+}
+
 impl Exits {
     pub fn new(addrs: Vec<String>) -> Arc<Exits> {
         Self::with_hysteresis_interval(addrs, HYSTERESIS_TICK_INTERVAL)
@@ -212,6 +336,11 @@ impl Exits {
                 half_open_probe_sent: false,
                 intel_score: None,
                 last_ok: None,
+                transitions: VecDeque::new(),
+                consec_ok: 0,
+                dampened_until: None,
+                flap_level: 0,
+                fail_times: VecDeque::new(),
             })
             .collect();
         Arc::new(Exits {
@@ -305,6 +434,66 @@ impl Exits {
         *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = p;
     }
 
+    pub fn member_count(&self) -> usize {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).exits.len()
+    }
+
+    /// True when anything is not plainly healthy (member down, degraded
+    /// or dampened): adaptive idle probing must stay in Active mode.
+    pub fn any_unhealthy(&self) -> bool {
+        let now = Instant::now();
+        if !self.degraded_set(now).is_empty() {
+            return true;
+        }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exits
+            .iter()
+            // A dampened member is already quarantined and the rest
+            // serve; it alone must not pin the pool in Active forever
+            // (live udp flap would otherwise cancel idle mode entirely).
+            .any(|s| {
+                !s.is_dampened(now)
+                    && (s.circuit != CircuitState::Closed || s.is_flapping(now))
+            })
+    }
+
+    /// Add a member at runtime (v0.51 single-Exit candidate expansion:
+    /// autopilot generates alternative carrier methods to the same Exit
+    /// and, once one answers a probe, it joins the pool like a configured
+    /// member). Returns true when newly added. The shared exit key /
+    /// camo secret already apply because it is the same Exit host.
+    pub fn ensure_member(&self, addr: &str) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.exits.iter().any(|s| s.addr == addr) {
+            return false;
+        }
+        g.exits.push(St {
+            addr: addr.to_string(),
+            ewma_ms: 50.0,
+            min_rtt_ms: 50.0,
+            jitter_ms: 0.0,
+            cusum: 0.0,
+            samples: 0,
+            fails: 0,
+            timeout_fails: 0,
+            reset_fails: 0,
+            stalls: 0,
+            circuit: CircuitState::Closed,
+            down_until: None,
+            half_open_probe_sent: false,
+            intel_score: None,
+            last_ok: None,
+            transitions: VecDeque::new(),
+            consec_ok: 0,
+            dampened_until: None,
+            flap_level: 0,
+            fail_times: VecDeque::new(),
+        });
+        true
+    }
+
     /// Count one live link on `addr` until the returned guard is dropped.
     pub fn slot(&self, addr: &str) -> ExitSlot {
         *self.inflight.lock().unwrap_or_else(|e| e.into_inner()).entry(addr.to_string()).or_insert(0) += 1;
@@ -357,7 +546,7 @@ impl Exits {
             .map(|s| {
                 let o = pol.opts_for(&s.addr);
                 format!(
-                    "{{\"addr\":\"{}\",\"up\":{},\"selectable\":{},\"rtt_ms\":{:.1},\"links\":{},\"pending\":{},\"weight\":{},\"priority\":{},\"standby\":{},\"max\":{},\"drain\":{},\"serving\":{},\"degraded\":{}}}",
+                    "{{\"addr\":\"{}\",\"up\":{},\"selectable\":{},\"rtt_ms\":{:.1},\"links\":{},\"pending\":{},\"weight\":{},\"priority\":{},\"standby\":{},\"max\":{},\"drain\":{},\"serving\":{},\"degraded\":{},\"flapping\":{},\"dampened\":{}}}",
                     s.addr.replace('"', ""), s.up, s.selectable, s.ewma_ms,
                     inflight.get(&s.addr).copied().unwrap_or(0),
                     pending.get(&s.addr).copied().unwrap_or(0),
@@ -367,18 +556,27 @@ impl Exits {
                     // path never set, so every member reported serving=false forever.
                     s.up && (inflight.get(&s.addr).copied().unwrap_or(0) > 0
                         || cur.as_deref() == Some(s.addr.as_str())),
-                    degraded.contains(&s.addr)
+                    degraded.contains(&s.addr), s.flapping, s.dampened
                 )
             })
             .collect();
         format!(
-            "{{\"ok\":true,\"mode\":\"{}\",\"manual_failback\":{},\"policy\":{},\"members\":[{}]}}\n",
-            pol.mode.as_str(), pol.manual_failback, pol.enabled, members.join(",")
+            "{{\"ok\":true,\"mode\":\"{}\",\"idle_mode\":\"{}\",\"manual_failback\":{},\"policy\":{},\"members\":[{}]}}\n",
+            pol.mode.as_str(), crate::pool::idle_mode().as_str(), pol.manual_failback, pol.enabled, members.join(",")
         )
     }
 
     fn score(s: &St) -> f64 {
-        let base = s.ewma_ms
+        // A flapping member must not stay "preferred" on a stale low EWMA
+        // between its timeouts (live udp/Exit2 kept winning dials).
+        let flap_penalty = if s.dampened_until.is_some() {
+            4_000.0
+        } else if s.transitions.len() >= FLAP_SUSPECT_TRANSITIONS {
+            1_500.0
+        } else {
+            0.0
+        };
+        let base = flap_penalty + s.ewma_ms
             + s.jitter_ms * 1.5
             + s.cusum * 0.5
             + s.timeout_fails as f64 * 350.0
@@ -537,6 +735,24 @@ impl Exits {
         if selectable.is_empty() {
             return None;
         }
+        // FD-cost cap (see member_link_cap): a member at its cap is skipped
+        // for new dials while any other member can take them — including
+        // when it is the autopilot-forced member, whose force otherwise
+        // bypasses every fairness rule below.
+        {
+            let loads = self.loads();
+            let under: Vec<usize> = selectable
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    loads.get(&g.exits[i].addr).copied().unwrap_or(0)
+                        < member_link_cap(&g.exits[i].addr)
+                })
+                .collect();
+            if !under.is_empty() && under.len() < selectable.len() {
+                selectable = under;
+            }
+        }
         // Quality quarantine: new dials avoid a confirmed-degraded member
         // (including a previously forced one) while a healthy member can
         // take them. If every selectable member is quarantined, keep them
@@ -552,6 +768,29 @@ impl Exits {
                 if !healthy.is_empty() {
                     selectable = healthy;
                 }
+            }
+        }
+
+        // Flap dampening: same shape as the quarantine above — skip a
+        // dampened member while a non-dampened one is selectable, ignore
+        // dampening entirely when it would leave nobody (never strands,
+        // in particular a single-Exit pool). A forced choice is exempt:
+        // autopilot forcing a member is an explicit decision.
+        {
+            let calm: Vec<usize> = selectable
+                .iter()
+                .copied()
+                .filter(|&i| !g.exits[i].is_dampened(now))
+                .collect();
+            if !calm.is_empty() && calm.len() < selectable.len() {
+                let forced_addr = self.forced.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                selectable = match forced_addr {
+                    Some(f) => selectable
+                        .into_iter()
+                        .filter(|&i| !g.exits[i].is_dampened(now) || g.exits[i].addr == f)
+                        .collect(),
+                    None => calm,
+                };
             }
         }
 
@@ -668,14 +907,19 @@ impl Exits {
         // Prefer a non-quarantined alternative; fall back to a quarantined
         // one only when nothing else is selectable.
         let any_healthy = g.exits.iter().any(|s| {
-            s.addr != not && Self::is_selectable_now(s, now) && !degraded.contains(&s.addr)
+            s.addr != not
+                && Self::is_selectable_now(s, now)
+                && !degraded.contains(&s.addr)
+                && !s.is_dampened(now)
         });
         let mut best: Option<usize> = None;
         for i in 0..g.exits.len() {
             if g.exits[i].addr == not || !Self::is_selectable_now(&g.exits[i], now) {
                 continue;
             }
-            if any_healthy && degraded.contains(&g.exits[i].addr) {
+            if any_healthy
+                && (degraded.contains(&g.exits[i].addr) || g.exits[i].is_dampened(now))
+            {
                 continue;
             }
             best = match best {
@@ -697,7 +941,12 @@ impl Exits {
     }
 
     pub fn ok(&self, addr: &str, rtt: Duration) {
+        self.ok_at(addr, rtt, Instant::now());
+    }
+
+    pub fn ok_at(&self, addr: &str, rtt: Duration, now: Instant) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let members = g.exits.len();
         let sample = rtt.as_secs_f64() * 1000.0;
         let mut rec = None;
         if let Some(s) = g.exits.iter_mut().find(|s| s.addr == addr) {
@@ -715,15 +964,38 @@ impl Exits {
                 }
             }
             s.samples = s.samples.saturating_add(1);
-            s.last_ok = Some(Instant::now());
+            s.last_ok = Some(now);
+            s.prune_transitions(now);
+            s.consec_ok = s.consec_ok.saturating_add(1);
             let drift = sample - s.min_rtt_ms - CUSUM_SLACK_MS;
             s.cusum = (s.cusum + drift).clamp(0.0, 500.0);
             s.fails = 0;
             s.timeout_fails = 0;
             s.reset_fails = 0;
+            s.fail_times.clear();
             s.stalls = s.stalls.saturating_sub(1);
-            s.circuit = CircuitState::Closed;
-            s.down_until = None;
+            // Recovery hysteresis: a member with a recent flap history
+            // must prove itself with two consecutive successes before it
+            // counts as up again (one lucky handshake between timeouts
+            // is exactly the live udp pattern). The successful link
+            // itself is still used; only the up/selectable bookkeeping
+            // waits for the second proof, and HalfOpen stays probeable.
+            let was_closed = s.circuit == CircuitState::Closed;
+            let required_ok = if s.transitions.len() >= FLAP_SUSPECT_TRANSITIONS {
+                2
+            } else {
+                1
+            };
+            if was_closed || s.consec_ok >= required_ok {
+                if !was_closed {
+                    s.note_transition(now, members);
+                }
+                s.circuit = CircuitState::Closed;
+                s.down_until = None;
+            } else {
+                s.circuit = CircuitState::HalfOpen;
+                s.down_until = None;
+            }
             s.half_open_probe_sent = false;
             rec = Some(HealthRecord {
                 ts: now_unix(),
@@ -732,8 +1004,8 @@ impl Exits {
                 jitter_ms: s.jitter_ms,
                 timeout_fails: 0,
                 reset_fails: 0,
-                up: true,
-                selectable: true,
+                up: s.circuit == CircuitState::Closed,
+                selectable: Self::is_selectable_now(s, now),
             });
         }
         if let Some(r) = rec {
@@ -750,27 +1022,57 @@ impl Exits {
 
     pub fn fail_kind_at(&self, addr: &str, kind: FailureKind, now: Instant) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let members = g.exits.len();
         let mut rec = None;
         if let Some(s) = g.exits.iter_mut().find(|s| s.addr == addr) {
+            s.consec_ok = 0;
+            s.prune_transitions(now);
             if s.circuit == CircuitState::Open
                 && s.down_until.is_some_and(|t| t > now)
             {
                 // Already in Open cooldown: do not escalate fails/down_until from concurrent workers.
             } else {
                 s.fails = s.fails.saturating_add(1);
+                s.fail_times.push_back(now);
+                while s.fail_times.len() > 16 {
+                    s.fail_times.pop_front();
+                }
                 match kind {
                     FailureKind::Timeout => s.timeout_fails = s.timeout_fails.saturating_add(1),
                     FailureKind::Reset => s.reset_fails = s.reset_fails.saturating_add(1),
                     FailureKind::Other => {}
                 }
+                let fail_span = s
+                    .fail_times
+                    .front()
+                    .map(|first| now.saturating_duration_since(*first))
+                    .unwrap_or(Duration::ZERO);
                 let trip = match kind {
-                    FailureKind::Reset => s.reset_fails >= CB_RESET_THRESHOLD || s.fails >= CB_TIMEOUT_THRESHOLD,
-                    _ => s.fails >= CB_TIMEOUT_THRESHOLD,
+                    FailureKind::Reset => {
+                        s.reset_fails >= CB_RESET_THRESHOLD
+                            || cb_timeout_trips(s.fails, fail_span)
+                    }
+                    _ => cb_timeout_trips(s.fails, fail_span),
                 };
                 if s.circuit == CircuitState::HalfOpen || trip {
+                    let was = s.circuit;
                     s.circuit = CircuitState::Open;
-                    let secs = (1u64 << s.fails.saturating_sub(1).min(4))
+                    if was != CircuitState::Open {
+                        s.note_transition(now, members);
+                    }
+                    let mut secs = (1u64 << s.fails.saturating_sub(1).min(4))
                         .min(crate::adapt::exit_cooldown_cap_secs());
+                    // Flapping member: re-dial/probe backoff grows with
+                    // the dampening level instead of hammering every few
+                    // seconds (the dial storm behind the live EMFILE).
+                    // A lone member keeps a short cap so a single-Exit
+                    // tunnel always retries promptly.
+                    if members > 1 && s.transitions.len() >= FLAP_SUSPECT_TRANSITIONS {
+                        secs = secs.max(dampen_secs(s.flap_level.max(1)) / 2);
+                    }
+                    if members <= 1 {
+                        secs = secs.min(30);
+                    }
                     s.down_until = Some(now + Duration::from_secs(secs));
                 }
             }
@@ -792,6 +1094,18 @@ impl Exits {
             }
             g.history.push_back(r);
         }
+    }
+
+    /// Local resource exhaustion (EMFILE/ENFILE): the Entry itself ran
+    /// out of file descriptors (live udp flap period). That says nothing
+    /// about the Exit, so it must not trip the member's circuit breaker
+    /// or count as a flap transition.
+    pub fn is_local_resource_error(err: &anyhow::Error) -> bool {
+        err.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|ioe| matches!(ioe.raw_os_error(), Some(23) | Some(24)))
+        })
     }
 
     /// Typed error classification walking `anyhow::Error::chain()` (zero fragile string matching).
@@ -848,8 +1162,9 @@ impl Exits {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .exits
-            .iter()
+            .iter_mut()
             .map(|s| {
+                s.prune_transitions(now);
                 let (intel_score, intel_observations) = match s.intel_score {
                     Some((sc, obs)) => (Some(sc), obs),
                     None => (None, 0),
@@ -870,6 +1185,8 @@ impl Exits {
                     intel_score,
                     intel_observations,
                     composite_score: Self::score(s),
+                    flapping: s.is_flapping(now),
+                    dampened: s.is_dampened(now),
                 }
             })
             .collect()
@@ -930,6 +1247,11 @@ mod tests {
             half_open_probe_sent: false,
             intel_score: Some((100.0, 10)),
             last_ok: None,
+            transitions: VecDeque::new(),
+            consec_ok: 0,
+            dampened_until: None,
+            flap_level: 0,
+            fail_times: VecDeque::new(),
         };
         assert!((Exits::apply_intel_tiebreaker(100.0, &s, false) - 100.0).abs() < 1e-6);
         assert!((Exits::apply_intel_tiebreaker(100.0, &s, true) - 80.0).abs() < 1e-6);
@@ -1005,6 +1327,27 @@ mod tests {
     }
 
     #[test]
+    fn ktunnel_link_cap_steers_dials_even_when_forced() {
+        // Live shape: autopilot forced ktunnel, all 128 pool dialers filled
+        // it (8 FDs/link => >1100 FDs both ends, udp starved to 0 links).
+        let exits = Exits::new(vec![
+            "ktunnel://exit1:4446".into(),
+            "udp://exit2:4441".into(),
+        ]);
+        exits.force(Some("ktunnel://exit1:4446".into()));
+        let _slots: Vec<_> = (0..member_link_cap("ktunnel://exit1:4446"))
+            .map(|_| exits.slot("ktunnel://exit1:4446"))
+            .collect();
+        let picked = exits.pick().unwrap();
+        assert_eq!(picked, "udp://exit2:4441", "capped forced member must yield");
+        exits.release_pick(&picked);
+        // A lone ktunnel member is never stranded by the cap.
+        let solo = Exits::new(vec!["ktunnel://only:4446".into()]);
+        let _s: Vec<_> = (0..20).map(|_| solo.slot("ktunnel://only:4446")).collect();
+        assert_eq!(solo.pick().as_deref(), Some("ktunnel://only:4446"));
+    }
+
+    #[test]
     fn serving_reflects_links_and_last_pick() {
         let exits = Exits::new(vec!["a:443".into(), "b:443".into()]);
         let a = exits.pick().unwrap();
@@ -1015,5 +1358,125 @@ mod tests {
         assert!(!json.contains("\"pending\":1"), "released pick must not stay pending: {json}");
         // Both members serving here: a = last picked, b = holds a live link.
         assert_eq!(json.matches("\"serving\":true").count(), 2, "{json}");
+    }
+
+    #[test]
+    fn concurrent_timeout_burst_does_not_trip_circuit_instantly() {
+        // Pure rule: 3 fails need a >=3s span; 8 distinct attempts trip at once.
+        assert!(!cb_timeout_trips(3, Duration::ZERO));
+        assert!(!cb_timeout_trips(3, Duration::from_secs(2)));
+        assert!(cb_timeout_trips(3, Duration::from_secs(3)));
+        assert!(!cb_timeout_trips(2, Duration::from_secs(60)));
+        assert!(cb_timeout_trips(8, Duration::ZERO));
+
+        let exits = Exits::new(vec!["udp://bad:4447".into(), "ws://good:2052".into()]);
+        let t0 = Instant::now();
+        // Three concurrent dialers time out in the same instant (the live
+        // pool-collapse trigger): circuit must stay Closed.
+        for _ in 0..3 {
+            exits.fail_kind_at("udp://bad:4447", FailureKind::Timeout, t0);
+        }
+        let snap = exits.snapshot_at(t0);
+        let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
+        assert_eq!(bad.circuit, CircuitState::Closed, "burst must not trip: {bad:?}");
+        // A later, independent failure completes the spread: now it trips.
+        exits.fail_kind_at(
+            "udp://bad:4447",
+            FailureKind::Timeout,
+            t0 + Duration::from_secs(4),
+        );
+        let snap = exits.snapshot_at(t0 + Duration::from_secs(4));
+        let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
+        assert_eq!(bad.circuit, CircuitState::Open, "spread fails trip: {bad:?}");
+        // Resets remain an immediate positive signal (2 RSTs trip).
+        let exits2 = Exits::new(vec!["only:1".into()]);
+        exits2.fail_kind_at("only:1", FailureKind::Reset, t0);
+        exits2.fail_kind_at("only:1", FailureKind::Reset, t0);
+        assert_eq!(exits2.snapshot_at(t0)[0].circuit, CircuitState::Open);
+    }
+
+    #[test]
+    fn flapping_member_is_dampened_and_others_keep_serving() {
+        let exits = Exits::new(vec!["udp://bad:4447".into(), "ws://good:2052".into()]);
+        let t0 = Instant::now();
+        // Cycle bad up/down: 3 fails trip it open, 1 ok closes it (until
+        // flap history builds, then 2 consecutive oks are required).
+        let mut now = t0;
+        for cycle in 0..4 {
+            // Three timeouts spread over time trip the breaker; the same
+            // three in one instant are one concurrent burst and must not.
+            for i in 0..3 {
+                exits.fail_kind_at(
+                    "udp://bad:4447",
+                    FailureKind::Timeout,
+                    now + Duration::from_secs(i * 2),
+                );
+            }
+            now += Duration::from_secs(70);
+            // Half-open probe after cooldown.
+            let _ = exits.pick_at(now);
+            exits.release_pick("udp://bad:4447");
+            exits.release_pick("ws://good:2052");
+            exits.ok_at("udp://bad:4447", Duration::from_millis(900), now);
+            if cycle >= 1 {
+                // Flap history: one success is not "up" yet.
+                let snap = exits.snapshot_at(now);
+                let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
+                assert!(!bad.up || bad.flapping, "cycle {cycle}: {bad:?}");
+                exits.ok_at("udp://bad:4447", Duration::from_millis(900), now);
+            }
+            now += Duration::from_secs(5);
+        }
+        let snap = exits.snapshot_at(now);
+        let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
+        assert!(bad.flapping, "udp member must read as flapping: {bad:?}");
+        assert!(exits.pool_status_json().contains("\"flapping\":true"));
+        // While dampened (or down), picks go to the healthy member.
+        for _ in 0..8 {
+            let a = exits.pick_at(now).unwrap();
+            exits.release_pick(&a);
+            assert_eq!(a, "ws://good:2052");
+        }
+        // Automatic recovery: after the dampening window and two
+        // consecutive successes the member is up and selectable again.
+        let later = now + Duration::from_secs(900);
+        exits.ok_at("udp://bad:4447", Duration::from_millis(80), later);
+        exits.ok_at("udp://bad:4447", Duration::from_millis(80), later);
+        let snap = exits.snapshot_at(later);
+        let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
+        assert!(bad.up && !bad.dampened, "recovered: {bad:?}");
+    }
+
+    #[test]
+    fn single_member_is_never_dampened_away() {
+        // One Iran + one foreign, one method: quarantine + dampening
+        // must never strand the only host.
+        let exits = Exits::new(vec!["udp://only:4447".into()]);
+        exits.mark_degraded("udp://only:4447", Duration::from_secs(180));
+        assert_eq!(exits.pick().as_deref(), Some("udp://only:4447"));
+        exits.release_pick("udp://only:4447");
+        let t0 = Instant::now();
+        let mut now = t0;
+        for _ in 0..5 {
+            for i in 0..3 {
+                exits.fail_kind_at(
+                    "udp://only:4447",
+                    FailureKind::Timeout,
+                    now + Duration::from_secs(i * 2),
+                );
+            }
+            now += Duration::from_secs(35);
+            exits.ok_at("udp://only:4447", Duration::from_millis(100), now);
+            exits.ok_at("udp://only:4447", Duration::from_millis(100), now);
+            now += Duration::from_secs(5);
+        }
+        let snap = exits.snapshot_at(now);
+        assert!(!snap[0].dampened, "lone member must not be dampened: {:?}", snap[0]);
+        assert_eq!(exits.pick_at(now).as_deref(), Some("udp://only:4447"));
+        exits.release_pick("udp://only:4447");
+        // Runtime expansion adds a generated same-host method once.
+        assert!(exits.ensure_member("ws://only:2052"));
+        assert!(!exits.ensure_member("ws://only:2052"));
+        assert_eq!(exits.member_count(), 2);
     }
 }

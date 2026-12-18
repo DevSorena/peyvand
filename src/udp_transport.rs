@@ -14,13 +14,13 @@
 //!   `[session_id: u64 BE][flags: u8][reserved: u8][len: u16 BE][seq: u32 BE][ack: u32 BE][ack_bits: u32 BE][ts_ms: u32 BE][payload][tag: 16B]`
 
 use crate::stats;
-use crate::util::{ct_eq, rand_bytes, BoxRw};
+use crate::util::{ct_eq, now_unix, rand_bytes, rand_range, BoxRw};
 use anyhow::{bail, Context, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{duplex, split, AsyncReadExt, AsyncWriteExt};
@@ -48,10 +48,47 @@ fn window_size() -> usize {
     static W: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *W.get_or_init(|| parse_window(std::env::var("PEYVAND_UDP_WINDOW").ok().as_deref()))
 }
-const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Carrier idle death. Was 60 s with NO keepalive, while the mux layer above
+/// pinged a quiet carrier only every 60 s (Idle) / 90 s (WeakIdle): the
+/// carrier died of old age before the next mux ping, every idle period, on
+/// every member at once (live 2026-12-18). Now 180 s, with an authenticated
+/// keepalive every 10-15 s (below), so a live carrier never approaches this
+/// and a dead one is still reaped in bounded time. SBS-X parity: 20 s
+/// keepalive / 75 s idle; UDP keeps a wider idle margin because pooled
+/// links ride it through long quiet stretches.
+pub const IDLE_TIMEOUT_SECS: u64 = 180;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(IDLE_TIMEOUT_SECS);
+/// Authenticated keepalive cadence when the carrier is otherwise idle:
+/// jittered 10-15 s, both ends. Keeps NAT pinholes open (typical UDP NAT
+/// timeout ~30 s) and proves carrier liveness independently of mux ping.
+const KEEPALIVE_MIN: Duration = Duration::from_secs(10);
+const KEEPALIVE_MAX: Duration = Duration::from_secs(15);
 const RETX_INTERVAL: Duration = Duration::from_millis(60);
 const DEFAULT_RTO: Duration = Duration::from_millis(240);
-const MAX_UDP_SESSIONS_PER_IP: usize = 32;
+/// Session caps per source IP / total. Was 32 per IP with a *silent* SYN
+/// drop at the cap: one Entry behind one NAT IP legitimately holds a whole
+/// pool of carriers (128 links) plus burst dials, so 32 guaranteed that
+/// most SYNs vanished with no log, no counter and a 60 s orphan pinning
+/// each slot. 256 per IP covers a full pool + hedges + churn; at the cap
+/// the oldest idle/half-open session is evicted instead of dropping the
+/// new SYN (see `pick_eviction_victim`).
+const MAX_UDP_SESSIONS_PER_IP: usize = 256;
+const MAX_UDP_SESSIONS_TOTAL: usize = 4096;
+/// A session that has only ever sent SYN (SYNACK lost / client gave up) is
+/// half-open: expire it this long after its last SYN instead of pinning a
+/// slot for the full idle timeout. Established sessions (any authenticated
+/// non-SYN packet, including the client's post-handshake keepalive) are
+/// exempt and live by IDLE_TIMEOUT.
+const HALF_OPEN_EXPIRY: Duration = Duration::from_secs(5);
+/// Kernel UDP socket buffers (SO_RCVBUF/SO_SNDBUF), SBS-X parity (4 MiB)
+/// and beyond: the 208 KiB defaults dropped bursts under FEC+retransmit
+/// load (live Exit2 SndbufErrors=1552). The kernel caps this at
+/// net.core.{r,w}mem_max; asking for more is harmless.
+const UDP_SOCK_BUF_BYTES: usize = 8 * 1024 * 1024;
+/// Per-session packet channel depth. Was 128: a burst of FEC parity +
+/// retransmits overflowed it and the listener silently dropped packets
+/// the ARQ then had to recover. 1024 with a drop counter.
+const SESSION_CHANNEL_CAP: usize = 1024;
 /// Legacy / default FEC group size (wire-compatible with v0.10.0 peers).
 pub const FEC_GROUP_SIZE: usize = 4;
 /// Smallest / largest group size the adaptive FEC may use.
@@ -66,6 +103,11 @@ const FLAG_ACK: u8 = 1 << 1;
 const FLAG_DATA: u8 = 1 << 2;
 const FLAG_FIN: u8 = 1 << 3;
 const FLAG_FEC: u8 = 1 << 4;
+/// Keepalive ping (always sent with FLAG_ACK so it also carries the
+/// selective-ACK state). The peer answers with a plain FLAG_ACK. Older
+/// peers ignore the unknown bit and still process the ACK, so this is
+/// wire-compatible in both directions.
+const FLAG_PING: u8 = 1 << 5;
 
 #[derive(Clone, Debug)]
 struct Packet {
@@ -128,6 +170,103 @@ fn decode_packet(key: &[u8], raw: &[u8]) -> Option<Packet> {
         ts_ms: u32::from_be_bytes(body[24..28].try_into().ok()?),
         payload: body[HDR_LEN..].to_vec(),
     })
+}
+
+/// Tune UDP socket send/receive kernel buffers (SBS-X pattern). Best-effort:
+/// the kernel silently caps at rmem_max/wmem_max.
+fn tune_udp_socket(sock: &UdpSocket) {
+    let sref = socket2::SockRef::from(sock);
+    let _ = sref.set_recv_buffer_size(UDP_SOCK_BUF_BYTES);
+    let _ = sref.set_send_buffer_size(UDP_SOCK_BUF_BYTES);
+}
+
+/// Next keepalive delay: uniform jitter in [KEEPALIVE_MIN, KEEPALIVE_MAX]
+/// so a fleet of carriers never pings in lockstep (beacon + thundering herd).
+fn next_keepalive_delay() -> Duration {
+    Duration::from_millis(rand_range(
+        KEEPALIVE_MIN.as_millis() as usize,
+        KEEPALIVE_MAX.as_millis() as usize,
+    ) as u64)
+}
+
+/// Handshake retransmit wait for attempt `attempt` (0-based): 200 ms
+/// doubling to a 2 s ceiling, scaled by `jitter_permille` (750..=1250).
+/// Pure so the schedule is unit-testable. The old schedule was 8 identical
+/// 400 ms waits (~3.2 s ceiling) regardless of the caller's connect
+/// timeout, so a slow-but-alive path was abandoned early and every retry
+/// hit the same NAT mapping at the same cadence.
+fn handshake_backoff(attempt: u32, jitter_permille: u64) -> Duration {
+    let base_ms = (200u64 << attempt.min(4)).min(2_000);
+    Duration::from_millis(base_ms * jitter_permille.clamp(750, 1_250) / 1_000)
+}
+
+fn jittered_handshake_backoff(attempt: u32) -> Duration {
+    handshake_backoff(attempt, rand_range(750, 1_250) as u64)
+}
+
+/// Build a bare ACK / keepalive packet (seq 0, no payload).
+fn ack_packet(session_id: u64, flags: u8, ack: u32, ack_bits: u32, ts_ms: u32) -> Packet {
+    Packet { session_id, flags, seq: 0, ack, ack_bits, ts_ms, payload: Vec::new() }
+}
+
+/// Listener-visible session state shared with the session engine, so the
+/// listener can expire half-open sessions and evict the *oldest idle* one
+/// at the cap instead of silently dropping new SYNs. Times are unix
+/// seconds (eviction granularity does not need more).
+struct SessionShared {
+    /// Last authenticated packet of any kind (SYN refreshes half-open life).
+    last_any_secs: AtomicU64,
+    /// Last DATA/FIN packet either direction. Keepalives deliberately do
+    /// NOT refresh this: an idle pooled carrier pinging every 12 s must
+    /// still read as idle for eviction, or the cap can never reclaim it.
+    last_data_secs: AtomicU64,
+    /// Any authenticated non-SYN packet seen (data, FIN, ACK or keepalive).
+    established: AtomicBool,
+}
+
+impl SessionShared {
+    fn new() -> Self {
+        let now = now_unix();
+        Self {
+            last_any_secs: AtomicU64::new(now),
+            last_data_secs: AtomicU64::new(now),
+            established: AtomicBool::new(false),
+        }
+    }
+    fn touch_any(&self) {
+        self.last_any_secs.store(now_unix(), Relaxed);
+    }
+    fn touch_data(&self) {
+        let now = now_unix();
+        self.last_any_secs.store(now, Relaxed);
+        self.last_data_secs.store(now, Relaxed);
+    }
+}
+
+/// One eviction candidate: (session_id, established, last_data_secs,
+/// last_any_secs). Pure selection so the policy is unit-testable:
+/// half-open sessions go first (oldest last-any), then the established
+/// session idle longest by last-data — but only if it has been data-idle
+/// for at least `min_idle_secs`; if every session at the cap is actively
+/// transferring, return None and the caller drops (and counts) the new
+/// SYN rather than killing a live transfer.
+fn pick_eviction_victim(
+    candidates: &[(u64, bool, u64, u64)],
+    now_secs: u64,
+    min_idle_secs: u64,
+) -> Option<u64> {
+    if let Some(&(id, _, _, _)) = candidates
+        .iter()
+        .filter(|(_, established, _, _)| !established)
+        .min_by_key(|(_, _, _, last_any)| *last_any)
+    {
+        return Some(id);
+    }
+    candidates
+        .iter()
+        .filter(|(_, _, last_data, _)| now_secs.saturating_sub(*last_data) >= min_idle_secs)
+        .min_by_key(|(_, _, last_data, _)| *last_data)
+        .map(|&(id, _, _, _)| id)
 }
 
 /// FEC operating mode of the sender (`PEYVAND_FEC=off|light|moderate|aggressive|auto`).
@@ -456,6 +595,7 @@ fn spawn_session_engine(
     initial_peer: SocketAddr,
     mut rx_net: mpsc::Receiver<(Packet, SocketAddr)>,
     on_close: Option<Box<dyn FnOnce() + Send>>,
+    shared: Option<Arc<SessionShared>>,
 ) -> BoxRw {
     let (user, internal) = duplex(128 * 1024);
     let (mut app_r, mut app_w) = split(internal);
@@ -478,6 +618,17 @@ fn spawn_session_engine(
         let mut last_activity = Instant::now();
         let mut app_eof = false;
         let mut peer_fin = false;
+        let mut last_keepalive = Instant::now();
+        let mut next_keepalive = next_keepalive_delay();
+        // Immediate authenticated ping: establishes the session at the
+        // peer's listener (half-open expiry is 5 s, first data may be
+        // later), opens/refreshes the NAT pinhole in both directions, and
+        // proves the return path before the Noise handshake rides it.
+        {
+            let ping = ack_packet(session_id, FLAG_PING | FLAG_ACK, 1, 0, 0);
+            let _ = sock.send_to(&encode_packet(&key, &ping), peer).await;
+            stats::UDP_KEEPALIVES_SENT.fetch_add(1, Relaxed);
+        }
         let mut srtt_ms: f64 = DEFAULT_RTO.as_millis() as f64;
         let mut rttvar_ms: f64 = 60.0;
         let mut rto_base = DEFAULT_RTO;
@@ -500,6 +651,18 @@ fn spawn_session_engine(
                 break;
             }
             if app_eof && peer_fin && inflight.is_empty() {
+                break;
+            }
+            // Half-close grace: one side finished and everything we sent is
+            // ACKed, but the peer never completes the close (hedged-loser
+            // and abandoned carriers). Reap after a quiet grace instead of
+            // pinning the session slot until the full idle timeout. The
+            // last_activity guard keeps a legitimate long response after
+            // our FIN (data still arriving) alive.
+            if inflight.is_empty()
+                && ((peer_fin && last_activity.elapsed() > Duration::from_secs(10))
+                    || (app_eof && last_activity.elapsed() > Duration::from_secs(30)))
+            {
                 break;
             }
             let can_read_app = !app_eof && inflight.len() < window_size();
@@ -527,6 +690,27 @@ fn spawn_session_engine(
                     }
                     if dead {
                         break;
+                    }
+                    // Authenticated keepalive when otherwise idle. Sending
+                    // does NOT refresh last_activity: only the peer's ACK
+                    // reply (or real traffic) does, so a dead peer still
+                    // idles out instead of being kept alive by our own pings.
+                    if !app_eof
+                        && !peer_fin
+                        && last_keepalive.elapsed() >= next_keepalive
+                        && last_activity.elapsed() >= KEEPALIVE_MIN
+                    {
+                        last_keepalive = Instant::now();
+                        next_keepalive = next_keepalive_delay();
+                        let ping = ack_packet(
+                            session_id,
+                            FLAG_PING | FLAG_ACK,
+                            expected_rx_seq,
+                            build_ack_bits(expected_rx_seq, &reorder_buf),
+                            start.elapsed().as_millis() as u32,
+                        );
+                        let _ = sock.send_to(&encode_packet(&key, &ping), peer).await;
+                        stats::UDP_KEEPALIVES_SENT.fetch_add(1, Relaxed);
                     }
                     if last_fec_eval.elapsed() >= Duration::from_secs(1) {
                         last_fec_eval = Instant::now();
@@ -579,6 +763,9 @@ fn spawn_session_engine(
                             let wire = encode_packet(&key, &pkt);
                             let _ = sock.send_to(&wire, peer).await;
                             inflight.insert(seq, InFlight { pkt, last_sent: Instant::now(), retries: 0 });
+                            if let Some(sh) = &shared {
+                                sh.touch_data();
+                            }
 
                             loss_est.record_sent();
 
@@ -618,6 +805,13 @@ fn spawn_session_engine(
                     let Some((pkt, src)) = maybe else { break };
                     peer = src; // Session-ID roaming support across NAT rebinding
                     last_activity = Instant::now();
+                    if let Some(sh) = &shared {
+                        if pkt.flags & (FLAG_DATA | FLAG_FIN) != 0 {
+                            sh.touch_data();
+                        } else {
+                            sh.touch_any();
+                        }
+                    }
 
                     // Process cumulative ACK + selective ACK bitmap (RFC 1982 serial arithmetic)
                     if pkt.flags & FLAG_ACK != 0 {
@@ -639,6 +833,21 @@ fn spawn_session_engine(
                         }
                     }
 
+                    // Keepalive ping: answer with a plain ACK carrying our
+                    // selective-ACK state. The reply is what refreshes the
+                    // peer's idle timer; our own last_activity was refreshed
+                    // by the ping itself above.
+                    if pkt.flags & FLAG_PING != 0 {
+                        let ack_pkt = ack_packet(
+                            session_id,
+                            FLAG_ACK,
+                            expected_rx_seq,
+                            build_ack_bits(expected_rx_seq, &reorder_buf),
+                            start.elapsed().as_millis() as u32,
+                        );
+                        let _ = sock.send_to(&encode_packet(&key, &ack_pkt), peer).await;
+                    }
+
                     // Process incoming FEC parity packet (0-RTT lost-packet reconstruction)
                     if pkt.flags & FLAG_FEC != 0 && !pkt.payload.is_empty() {
                         if let Some((rec_seq, rec_data)) = fec_rx.record_parity(pkt.seq, pkt.payload.clone()) {
@@ -657,6 +866,19 @@ fn spawn_session_engine(
                                 reorder_buf.entry(rec_seq).or_insert(rec_data);
                             }
                             fec_rx.prune(expected_rx_seq);
+                            // ACK the FEC recovery immediately: without this
+                            // the sender's retransmit timer fires for a
+                            // packet we already reconstructed, wasting the
+                            // scarcest resource on a bad path (uplink) and
+                            // polluting the loss estimate that drives FEC.
+                            let ack_pkt = ack_packet(
+                                session_id,
+                                FLAG_ACK,
+                                expected_rx_seq,
+                                build_ack_bits(expected_rx_seq, &reorder_buf),
+                                start.elapsed().as_millis() as u32,
+                            );
+                            let _ = sock.send_to(&encode_packet(&key, &ack_pkt), peer).await;
                         }
                     }
 
@@ -696,16 +918,15 @@ fn spawn_session_engine(
                         }
                         fec_rx.prune(expected_rx_seq);
 
-                        // Send immediate ACK
-                        let ack_pkt = Packet {
+                        // Send immediate ACK (also covers a data-triggered
+                        // FEC recovery above: expected_rx_seq already moved).
+                        let ack_pkt = ack_packet(
                             session_id,
-                            flags: FLAG_ACK,
-                            seq: 0,
-                            ack: expected_rx_seq,
-                            ack_bits: build_ack_bits(expected_rx_seq, &reorder_buf),
-                            ts_ms: start.elapsed().as_millis() as u32,
-                            payload: Vec::new(),
-                        };
+                            FLAG_ACK,
+                            expected_rx_seq,
+                            build_ack_bits(expected_rx_seq, &reorder_buf),
+                            start.elapsed().as_millis() as u32,
+                        );
                         let _ = sock.send_to(&encode_packet(&key, &ack_pkt), peer).await;
                     }
 
@@ -716,15 +937,13 @@ fn spawn_session_engine(
                         }
                         peer_fin = true;
                         let _ = app_w.shutdown().await;
-                        let ack_pkt = Packet {
+                        let ack_pkt = ack_packet(
                             session_id,
-                            flags: FLAG_ACK,
-                            seq: 0,
-                            ack: expected_rx_seq,
-                            ack_bits: 0,
-                            ts_ms: start.elapsed().as_millis() as u32,
-                            payload: Vec::new(),
-                        };
+                            FLAG_ACK,
+                            expected_rx_seq,
+                            0,
+                            start.elapsed().as_millis() as u32,
+                        );
                         let _ = sock.send_to(&encode_packet(&key, &ack_pkt), peer).await;
                     }
                 }
@@ -742,47 +961,97 @@ fn spawn_session_engine(
 }
 
 /// Dial an authenticated reliable UDP carrier to `addr` (e.g. `1.2.3.4:443`).
+///
+/// Handshake: authenticated SYN retransmitted with jittered exponential
+/// backoff (200 ms -> 2 s) until the caller's full `connect_timeout`
+/// budget is spent — the old fixed 8x400 ms schedule abandoned slow paths
+/// at ~3.2 s no matter what budget the caller granted. Non-matching
+/// packets (stale session, junk, a late SYNACK for another attempt) are
+/// ignored *without* consuming an attempt or extending the wait. After
+/// every 3 unanswered attempts the client rebinds a fresh source port:
+/// a poisoned/blocked NAT mapping or a port-specific filter then gets a
+/// new mapping instead of 10 s of SYNs into a black hole (session_id is
+/// unchanged, and the Exit roams the session to the new source).
+///
+/// Future work (deliberately not half-implemented): multi-port UDP
+/// fallback (try HOST:443, then HOST:8443, ...) needs Exit-side multi-port
+/// listen config plus entry `--exit` spec syntax to name the extra ports;
+/// today the config names exactly one UDP port per member, so a client-only
+/// guess at alternate ports would dial ports nothing listens on.
 pub async fn connect(addr: &str, key: &[u8], connect_timeout: Duration) -> Result<BoxRw> {
     let target: SocketAddr = tokio::net::lookup_host(addr)
         .await?
         .next()
         .context("UDP transport: DNS lookup returned no address")?;
     let bind_addr = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-    let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
     let session_id = u64::from_be_bytes(rand_bytes::<8>());
     let key_vec = key.to_vec();
+    let syn_wire = encode_packet(
+        &key_vec,
+        &Packet {
+            session_id,
+            flags: FLAG_SYN,
+            seq: 0,
+            ack: 0,
+            ack_bits: 0,
+            ts_ms: 0,
+            payload: Vec::new(),
+        },
+    );
 
-    // Handshake: send authenticated SYN until SYN+ACK arrives
-    let syn = Packet {
-        session_id,
-        flags: FLAG_SYN,
-        seq: 0,
-        ack: 0,
-        ack_bits: 0,
-        ts_ms: 0,
-        payload: Vec::new(),
-    };
-    let syn_wire = encode_packet(&key_vec, &syn);
+    let deadline = Instant::now() + connect_timeout;
+    let mut sock = Arc::new(UdpSocket::bind(bind_addr).await?);
+    tune_udp_socket(&sock);
     let mut buf = vec![0u8; 2048];
-    let peer = timeout(connect_timeout, async {
-        for _ in 0..8 {
-            sock.send_to(&syn_wire, target).await?;
-            match timeout(Duration::from_millis(400), sock.recv_from(&mut buf)).await {
+    let mut attempt: u32 = 0;
+    let peer = loop {
+        if Instant::now() >= deadline {
+            bail!(
+                "UDP carrier handshake timeout after {attempt} SYN attempt(s) \
+                 in {:?}",
+                connect_timeout
+            );
+        }
+        sock.send_to(&syn_wire, target).await?;
+        let wait_until = (Instant::now() + jittered_handshake_backoff(attempt)).min(deadline);
+        let mut matched: Option<SocketAddr> = None;
+        while Instant::now() < wait_until {
+            let left = wait_until.saturating_duration_since(Instant::now());
+            match timeout(left, sock.recv_from(&mut buf)).await {
                 Ok(Ok((n, src))) => {
-                    if let Some(p) = decode_packet(&key_vec, &buf[..n]) {
-                        if p.session_id == session_id && (p.flags & (FLAG_SYN | FLAG_ACK) == (FLAG_SYN | FLAG_ACK)) {
-                            return Ok::<SocketAddr, anyhow::Error>(src);
+                    if let Some(pkt) = decode_packet(&key_vec, &buf[..n]) {
+                        if pkt.session_id == session_id
+                            && pkt.flags & (FLAG_SYN | FLAG_ACK) == (FLAG_SYN | FLAG_ACK)
+                        {
+                            matched = Some(src);
+                            break;
                         }
                     }
+                    // Non-matching packet: ignore it and keep waiting out
+                    // this attempt's window; it is not evidence about the
+                    // path and must not consume a retransmit attempt.
                 }
-                _ => continue,
+                Ok(Err(e)) => return Err(e.into()),
+                Err(_) => break, // this attempt's window elapsed
             }
         }
-        bail!("UDP carrier handshake timeout")
-    })
-    .await??;
+        if let Some(src) = matched {
+            break src;
+        }
+        attempt += 1;
+        if attempt % 3 == 0 && Instant::now() < deadline {
+            // Fresh source port => fresh NAT mapping / filter state.
+            match UdpSocket::bind(bind_addr).await {
+                Ok(fresh) => {
+                    tune_udp_socket(&fresh);
+                    sock = Arc::new(fresh);
+                }
+                Err(_) => {} // keep the old socket; still better than giving up
+            }
+        }
+    };
 
-    let (tx_net, rx_net) = mpsc::channel::<(Packet, SocketAddr)>(128);
+    let (tx_net, rx_net) = mpsc::channel::<(Packet, SocketAddr)>(SESSION_CHANNEL_CAP);
     let (closed_tx, mut closed_rx) = watch::channel(false);
     let sock_rx = sock.clone();
     let key_rx = key_vec.clone();
@@ -799,10 +1068,18 @@ pub async fn connect(addr: &str, key: &[u8], connect_timeout: Duration) -> Resul
                 } => break,
                 res = sock_rx.recv_from(&mut rbuf) => {
                     let Ok((n, src)) = res else { break };
-                    if let Some(p) = decode_packet(&key_rx, &rbuf[..n]) {
-                        if p.session_id == session_id {
-                            if tx_net.send((p, src)).await.is_err() {
-                                break;
+                    if let Some(pkt) = decode_packet(&key_rx, &rbuf[..n]) {
+                        if pkt.session_id == session_id {
+                            // try_send, never block the socket reader on a
+                            // full session channel: a blocked reader stalls
+                            // every later packet in the kernel buffer,
+                            // while a counted drop is recovered by ARQ/FEC.
+                            match tx_net.try_send((pkt, src)) {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    stats::UDP_CHANNEL_DROPS.fetch_add(1, Relaxed);
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => break,
                             }
                         }
                     }
@@ -820,7 +1097,15 @@ pub async fn connect(addr: &str, key: &[u8], connect_timeout: Duration) -> Resul
         Some(Box::new(move || {
             let _ = closed_tx.send(true);
         })),
+        None,
     ))
+}
+
+/// One listener-side session-table entry.
+struct SessionEntry {
+    ip: IpAddr,
+    tx: mpsc::Sender<(Packet, SocketAddr)>,
+    shared: Arc<SessionShared>,
 }
 
 /// Server-side UDP carrier listener: demultiplexes authenticated sessions by `session_id`
@@ -832,62 +1117,179 @@ pub struct UdpCarrierListener {
 impl UdpCarrierListener {
     pub async fn bind(listen_addr: &str, key: Vec<u8>) -> Result<Self> {
         let sock = Arc::new(UdpSocket::bind(listen_addr).await?);
-        let (tx_acc, rx_acc) = mpsc::channel::<(BoxRw, SocketAddr)>(64);
-        let sessions: Arc<StdMutex<HashMap<u64, (IpAddr, mpsc::Sender<(Packet, SocketAddr)>)>>> =
+        tune_udp_socket(&sock);
+        let (tx_acc, rx_acc) = mpsc::channel::<(BoxRw, SocketAddr)>(256);
+        let sessions: Arc<StdMutex<HashMap<u64, SessionEntry>>> =
             Arc::new(StdMutex::new(HashMap::new()));
 
         tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
-            while let Ok((n, src)) = sock.recv_from(&mut buf).await {
+            let mut sweep = interval(Duration::from_secs(1));
+            loop {
+                let (n, src) = tokio::select! {
+                    _ = sweep.tick() => {
+                        // Expire half-open sessions (SYN only, never
+                        // established) HALF_OPEN_EXPIRY after their last
+                        // SYN. Removing the table entry drops the only
+                        // channel sender, which ends the engine task and
+                        // frees the slot. An actively-retrying client
+                        // refreshes last_any with each SYN, so this only
+                        // reaps orphans (lost SYNACK + client gave up).
+                        let now = now_unix();
+                        let expired: Vec<u64> = {
+                            let guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            guard
+                                .iter()
+                                .filter(|(_, e)| {
+                                    !e.shared.established.load(Relaxed)
+                                        && now.saturating_sub(
+                                            e.shared.last_any_secs.load(Relaxed),
+                                        ) >= HALF_OPEN_EXPIRY.as_secs()
+                                })
+                                .map(|(&id, _)| id)
+                                .collect()
+                        };
+                        if !expired.is_empty() {
+                            let mut guard =
+                                sessions.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut reaped = 0u64;
+                            for id in expired {
+                                if guard.remove(&id).is_some() {
+                                    reaped += 1;
+                                }
+                            }
+                            if reaped > 0 {
+                                stats::UDP_HALF_OPEN_EXPIRED
+                                    .fetch_add(reaped, Relaxed);
+                            }
+                        }
+                        continue;
+                    }
+                    res = sock.recv_from(&mut buf) => match res {
+                        Ok(v) => v,
+                        Err(e) => {
+                            // A transient recv error must not kill the
+                            // listener for the life of the process.
+                            stats::log_err_rl(&format!("[udp] listener recv error: {e}"));
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            continue;
+                        }
+                    },
+                };
                 let Some(pkt) = decode_packet(&key, &buf[..n]) else {
                     continue;
                 };
-                let existing = sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&pkt.session_id).map(|(_, s)| s.clone());
-                if let Some(s_tx) = existing {
+                let existing = sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&pkt.session_id)
+                    .map(|e| (e.tx.clone(), e.shared.clone()));
+                if let Some((s_tx, shared)) = existing {
                     if pkt.flags & FLAG_SYN != 0 {
-                        let syn_ack = Packet {
-                            session_id: pkt.session_id,
-                            flags: FLAG_SYN | FLAG_ACK,
-                            seq: 0,
-                            ack: 1,
-                            ack_bits: 0,
-                            ts_ms: pkt.ts_ms,
-                            payload: Vec::new(),
-                        };
+                        // SYN retransmit (lost SYNACK or fresh source
+                        // port): refresh half-open life, re-answer, and
+                        // forward to the engine so its peer address roams
+                        // to the new source immediately.
+                        shared.touch_any();
+                        let syn_ack = ack_packet(pkt.session_id, FLAG_SYN | FLAG_ACK, 1, 0, pkt.ts_ms);
                         let _ = sock.send_to(&encode_packet(&key, &syn_ack), src).await;
-                    } else {
                         let _ = s_tx.try_send((pkt, src));
+                    } else {
+                        shared.established.store(true, Relaxed);
+                        if pkt.flags & (FLAG_DATA | FLAG_FIN) != 0 {
+                            shared.touch_data();
+                        } else {
+                            shared.touch_any();
+                        }
+                        let sid = pkt.session_id;
+                        match s_tx.try_send((pkt, src)) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                stats::UDP_CHANNEL_DROPS.fetch_add(1, Relaxed);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                // Engine already gone; drop the stale entry
+                                // so a fresh SYN can recreate the session.
+                                sessions
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&sid);
+                            }
+                        }
                     }
                     continue;
                 }
                 if pkt.flags & FLAG_SYN == 0 {
                     continue;
                 }
+                // New session: enforce per-IP and total caps by evicting
+                // the oldest idle/half-open session, never by silently
+                // dropping the SYN (the old behaviour: no log, no counter,
+                // client retransmitting into a full table for 60 s).
                 {
-                    let guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.len() >= 1024 {
-                        continue;
+                    let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = now_unix();
+                    loop {
+                        let per_ip =
+                            guard.values().filter(|e| e.ip == src.ip()).count();
+                        let over_total = guard.len() >= MAX_UDP_SESSIONS_TOTAL;
+                        let over_ip = per_ip >= MAX_UDP_SESSIONS_PER_IP;
+                        if !over_total && !over_ip {
+                            break;
+                        }
+                        let candidates: Vec<(u64, bool, u64, u64)> = guard
+                            .iter()
+                            .filter(|(_, e)| !over_ip || e.ip == src.ip())
+                            .map(|(&id, e)| {
+                                (
+                                    id,
+                                    e.shared.established.load(Relaxed),
+                                    e.shared.last_data_secs.load(Relaxed),
+                                    e.shared.last_any_secs.load(Relaxed),
+                                )
+                            })
+                            .collect();
+                        match pick_eviction_victim(&candidates, now, 10) {
+                            Some(victim) => {
+                                guard.remove(&victim);
+                                stats::UDP_SESSIONS_EVICTED.fetch_add(1, Relaxed);
+                                stats::log_err_rl(&format!(
+                                    "[udp] session cap (per_ip={per_ip}/{MAX_UDP_SESSIONS_PER_IP}, \
+                                     total={}/{MAX_UDP_SESSIONS_TOTAL}): evicted oldest idle \
+                                     session for new SYN from {}",
+                                    guard.len(),
+                                    src.ip()
+                                ));
+                            }
+                            None => {
+                                stats::UDP_SESSIONS_DROPPED_CAP.fetch_add(1, Relaxed);
+                                stats::log_err_rl(&format!(
+                                    "[udp] session cap (per_ip={per_ip}/{MAX_UDP_SESSIONS_PER_IP}, \
+                                     total={}/{MAX_UDP_SESSIONS_TOTAL}): all sessions recently \
+                                     active, dropping SYN from {}",
+                                    guard.len(),
+                                    src.ip()
+                                ));
+                                break;
+                            }
+                        }
                     }
-                    let per_ip = guard.values().filter(|(ip, _)| *ip == src.ip()).count();
-                    if per_ip >= MAX_UDP_SESSIONS_PER_IP {
+                    let per_ip = guard.values().filter(|e| e.ip == src.ip()).count();
+                    if guard.len() >= MAX_UDP_SESSIONS_TOTAL
+                        || per_ip >= MAX_UDP_SESSIONS_PER_IP
+                    {
                         continue;
                     }
                 }
-                let syn_ack = Packet {
-                    session_id: pkt.session_id,
-                    flags: FLAG_SYN | FLAG_ACK,
-                    seq: 0,
-                    ack: 1,
-                    ack_bits: 0,
-                    ts_ms: pkt.ts_ms,
-                    payload: Vec::new(),
-                };
-                if sock.send_to(&encode_packet(&key, &syn_ack), src).await.is_err() {
-                    continue;
-                }
-                let (s_tx, s_rx) = mpsc::channel::<(Packet, SocketAddr)>(128);
+                // Insert + spawn BEFORE answering, so the client's first
+                // data/keepalive can never race a missing table entry.
+                let (s_tx, s_rx) = mpsc::channel::<(Packet, SocketAddr)>(SESSION_CHANNEL_CAP);
                 let sid = pkt.session_id;
-                sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(sid, (src.ip(), s_tx));
+                let shared = Arc::new(SessionShared::new());
+                sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    sid,
+                    SessionEntry { ip: src.ip(), tx: s_tx, shared: shared.clone() },
+                );
                 let sessions_rm = sessions.clone();
                 let stream = spawn_session_engine(
                     sid,
@@ -898,7 +1300,13 @@ impl UdpCarrierListener {
                     Some(Box::new(move || {
                         sessions_rm.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
                     })),
+                    Some(shared),
                 );
+                let syn_ack = ack_packet(sid, FLAG_SYN | FLAG_ACK, 1, 0, pkt.ts_ms);
+                if sock.send_to(&encode_packet(&key, &syn_ack), src).await.is_err() {
+                    sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                    continue;
+                }
                 if tx_acc.send((stream, src)).await.is_err() {
                     break;
                 }
@@ -932,6 +1340,119 @@ mod tests {
 
         // Drop 2 packets -> returns None (defers to Selective-Repeat ARQ)
         assert!(recover_fec_shard(&[Some(s0), None, None, Some(s3)], &parity).is_none());
+    }
+
+    #[test]
+    fn handshake_backoff_doubles_to_ceiling_with_jitter_bounds() {
+        assert_eq!(handshake_backoff(0, 1000), Duration::from_millis(200));
+        assert_eq!(handshake_backoff(1, 1000), Duration::from_millis(400));
+        assert_eq!(handshake_backoff(2, 1000), Duration::from_millis(800));
+        assert_eq!(handshake_backoff(3, 1000), Duration::from_millis(1600));
+        assert_eq!(handshake_backoff(4, 1000), Duration::from_millis(2000));
+        assert_eq!(handshake_backoff(30, 1000), Duration::from_millis(2000));
+        // Jitter is clamped to 0.75x..=1.25x of the base wait.
+        assert_eq!(handshake_backoff(0, 1), Duration::from_millis(150));
+        assert_eq!(handshake_backoff(0, 99_999), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn eviction_prefers_half_open_then_oldest_idle_never_active() {
+        let now = 1_000u64;
+        // (id, established, last_data, last_any)
+        let cands = vec![
+            (1, true, now - 500, now - 5),   // established, long data-idle
+            (2, false, now - 10, now - 10),  // half-open
+            (3, true, now - 2, now - 2),     // actively transferring
+        ];
+        assert_eq!(pick_eviction_victim(&cands, now, 10), Some(2));
+        let cands = vec![(1, true, now - 500, now - 5), (3, true, now - 2, now - 2)];
+        assert_eq!(pick_eviction_victim(&cands, now, 10), Some(1));
+        // Everything recently active: no victim, caller drops+counts the SYN.
+        let cands = vec![(3, true, now - 2, now - 2), (4, true, now - 9, now - 9)];
+        assert_eq!(pick_eviction_victim(&cands, now, 10), None);
+        assert_eq!(pick_eviction_victim(&[], now, 10), None);
+        // Session caps cover a full Entry pool behind one NAT IP.
+        assert!(MAX_UDP_SESSIONS_PER_IP >= 256);
+        // Keepalive cadence is far below idle death and NAT timeouts.
+        assert!(KEEPALIVE_MAX < IDLE_TIMEOUT / 4);
+    }
+
+    #[tokio::test]
+    async fn handshake_ignores_junk_and_uses_full_connect_budget() {
+        // Regression: old handshake was 8x400ms (~3.2s ceiling) and a
+        // non-matching packet consumed an attempt. Here the SYNACK only
+        // comes after 3.8s and junk arrives first; a 6s budget must win.
+        let key = b"peyvand-udp-test-secret-key-32b".to_vec();
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let srv_key = key.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 2048];
+            let (n, src) = server.recv_from(&mut buf).await.unwrap();
+            let _syn = decode_packet(&srv_key, &buf[..n]).unwrap();
+            // Junk: valid HMAC, wrong session.
+            let junk = ack_packet(999, FLAG_ACK, 1, 0, 0);
+            let _ = server.send_to(&encode_packet(&srv_key, &junk), src).await;
+            tokio::time::sleep(Duration::from_millis(3_800)).await;
+            // Answer every later SYN (client may have rebound its port).
+            loop {
+                let (n, src) = match server.recv_from(&mut buf).await {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
+                if let Some(pkt) = decode_packet(&srv_key, &buf[..n]) {
+                    if pkt.flags & FLAG_SYN != 0 {
+                        let syn_ack =
+                            ack_packet(pkt.session_id, FLAG_SYN | FLAG_ACK, 1, 0, 0);
+                        let _ = server
+                            .send_to(&encode_packet(&srv_key, &syn_ack), src)
+                            .await;
+                    }
+                }
+            }
+        });
+        let t0 = Instant::now();
+        let cli = connect(&addr.to_string(), &key, Duration::from_secs(6)).await;
+        assert!(cli.is_ok(), "slow SYNACK within budget must connect: {:?}", cli.err());
+        assert!(t0.elapsed() >= Duration::from_millis(3_800));
+    }
+
+    #[tokio::test]
+    async fn half_open_session_expires_and_slot_is_reusable() {
+        let key = b"peyvand-udp-test-secret-key-32b".to_vec();
+        let probe = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let mut listener = UdpCarrierListener::bind(&addr.to_string(), key.clone())
+            .await
+            .unwrap();
+        let raw = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sid = 0xABCD_1234u64;
+        let syn = Packet {
+            session_id: sid,
+            flags: FLAG_SYN,
+            seq: 0,
+            ack: 0,
+            ack_bits: 0,
+            ts_ms: 0,
+            payload: Vec::new(),
+        };
+        raw.send_to(&encode_packet(&key, &syn), addr).await.unwrap();
+        // Accepted (half-open) but never established: no data/keepalive.
+        let (_stream, _) = timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let before = stats::UDP_HALF_OPEN_EXPIRED.load(Relaxed);
+        tokio::time::sleep(HALF_OPEN_EXPIRY + Duration::from_millis(1_500)).await;
+        assert!(
+            stats::UDP_HALF_OPEN_EXPIRED.load(Relaxed) > before,
+            "half-open session must expire instead of pinning the slot"
+        );
+        // The same session_id can SYN again and gets a fresh session.
+        raw.send_to(&encode_packet(&key, &syn), addr).await.unwrap();
+        let again = timeout(Duration::from_secs(2), listener.accept()).await;
+        assert!(matches!(again, Ok(Some(_))), "slot reusable after expiry");
     }
 
     #[tokio::test]

@@ -57,6 +57,16 @@ pub static KTUNNEL_FLOWS_ACTIVE: AtomicI64 = AtomicI64::new(0);
 pub static UDP_RETRANSMITS: AtomicU64 = AtomicU64::new(0);
 pub static UDP_FEC_RECOVERED: AtomicU64 = AtomicU64::new(0);
 pub static UDP_FEC_GROUP_K: AtomicU64 = AtomicU64::new(0);
+/// UDP carrier session-cap evictions (oldest idle/half-open evicted for a new SYN).
+pub static UDP_SESSIONS_EVICTED: AtomicU64 = AtomicU64::new(0);
+/// New UDP SYNs dropped because every session at the cap was recently active.
+pub static UDP_SESSIONS_DROPPED_CAP: AtomicU64 = AtomicU64::new(0);
+/// Half-open UDP sessions (SYN seen, never established) expired by the sweeper.
+pub static UDP_HALF_OPEN_EXPIRED: AtomicU64 = AtomicU64::new(0);
+/// Authenticated UDP packets dropped on a full per-session channel (ARQ recovers).
+pub static UDP_CHANNEL_DROPS: AtomicU64 = AtomicU64::new(0);
+/// Authenticated UDP keepalive pings sent (NAT pinhole + carrier liveness).
+pub static UDP_KEEPALIVES_SENT: AtomicU64 = AtomicU64::new(0);
 pub static SBSX_SESSIONS_ACTIVE: AtomicI64 = AtomicI64::new(0);
 pub static SBSX_FEC_RECOVERED: AtomicU64 = AtomicU64::new(0);
 pub static SBSX_CROSS_PATH_SHARDS: AtomicU64 = AtomicU64::new(0);
@@ -295,6 +305,11 @@ pub fn render(exits: Option<&Exits>) -> String {
     line("udp_retransmits_total", UDP_RETRANSMITS.load(Relaxed) as i64);
     line("udp_fec_recovered_total", UDP_FEC_RECOVERED.load(Relaxed) as i64);
     line("udp_fec_group_size", UDP_FEC_GROUP_K.load(Relaxed) as i64);
+    line("udp_sessions_evicted_total", UDP_SESSIONS_EVICTED.load(Relaxed) as i64);
+    line("udp_sessions_dropped_cap_total", UDP_SESSIONS_DROPPED_CAP.load(Relaxed) as i64);
+    line("udp_half_open_expired_total", UDP_HALF_OPEN_EXPIRED.load(Relaxed) as i64);
+    line("udp_channel_drops_total", UDP_CHANNEL_DROPS.load(Relaxed) as i64);
+    line("udp_keepalives_sent_total", UDP_KEEPALIVES_SENT.load(Relaxed) as i64);
     line("sbsx_sessions_active", SBSX_SESSIONS_ACTIVE.load(Relaxed));
     line("sbsx_fec_recovered_total", SBSX_FEC_RECOVERED.load(Relaxed) as i64);
     line("sbsx_cross_path_shards_total", SBSX_CROSS_PATH_SHARDS.load(Relaxed) as i64);

@@ -129,5 +129,28 @@ printf "server\nmysecretkey123\npeyvand_light0\n10.200.0.1\n10.200.0.2\n1400\n20
 t "peyvand_light saves config.json" grep -q '"secret": "mysecretkey123"' "$T/light/config.json"
 t "peyvand_light installs unit"     grep -q 'light --config' "$T/units/peyvand-light.service"
 
+# v0.51: off toggles must emit explicit =off (binary defaults ON when unset)
+save_kv "$(conf entry)" SINGLE_EXIT_MODE off METHOD_SWITCH off CANDIDATE_METHODS off ADAPTIVE_IDLE off WEAK_LINK off
+write_unit entry >/dev/null 2>&1
+t "unit single-exit expand off" grep -q '^Environment=PEYVAND_SINGLE_EXIT_EXPAND=off' "$U"
+t "unit method-switch off"      grep -q '^Environment=PEYVAND_METHOD_SWITCH=off' "$U"
+t "unit candidate-methods off"  grep -q '^Environment=PEYVAND_CANDIDATE_METHODS=off' "$U"
+t "unit adaptive-idle off"      grep -q '^Environment=PEYVAND_ADAPTIVE_IDLE=off' "$U"
+t "unit weak-link off"          grep -q '^Environment=PEYVAND_WEAK_LINK=off' "$U"
+tn "unit no unread SINGLE_EXIT" grep -q '^Environment=PEYVAND_SINGLE_EXIT=' "$U"
+# explicit per-feature on wins over SINGLE_EXIT_MODE=off; expansion stays off
+save_kv "$(conf entry)" METHOD_SWITCH on
+write_unit entry >/dev/null 2>&1
+t "unit method-switch re-on"    grep -q '^Environment=PEYVAND_METHOD_SWITCH=on' "$U"
+t "unit expand still off"       grep -q '^Environment=PEYVAND_SINGLE_EXIT_EXPAND=off' "$U"
+# defaults on a single-Exit pool: everything on, weak-link auto
+for k in SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK; do conf_unset entry "$k"; done
+write_unit entry >/dev/null 2>&1
+t "unit single-exit expand on"  grep -q '^Environment=PEYVAND_SINGLE_EXIT_EXPAND=on' "$U"
+t "unit method-switch on"       grep -q '^Environment=PEYVAND_METHOD_SWITCH=on' "$U"
+t "unit candidate-methods on"   grep -q '^Environment=PEYVAND_CANDIDATE_METHODS=on' "$U"
+t "unit adaptive-idle on"       grep -q '^Environment=PEYVAND_ADAPTIVE_IDLE=on' "$U"
+t "unit weak-link auto"         grep -q '^Environment=PEYVAND_WEAK_LINK=auto' "$U"
+
 echo "manager tests: $PASS passed, $FAILN failed"
 [ "$FAILN" = 0 ]

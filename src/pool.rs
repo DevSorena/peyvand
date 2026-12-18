@@ -323,6 +323,170 @@ impl PoolPolicy {
     }
 }
 
+
+// ---- Adaptive idle probing (v0.51) -------------------------------------
+// Live v0.50 idle cost was ~758 KB/min: ~179 pooled links rotating every
+// max_age (120 s default) plus keepalive/mux pings. That is fine while the
+// user is active or anything is suspect (quality first, resources do not
+// matter), and wasteful only when the tunnel is healthy AND nobody has
+// asked for traffic recently. Idle mode therefore keeps exactly one warm
+// link per member (failover paths stay warm, min-share still applies),
+// one mux carrier, slow jittered keepalive sweeps and a longer effective
+// link age; any demand, member down/dampened/degraded, or quality
+// suspicion snaps straight back to Active. The autopilot fast quality
+// lane and the 15-minute intel cycle are untouched.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdleMode {
+    Active,
+    Idle,
+    WeakIdle,
+}
+
+impl IdleMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IdleMode::Active => "active",
+            IdleMode::Idle => "idle",
+            IdleMode::WeakIdle => "weak-idle",
+        }
+    }
+    /// Keepalive sweep cadence (seconds, before jitter) and links checked
+    /// per sweep. Active keeps the v0.50 behaviour (5.5-10.5 s, 4 links).
+    pub fn sweep(self) -> (u64, u64, usize) {
+        match self {
+            IdleMode::Active => (5_500, 10_500, 4),
+            IdleMode::Idle => (30_000, 45_000, 1),
+            IdleMode::WeakIdle => (60_000, 90_000, 1),
+        }
+    }
+    /// Mux carrier idle PING cadence (seconds) and idle-dead threshold.
+    /// The dead threshold scales with the ping cadence so a quiet-but-alive
+    /// carrier is never declared dead merely for being probed rarely;
+    /// busy carriers keep the fast stall path regardless of mode.
+    ///
+    /// Cadence invariant (live 2026-12-18): the ping interval must stay
+    /// strictly below the idle timeout of EVERY carrier a mux can ride, in
+    /// every mode. The old Idle=60 s / WeakIdle=90 s met or exceeded the UDP
+    /// carrier's 60 s idle death (and SBS-X's 75 s), so a quiet mux carrier
+    /// was killed by its own transport before the next ping. UDP now idles
+    /// out at 180 s with its own 10-15 s keepalive, and these cadences stay
+    /// below even the tightest carrier idle (SBS-X 75 s) with margin.
+    pub fn carrier_ping_secs(self) -> u64 {
+        match self {
+            IdleMode::Active => 15,
+            IdleMode::Idle => 30,
+            IdleMode::WeakIdle => 45,
+        }
+    }
+    pub fn carrier_idle_dead_secs(self) -> u64 {
+        match self {
+            IdleMode::Active => 75,
+            IdleMode::Idle => 200,
+            IdleMode::WeakIdle => 300,
+        }
+    }
+    /// Effective pooled-link age multiplier: rotation handshakes are the
+    /// dominant idle cost, so idle links live longer before re-dial.
+    pub fn link_age_factor(self) -> u32 {
+        match self {
+            IdleMode::Active => 1,
+            IdleMode::Idle => 5,
+            IdleMode::WeakIdle => 10,
+        }
+    }
+}
+
+/// Pure mode decision. `healthy` = every member up, none degraded/
+/// dampened; suspicion and demand are seconds since each last happened
+/// (u64::MAX = never). Weak link = measured loss/RTT says the path is
+/// very constrained, so idle chatter must be quieter still.
+pub fn idle_mode_decide(
+    healthy: bool,
+    secs_since_demand: u64,
+    secs_since_suspicion: u64,
+    weak_link: bool,
+) -> IdleMode {
+    if !healthy || secs_since_demand < 120 || secs_since_suspicion < 300 {
+        return IdleMode::Active;
+    }
+    if weak_link && secs_since_demand >= 300 {
+        return IdleMode::WeakIdle;
+    }
+    IdleMode::Idle
+}
+
+/// (pooled-link target, mux-carrier target) for a mode. Idle keeps one
+/// warm link per member (clamped so a huge pool still shrinks a lot and
+/// a single-member pool keeps a spare), Active is the configured target.
+pub fn idle_targets(mode: IdleMode, members: usize, base_pool: usize, mux_target: usize) -> (usize, usize) {
+    match mode {
+        IdleMode::Active => (base_pool.max(1), mux_target.max(1)),
+        IdleMode::Idle => (members.clamp(2, 16), 1),
+        IdleMode::WeakIdle => (members.clamp(1, 8), 1),
+    }
+}
+
+/// Rough idle wire cost (KB/min, both directions) for reporting/tests:
+/// link rotation handshakes (~6 KB camo+Noise each) dominate, then
+/// keepalive pings (~0.2 KB round trip) and mux pings (~0.15 KB).
+pub fn idle_kb_per_min(mode: IdleMode, links: usize, carriers: usize, max_age_secs: u64) -> f64 {
+    let age = (max_age_secs.max(30) * mode.link_age_factor() as u64) as f64;
+    let rotation = links as f64 * 6.0 * 60.0 / age;
+    let (lo, hi, per_sweep) = mode.sweep();
+    let sweep_secs = (lo + hi) as f64 / 2000.0;
+    let pings = per_sweep as f64 * 0.2 * 60.0 / sweep_secs;
+    let mux = carriers as f64 * 0.15 * 60.0 / mode.carrier_ping_secs() as f64;
+    rotation + pings + mux
+}
+
+static IDLE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static LAST_DEMAND_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_SUSPICION_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn idle_mode() -> IdleMode {
+    match IDLE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => IdleMode::Idle,
+        2 => IdleMode::WeakIdle,
+        _ => IdleMode::Active,
+    }
+}
+
+pub fn set_idle_mode(m: IdleMode) {
+    IDLE_MODE.store(
+        match m {
+            IdleMode::Active => 0,
+            IdleMode::Idle => 1,
+            IdleMode::WeakIdle => 2,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// User traffic arrived: snap to Active immediately (dialers refill to
+/// the full target on their next 500 ms pass; mux warm follows).
+pub fn note_demand() {
+    LAST_DEMAND_SECS.store(crate::util::now_unix(), std::sync::atomic::Ordering::Relaxed);
+    set_idle_mode(IdleMode::Active);
+}
+
+/// Quality suspicion / member trouble: same instant ramp, and the
+/// suspicion timestamp keeps idle mode off for 5 minutes afterwards.
+pub fn note_suspicion() {
+    LAST_SUSPICION_SECS.store(crate::util::now_unix(), std::sync::atomic::Ordering::Relaxed);
+    set_idle_mode(IdleMode::Active);
+}
+
+pub fn secs_since_demand(now: u64) -> u64 {
+    let t = LAST_DEMAND_SECS.load(std::sync::atomic::Ordering::Relaxed);
+    if t == 0 { u64::MAX } else { now.saturating_sub(t) }
+}
+
+pub fn secs_since_suspicion(now: u64) -> u64 {
+    let t = LAST_SUSPICION_SECS.load(std::sync::atomic::Ordering::Relaxed);
+    if t == 0 { u64::MAX } else { now.saturating_sub(t) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,5 +639,50 @@ mod tests {
         // Standby members do not collect a minimum share while a primary is usable.
         let p = pol(PoolMode::Balance, &["a:1", "s:1;standby"]);
         assert_eq!(p.choose(&[c("a:1", 10.0, 127), c("s:1", 10.0, 0)], 0, 42, None), Some(0));
+    }
+
+    #[test]
+    fn idle_mode_transitions_are_adaptive_not_thrifty() {
+        // Demand or suspicion or any unhealthiness: full probing, instantly.
+        assert_eq!(idle_mode_decide(true, 0, u64::MAX, false), IdleMode::Active);
+        assert_eq!(idle_mode_decide(true, 119, u64::MAX, false), IdleMode::Active);
+        assert_eq!(idle_mode_decide(true, 3600, 299, false), IdleMode::Active);
+        assert_eq!(idle_mode_decide(false, 3600, u64::MAX, false), IdleMode::Active);
+        // Healthy and quiet: idle; weak link + longer quiet: weak-idle.
+        assert_eq!(idle_mode_decide(true, 120, 300, false), IdleMode::Idle);
+        assert_eq!(idle_mode_decide(true, 299, u64::MAX, true), IdleMode::Idle);
+        assert_eq!(idle_mode_decide(true, 300, u64::MAX, true), IdleMode::WeakIdle);
+        // Targets: one warm link per member idle, full pool active.
+        assert_eq!(idle_targets(IdleMode::Active, 15, 179, 4), (179, 4));
+        assert_eq!(idle_targets(IdleMode::Idle, 15, 179, 4), (15, 1));
+        assert_eq!(idle_targets(IdleMode::WeakIdle, 15, 179, 4), (8, 1));
+        assert_eq!(idle_targets(IdleMode::Idle, 1, 32, 4), (2, 1));
+        // Expected idle cost: big cut from the live ~758 KB/min.
+        let active = idle_kb_per_min(IdleMode::Active, 179, 4, 120);
+        let idle = idle_kb_per_min(IdleMode::Idle, 15, 1, 120);
+        let weak = idle_kb_per_min(IdleMode::WeakIdle, 8, 1, 120);
+        assert!(active > 500.0, "model should reproduce live scale: {active}");
+        assert!(idle < 200.0 && weak < idle, "idle {idle} weak {weak} KB/min");
+    }
+
+    #[test]
+    fn carrier_ping_cadence_stays_below_every_carrier_idle_timeout() {
+        // UDP carrier idle death and SBS-X idle death (the tightest carriers
+        // a mux can ride). A ping cadence at/above either kills quiet
+        // carriers by transport timeout before the next probe.
+        let udp_idle = crate::udp_transport::IDLE_TIMEOUT_SECS;
+        for mode in [IdleMode::Active, IdleMode::Idle, IdleMode::WeakIdle] {
+            assert!(
+                mode.carrier_ping_secs() * 2 < udp_idle,
+                "{mode:?} ping {}s must keep 2x margin under UDP idle {udp_idle}s",
+                mode.carrier_ping_secs()
+            );
+            assert!(
+                mode.carrier_ping_secs() < 75,
+                "{mode:?} ping {}s must stay under SBS-X idle 75s",
+                mode.carrier_ping_secs()
+            );
+            assert!(mode.carrier_ping_secs() < mode.carrier_idle_dead_secs());
+        }
     }
 }

@@ -296,7 +296,7 @@ mod unix_impl {
                     None => (stats::ADAPTIVE_CHUNK_BYTES.load(Relaxed), 0, 0.0, "healthy", "keep"),
                 };
                 format!(
-                    "{{\"ok\":true,\"role\":\"{}\",\"transport\":\"{}\",\"version\":\"{}\",\"uptime_secs\":{},\"draining\":{},\"links_ready\":{},\"mux_carriers\":{},\"rekeys\":{},\"udp_sessions\":{},\"ktunnel_sessions\":{},\"ktunnel_flows\":{},\"udp_fec_recovered\":{},\"reverse_exits\":{},\"streams_active\":{},\"streams_total\":{},\"bytes_up\":{},\"bytes_down\":{},\"fallback_active\":{},\"decoy_up\":{},\"chunk_bytes\":{},\"pacing_us\":{},\"loss_pct\":{:.2},\"recovery_pattern\":\"{}\",\"recovery_action\":\"{}\"}}\n",
+                    "{{\"ok\":true,\"role\":\"{}\",\"transport\":\"{}\",\"version\":\"{}\",\"uptime_secs\":{},\"draining\":{},\"links_ready\":{},\"mux_carriers\":{},\"rekeys\":{},\"udp_sessions\":{},\"ktunnel_sessions\":{},\"ktunnel_flows\":{},\"udp_fec_recovered\":{},\"udp_sessions_evicted\":{},\"udp_sessions_dropped_cap\":{},\"udp_half_open_expired\":{},\"udp_channel_drops\":{},\"udp_keepalives_sent\":{},\"fd_soft_limit\":{},\"reverse_exits\":{},\"streams_active\":{},\"streams_total\":{},\"bytes_up\":{},\"bytes_down\":{},\"fallback_active\":{},\"decoy_up\":{},\"chunk_bytes\":{},\"pacing_us\":{},\"loss_pct\":{:.2},\"recovery_pattern\":\"{}\",\"recovery_action\":\"{}\"}}\n",
                     st.role,
                     st.transport,
                     env!("CARGO_PKG_VERSION"),
@@ -309,6 +309,12 @@ mod unix_impl {
                     stats::KTUNNEL_SESSIONS_ACTIVE.load(Relaxed),
                     stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed),
                     stats::UDP_FEC_RECOVERED.load(Relaxed),
+                    stats::UDP_SESSIONS_EVICTED.load(Relaxed),
+                    stats::UDP_SESSIONS_DROPPED_CAP.load(Relaxed),
+                    stats::UDP_HALF_OPEN_EXPIRED.load(Relaxed),
+                    stats::UDP_CHANNEL_DROPS.load(Relaxed),
+                    stats::UDP_KEEPALIVES_SENT.load(Relaxed),
+                    crate::util::fd_soft_limit().map(|v| v.min(i64::MAX as u64) as i64).unwrap_or(-1),
                     stats::REVERSE_EXITS_CONNECTED.load(Relaxed),
                     stats::STREAMS_ACTIVE.load(Relaxed),
                     stats::STREAMS_TOTAL.load(Relaxed),

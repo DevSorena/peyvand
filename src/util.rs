@@ -73,6 +73,99 @@ pub fn fill_random(b: &mut [u8]) {
     getrandom::getrandom(b).expect("OS randomness unavailable");
 }
 
+// ---- File-descriptor soft limit (RLIMIT_NOFILE) ----------------------------
+// Live 2026-12-18: the Exit units had no LimitNOFILE, so the soft limit was
+// the systemd default 1024 while MAX_EXIT_CONNS alone allowed 4096. FDs hit
+// the ceiling, accept/dial failed with EMFILE, and the whole pool collapsed
+// (0 selectable exits, SOCKS dead). The binary must therefore defend itself:
+// raise its own soft limit toward the hard limit at startup (an unprivileged
+// process may always raise soft up to hard), and size connection caps from
+// the limit it actually got. The systemd drop-in stays as belt-and-braces.
+
+/// Soft FD limit we aim for at startup (matches the ops drop-in).
+pub const FD_SOFT_TARGET: u64 = 1_048_576;
+/// Below this many FDs a tunnel node is in real danger of EMFILE collapse;
+/// startup logs loudly so the operator sees it in `journalctl` immediately.
+pub const FD_SOFT_MIN_HEALTHY: u64 = 8_192;
+
+/// Pure target computation: raise soft toward `min(hard, FD_SOFT_TARGET)`,
+/// never lower it. `u64::MAX` stands for RLIM_INFINITY on either side.
+pub fn fd_raise_target(soft: u64, hard: u64) -> u64 {
+    soft.max(hard.min(FD_SOFT_TARGET))
+}
+
+/// Pure connection-cap sizing from the actual FD soft limit: keep 256 FDs in
+/// reserve (listeners, DNS, logs, outbound sockets of mux streams), never
+/// exceed `desired`, and keep a sane floor so a tiny limit still serves some
+/// traffic instead of none. `None` (limit unknown / non-Unix) keeps `desired`.
+pub fn conn_cap_for_fd_limit(fd_soft: Option<u64>, desired: usize) -> usize {
+    match fd_soft {
+        None => desired,
+        Some(limit) => {
+            let by_fd = limit.saturating_sub(256).max(64);
+            usize::try_from(by_fd).unwrap_or(usize::MAX).min(desired).max(1)
+        }
+    }
+}
+
+/// Current RLIMIT_NOFILE soft limit, if readable. RLIM_INFINITY reads as
+/// `u64::MAX`.
+#[cfg(unix)]
+pub fn fd_soft_limit() -> Option<u64> {
+    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return None;
+    }
+    Some(if lim.rlim_cur == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_cur as u64 })
+}
+
+#[cfg(not(unix))]
+pub fn fd_soft_limit() -> Option<u64> {
+    None
+}
+
+/// Raise the soft FD limit toward `min(hard, FD_SOFT_TARGET)` and return the
+/// resulting soft limit. Idempotent; safe to call from every entry/exit
+/// startup path. Logs when it raises the limit, and loudly when the result
+/// is still below `FD_SOFT_MIN_HEALTHY` (fix: `LimitNOFILE=` in the unit).
+#[cfg(unix)]
+pub fn raise_fd_soft_limit() -> Option<u64> {
+    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        eprintln!("[fd] WARNING: getrlimit(RLIMIT_NOFILE) failed; FD limit unknown, EMFILE risk");
+        return None;
+    }
+    let soft = if lim.rlim_cur == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_cur as u64 };
+    let hard = if lim.rlim_max == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_max as u64 };
+    let target = fd_raise_target(soft, hard);
+    if target > soft {
+        let new_lim = libc::rlimit {
+            rlim_cur: target as libc::rlim_t,
+            rlim_max: lim.rlim_max,
+        };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &new_lim) } == 0 {
+            eprintln!("[fd] raised RLIMIT_NOFILE soft limit {soft} -> {target} (hard {hard})");
+        } else {
+            eprintln!(
+                "[fd] WARNING: setrlimit(RLIMIT_NOFILE, {target}) failed ({}); soft limit stays {soft}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+    let now = fd_soft_limit().unwrap_or(soft);
+    if now < FD_SOFT_MIN_HEALTHY {
+        eprintln!(
+            "[fd] WARNING: RLIMIT_NOFILE soft limit is only {now} (< {FD_SOFT_MIN_HEALTHY}); this node can hit EMFILE and collapse under load. Set LimitNOFILE={FD_SOFT_TARGET} in the systemd unit (hard limit is {hard})."
+        );
+    }
+    Some(now)
+}
+
+#[cfg(not(unix))]
+pub fn raise_fd_soft_limit() -> Option<u64> {
+    None
+}
+
 pub fn rand_range(lo: usize, hi: usize) -> usize {
     if hi <= lo {
         return lo;
@@ -678,6 +771,26 @@ mod durability_and_dns_tests {
         let s = connect_race(&addr, Duration::from_millis(50)).await;
         assert!(s.is_ok(), "{s:?}");
         let _ = acc.await;
+    }
+
+    #[test]
+    fn fd_raise_target_and_conn_cap_follow_the_real_limit() {
+        // The live failure shape: soft 1024, hard effectively unlimited.
+        assert_eq!(fd_raise_target(1024, u64::MAX), FD_SOFT_TARGET);
+        assert_eq!(fd_raise_target(1024, 65_536), 65_536);
+        assert_eq!(fd_raise_target(65_536, 65_536), 65_536);
+        // Never lower an already-generous soft limit.
+        assert_eq!(fd_raise_target(2_000_000, u64::MAX), 2_000_000);
+        assert_eq!(fd_raise_target(u64::MAX, u64::MAX), u64::MAX);
+        // Connection cap: desired wins when FDs are plentiful...
+        assert_eq!(conn_cap_for_fd_limit(Some(FD_SOFT_TARGET), 4096), 4096);
+        assert_eq!(conn_cap_for_fd_limit(None, 4096), 4096);
+        // ...the FD limit wins when it is the binding constraint...
+        assert_eq!(conn_cap_for_fd_limit(Some(1024), 4096), 768);
+        assert_eq!(conn_cap_for_fd_limit(Some(8192), 4096), 4096);
+        // ...with a sane floor instead of zero on a tiny limit.
+        assert_eq!(conn_cap_for_fd_limit(Some(300), 4096), 64);
+        assert_eq!(conn_cap_for_fd_limit(Some(0), 4096), 64);
     }
 
     #[tokio::test]

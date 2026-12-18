@@ -148,7 +148,6 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
         let _ = writeln!(services, "  addr: {}", yaml_quote(&r.local_addr));
         let _ = writeln!(services, "  handler:");
         let _ = writeln!(services, "    type: tcp");
-        let _ = writeln!(services, "    chain: {}", yaml_quote(&chain_name));
         let _ = writeln!(services, "  listener:");
         let _ = writeln!(services, "    type: tcp");
         let _ = writeln!(services, "    metadata:");
@@ -158,13 +157,19 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
         let _ = writeln!(services, "    nodes:");
         let _ = writeln!(services, "    - name: target-tcp");
         let _ = writeln!(services, "      addr: {}", yaml_quote(&r.target_addr));
+        // Chain MUST hang off the service, not the handler: with
+        // handler.chain gost v3 dials wss/grpc wrong ("websocket: bad
+        // handshake" / grpc authority mismatch) while tls/h2/kcp happen to
+        // survive. Service-level chains: works for every dialer (live-bisected
+        // Iran->Exit 2026-12-18).
+        let _ = writeln!(services, "  chains:");
+        let _ = writeln!(services, "  - {}", chain_name);
     }
     if emit_udp {
         let _ = writeln!(services, "- name: {}-udp-forward", service_name(&r.transport));
         let _ = writeln!(services, "  addr: {}", yaml_quote(&r.local_addr));
         let _ = writeln!(services, "  handler:");
         let _ = writeln!(services, "    type: udp");
-        let _ = writeln!(services, "    chain: {}", yaml_quote(&chain_name));
         let _ = writeln!(services, "  listener:");
         let _ = writeln!(services, "    type: udp");
         let _ = writeln!(services, "    metadata:");
@@ -173,6 +178,8 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
         let _ = writeln!(services, "    nodes:");
         let _ = writeln!(services, "    - name: target-udp");
         let _ = writeln!(services, "      addr: {}", yaml_quote(&r.target_addr));
+        let _ = writeln!(services, "  chains:");
+        let _ = writeln!(services, "  - {}", chain_name);
     }
 
     // ---- chain: hop 0 = remote relay + optional extra hops (multi-hop) ----
@@ -487,6 +494,18 @@ mod tests {
         }
         // KCP has no TLS block at all and must not gain one.
         assert!(!render("peyvand-gost-relay-kcp").contains("secure:"));
+    }
+
+    #[test]
+    fn client_chain_hangs_off_service_not_handler() {
+        // Regression (live 2026-12-18): handler.chain made gost v3 fail every
+        // wss ("websocket: bad handshake") and grpc (authority mismatch) dial
+        // while tls/h2/kcp/obfs survived; service-level chains: fixes all.
+        for t in PEYVAND_GOST_RELAY_TRANSPORTS {
+            let y = render(t);
+            assert!(!y.contains("    chain:"), "handler.chain breaks wss/grpc: {t}\n{y}");
+            assert!(y.contains("  chains:\n  - peyvand-relay-"), "service chains missing: {t}\n{y}");
+        }
     }
 
     #[test]

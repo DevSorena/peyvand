@@ -35,6 +35,16 @@ use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
 
 pub const MAX_EXIT_CONNS: usize = 4096;
+
+/// Effective Exit connection cap for the FD soft limit this process actually
+/// has. `MAX_EXIT_CONNS` (4096) assumed a generous LimitNOFILE; live
+/// 2026-12-18 the Exit units had none (soft 1024), so the cap itself
+/// guaranteed EMFILE long before it ever bound. Startup raises the soft
+/// limit first (`util::raise_fd_soft_limit`); this cap then follows whatever
+/// limit resulted, keeping 256 FDs in reserve.
+pub fn effective_max_exit_conns(fd_soft: Option<u64>) -> usize {
+    crate::util::conn_cap_for_fd_limit(fd_soft, MAX_EXIT_CONNS)
+}
 pub const MAX_CONNS_PER_PEER: usize = 1024;
 const DRAIN_WINDOW: Duration = Duration::from_secs(15);
 const DNS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -149,6 +159,10 @@ async fn bind_main_listener(listen: &str) -> Result<TcpListener> {
 }
 
 pub async fn run(mut cfg: ExitCfg) -> Result<()> {
+    // Raise RLIMIT_NOFILE soft toward hard before binding anything, then
+    // size every connection semaphore from the limit we actually got.
+    let fd_soft = crate::util::raise_fd_soft_limit();
+    let max_conns = effective_max_exit_conns(fd_soft);
     // Upgrade every wildcard carrier listen to dual-stack too (udp/sbsx/ws/... were
     // IPv4-only by default, refusing IPv6 carriers), but only when this host can
     // actually bind IPv6 — otherwise keep the requested IPv4 addresses untouched.
@@ -203,7 +217,7 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         "[exit] listening on {} ({} allowed entry key(s), max_conns={}, camouflage {}, udp={}, sbsx={}, ws={}, wss={}, tun={})",
         cfg.listen,
         cfg.allowed.len(),
-        MAX_EXIT_CONNS,
+        max_conns,
         if cfg.camo.is_some() { "ON" } else { "off" },
         cfg.udp_listen.as_deref().unwrap_or("off"),
         cfg.sbsx_listen.as_deref().unwrap_or("off"),
@@ -225,8 +239,16 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
     let cfg = Arc::new(cfg);
     let replay = Arc::new(Replay::new());
     let fb_limiter = FallbackLimiter::default_limiter();
-    let preauth_sem = Arc::new(Semaphore::new(MAX_EXIT_CONNS + FALLBACK_MAX_TOTAL * 2));
-    let conn_sem = Arc::new(Semaphore::new(MAX_EXIT_CONNS));
+    // Pre-auth sockets also consume FDs: bound them by the same FD-derived
+    // budget (plus the fallback allowance) instead of a fixed 4608 that a
+    // 1024-FD process could never honour.
+    let preauth_cap = crate::util::conn_cap_for_fd_limit(
+        fd_soft,
+        MAX_EXIT_CONNS + FALLBACK_MAX_TOTAL * 2,
+    )
+    .max(max_conns);
+    let preauth_sem = Arc::new(Semaphore::new(preauth_cap));
+    let conn_sem = Arc::new(Semaphore::new(max_conns));
     let peer_quota = PeerQuota::new(MAX_CONNS_PER_PEER);
     let session_reg = Arc::new(SessionRegistry::new());
     {
@@ -1071,6 +1093,19 @@ async fn connect(addr: &[u8], allow_private: bool) -> Result<TcpStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_conn_cap_follows_fd_soft_limit() {
+        // Plentiful FDs: the configured cap stands.
+        assert_eq!(effective_max_exit_conns(Some(1_048_576)), MAX_EXIT_CONNS);
+        assert_eq!(effective_max_exit_conns(None), MAX_EXIT_CONNS);
+        // The live 2026-12-18 shape (soft 1024): cap drops below the limit
+        // instead of guaranteeing EMFILE at 4096 admitted connections.
+        assert_eq!(effective_max_exit_conns(Some(1024)), 768);
+        assert!(effective_max_exit_conns(Some(1024)) < 1024);
+        // Tiny limit: sane floor, never zero.
+        assert_eq!(effective_max_exit_conns(Some(128)), 64);
+    }
 
     #[test]
     fn dual_stack_upgrade_only_for_wildcard_ipv4() {

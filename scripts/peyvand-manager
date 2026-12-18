@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.50.0"
+VERSION_MGR="0.51.0"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"
@@ -77,6 +77,116 @@ list_add(){ list_dedup "$1 $2"; }
 qparam(){ sed -n "s/.*[?&]$2=\([^&]*\).*/\1/p" <<<"$1"; }
 join_check(){ [[ "$1" == peyvand://v1\?* ]] || { err "invalid join code"; return 1; }; }
 
+# ---------- single-Exit method switching (v0.51) ----------
+# KEY scenario: one Iran server + one foreign Exit. Protection then comes from
+# switching METHODS to that same Exit, not from a second Exit, so setup builds
+# a diverse multi-method pool to the one host, autopilot on, 15-min intel
+# cycle, candidate/alternative methods kept warm (AUTOPILOT_SPARE + env below).
+pool_member_host(){ local u="$1"; u="${u%%;*}"; u="${u%%\?*}"
+  case "$u" in *://*) u="${u#*://}";; esac
+  u="${u%%/*}"; u="${u%%,*}"; u="${u%%+*}"
+  case "$u" in *@*) u="${u##*@}";; esac
+  case "$u" in \[*\]*) u="${u#\[}"; u="${u%%\]*}";; *:*) u="${u%:*}";; esac
+  printf '%s' "$u"; }
+pool_member_scheme(){ case "$1" in *://*) printf '%s' "${1%%://*}";; *) printf 'tcp';; esac; }
+pool_hosts(){ local spec="${1:-}" u h out=""; [ -n "$spec" ] || return 0
+  local -a items=(); IFS=, read -ra items <<<"$spec"
+  for u in "${items[@]}"; do [ -n "$u" ] || continue; h=$(pool_member_host "$u")
+    [ -n "$h" ] || continue; case " $out " in *" $h "*) ;; *) out="${out:+$out }$h";; esac; done
+  printf '%s' "$out"; }
+pool_member_count(){ local spec="${1:-}" u n=0; [ -n "$spec" ] || { echo 0; return 0; }
+  local -a items=(); IFS=, read -ra items <<<"$spec"
+  for u in "${items[@]}"; do [ -n "$u" ] && n=$((n+1)); done; echo "$n"; }
+pool_methods(){ local spec="${1:-}" u s out=""; [ -n "$spec" ] || return 0
+  local -a items=(); IFS=, read -ra items <<<"$spec"
+  for u in "${items[@]}"; do [ -n "$u" ] || continue; s=$(pool_member_scheme "$u")
+    case " $out " in *" $s "*) ;; *) out="${out:+$out }$s";; esac; done
+  printf '%s' "$out"; }
+is_single_exit_pool(){ local hosts; hosts=$(pool_hosts "${1:-}")
+  [ -n "$hosts" ] && [ "${hosts// /}" = "$hosts" ]; }
+merge_pools(){ local out="" u; local -a items=()
+  IFS=, read -ra items <<<"${1:-},${2:-}"
+  for u in "${items[@]}"; do [ -n "$u" ] || continue
+    case ",$out," in *",$u,"*) ;; *) out="${out:+$out,}$u";; esac; done
+  printf '%s' "$out"; }
+# Pick at most one URI per method family, most diverse first, from a
+# space/comma separated candidate list (all pointing at the same Exit).
+diverse_pool_from_candidates(){ local cands="${1:-}" fam u out="" picked
+  local -a items=(); IFS=', ' read -ra items <<<"$cands"
+  for fam in auto sbsx zalzal shabnam sarab sangar wss ws ktunnel udp fnt \
+             sadaf nafas tufan peygham gost spoof badsaba \
+             peyvand-gost-relay-tls peyvand-gost-relay-wss peyvand-gost-relay-quic \
+             peyvand-gost-relay-grpc peyvand-gost-relay-h2 peyvand-gost-relay-kcp \
+             peyvand-gost-relay-obfs frp-quic frp-wss-cdn frp-kcp-turbo \
+             frp-tcpmux-sni frp-xtcp frp-sudp frp-stealth-tls tcp; do
+    picked=""
+    for u in "${items[@]}"; do [ -n "$u" ] || continue
+      if [ "$(pool_member_scheme "$u")" = "$fam" ]; then picked="$u"; break; fi; done
+    [ -n "$picked" ] && out="${out:+$out,}$picked"
+  done
+  printf '%s' "$out"; }
+# Diverse pool to one Exit using the standard multi-carrier ports (the same
+# defaults setup_exit enables and auto_optimize_entry probes).
+default_diverse_pool(){ local h="$1" p="${2:-443}"
+  case "$h" in \[*) ;; *:*) h="[$h]";; esac
+  diverse_pool_from_candidates "auto://$h:$p sbsx://$h:$p zalzal://$h:4444 shabnam://$h:4445?cloak=quic sarab://$h:4446 sangar://$h:8443 wss://$h:2053 ws://$h:2052 ktunnel://$h:2083 udp://$h:4447 fnt://$h:2088 sadaf://$h:2084 nafas://$h:2085 tufan://$h:2086 peygham://$h:2087 gost://$h:2443?target=$h:$p $h:$p"; }
+single_exit_note(){
+  echo "  Tek-khorooj (single Exit): faghat yek server-e kharej dari, pas mohafezat"
+  echo "  ba avaz-kardan-e METHOD be hamoon khorooj anjam mishe: pool-e chand-methodi"
+  echo "  + autopilot + charkhe-ye hoosh-e 15 daghighe-i. (One exit -> automatic"
+  echo "  method switching to the same exit protects you.)"; }
+# Conf defaults for single-Exit method switching. Respects explicit user
+# choices already in entry.conf (INTEL_CYCLE_MIN=0 stays off, etc.).
+apply_single_exit_defaults(){
+  conf_set entry SINGLE_EXIT_MODE on
+  conf_set entry METHOD_SWITCH on
+  conf_set entry CANDIDATE_METHODS on
+  conf_set entry AUTOPILOT on
+  conf_set entry AUTOPILOT_SPARE 1
+  [ -n "$(conf_get entry INTEL_CYCLE_MIN)" ] || conf_set entry INTEL_CYCLE_MIN 15
+  [ -n "$(conf_get entry ADAPTIVE_IDLE)" ] || conf_set entry ADAPTIVE_IDLE on
+  [ -n "$(conf_get entry WEAK_LINK)" ] || conf_set entry WEAK_LINK auto
+  [ -n "$(conf_get entry AUTOPILOT_BROWNOUT)" ] || conf_set entry AUTOPILOT_BROWNOUT act
+  [ -n "$(conf_get entry AUTOPILOT_ROTATE)" ] || conf_set entry AUTOPILOT_ROTATE on
+  [ -n "$(conf_get entry PREDICT)" ] || conf_set entry PREDICT on
+}
+single_exit_badge(){ has_role entry || return 0
+  local spec; spec=$(conf_get entry EXIT)
+  if is_single_exit_pool "$spec"; then printf 'single-exit:method-switch(%s methods)' "$(pool_member_count "$spec")"
+  elif [ -n "$spec" ]; then printf 'multi-exit(%s hosts)' "$(pool_hosts "$spec" | wc -w)"; fi; }
+single_exit_status_line(){ has_role entry || return 0
+  local spec hosts n ap intel ai wl
+  spec=$(conf_get entry EXIT); [ -n "$spec" ] || return 0
+  hosts=$(pool_hosts "$spec"); n=$(pool_member_count "$spec")
+  ap=$(conf_get entry AUTOPILOT); intel=$(conf_get entry INTEL_CYCLE_MIN)
+  ai=$(conf_get entry ADAPTIVE_IDLE); wl=$(conf_get entry WEAK_LINK)
+  if is_single_exit_pool "$spec"; then
+    echo "  single-exit mode: ON (1 exit $hosts, $n method(s): $(pool_methods "$spec"))"
+    echo "    method switching protects you (tek-khorooj: avaz-e method) autopilot=${ap:-off} intel=${intel:-15}min adaptive-idle=${ai:-on} weak-link=${wl:-auto}"
+    if [ "$n" -lt 3 ] || [ "$(lc "${ap:-off}")" != on ]; then
+      warn "single exit but pool/autopilot is thin: run menu 7 -> 17 (or: peyvand-manager readiness) to enable method switching"
+    fi
+  else
+    echo "  multi-exit mode: $(printf '%s' "$hosts" | wc -w) exits, $n pool member(s), autopilot=${ap:-off} intel=${intel:-15}min adaptive-idle=${ai:-on} weak-link=${wl:-auto}"
+  fi; }
+# One-click: expand a one-host Entry pool to diverse methods + defaults.
+enable_single_exit_method_switch(){
+  has_role entry || { warn "Entry role required"; return 1; }
+  local cur host first main_p merged
+  cur=$(conf_get entry EXIT); [ -n "$cur" ] || { warn "Entry EXIT pool is empty; run Setup Wizard first"; return 1; }
+  is_single_exit_pool "$cur" || { warn "pool already has several exits ($(pool_hosts "$cur")); method switching is per-exit already via autopilot"; return 0; }
+  host=$(pool_hosts "$cur"); first="${cur%%,*}"
+  case "$(pool_member_scheme "$first")" in auto|tcp) main_p=$(strip_uri_port "$first");; *) main_p=443;; esac
+  main_p=$(ask "Exit main TCP port on $host" "$main_p")
+  [[ "$main_p" =~ ^[0-9]+$ ]] || { warn "bad port"; return 1; }
+  merged=$(merge_pools "$cur" "$(default_diverse_pool "$host" "$main_p")")
+  conf_set entry EXIT "$merged"
+  apply_single_exit_defaults
+  single_exit_note
+  ok "single-exit method switching on: $(pool_member_count "$merged") methods -> $host (autopilot on, intel 15min)"
+  echo "  pool: $merged"
+  apply_role entry; }
+
 # ---------- forwards ----------
 # spec: PORT | PORT/udp | LOCAL=REMOTE | A-B   optionally @name=X,target=HOST:PORT
 fwd_local_ports(){ local p=${1%%@*}; p=${p%%/*}; p=${p%%=*}
@@ -137,9 +247,9 @@ ensure_clock(){ # called by every setup
 
 # ---------- systemd ----------
 write_unit(){ (
-  local role=$1 args="" mp
+  local role=$1 args="" mp se_env="" ms_env="" cm_env="" ai_env="" wl_env=""
   conf_valid "$ETC/$role.conf" || { err "$ETC/$role.conf has invalid lines"; return 1; }
-  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL
+  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK ADAPT_STATE GOST_TOKEN
   # shellcheck disable=SC1090
   set -f; set -a; . "$ETC/$role.conf"; set +a
   mp=$(metrics_port "$role"); [ -n "${METRICS:-}" ] && mp=${METRICS##*:}
@@ -225,13 +335,37 @@ write_unit(){ (
         [ -n "${ALERT_PROXY:-}" ] && env_set "$(envf entry)" PEYVAND_ALERT_PROXY "$ALERT_PROXY" || env_unset "$(envf entry)" PEYVAND_ALERT_PROXY
       fi
       [ -n "${ALERT_MAX_PER_HOUR:-}" ] && env_set "$(envf entry)" PEYVAND_ALERT_MAX_PER_HOUR "$ALERT_MAX_PER_HOUR" || env_unset "$(envf entry)" PEYVAND_ALERT_MAX_PER_HOUR
-      if [ -n "${ALERT_SUMMARY_HOURS:-}" ]; then
+      if [[ "${ALERT_SUMMARY_HOURS:-}" =~ ^[0-9]+$ ]]; then
         env_set "$(envf entry)" PEYVAND_ALERT_SUMMARY_SECS "$((ALERT_SUMMARY_HOURS * 3600))"
       else
+        [ -n "${ALERT_SUMMARY_HOURS:-}" ] && warn "ALERT_SUMMARY_HOURS not a number, ignored: $ALERT_SUMMARY_HOURS"
         env_unset "$(envf entry)" PEYVAND_ALERT_SUMMARY_SECS
       fi
-      if [ -n "${INTEL_CYCLE_MIN:-}" ]; then
+      # Single-Exit method switching + idle/weak-link env for the binary.
+      # Computed from the pool itself so existing one-Exit installs get it on
+      # the next apply, even before re-running setup. Explicit off wins.
+      # The binary defaults all of these ON (weak-link: auto) when the env
+      # var is unset, so an explicit off MUST be emitted as =off; omitting
+      # it would silently keep the feature enabled.
+      if is_single_exit_pool "${EXIT:-${EXITS:-}}" && [ "$(lc "${SINGLE_EXIT_MODE:-on}")" != off ]; then
+        se_env=on; ms_env=on; cm_env=on
+      fi
+      if [ "$(lc "${SINGLE_EXIT_MODE:-}")" = off ]; then
+        se_env=off; ms_env=off; cm_env=off
+      fi
+      [ "$(lc "${METHOD_SWITCH:-}")" = on ] && ms_env=on
+      [ "$(lc "${METHOD_SWITCH:-}")" = off ] && ms_env=off
+      [ "$(lc "${CANDIDATE_METHODS:-}")" = on ] && cm_env=on
+      [ "$(lc "${CANDIDATE_METHODS:-}")" = off ] && cm_env=off
+      ai_env=on; [ "$(lc "${ADAPTIVE_IDLE:-on}")" = off ] && ai_env=off
+      wl_env=$(lc "${WEAK_LINK:-auto}"); case "$wl_env" in off|auto|on) ;; *) wl_env=auto;; esac
+      if [[ "${INTEL_CYCLE_MIN:-}" =~ ^[0-9]+$ ]]; then
         env_set "$(envf entry)" PEYVAND_INTEL_CYCLE_SECS "$((INTEL_CYCLE_MIN * 60))"
+      elif [ -n "${INTEL_CYCLE_MIN:-}" ]; then
+        warn "INTEL_CYCLE_MIN not a number, ignored: $INTEL_CYCLE_MIN"
+        env_unset "$(envf entry)" PEYVAND_INTEL_CYCLE_SECS
+      elif [ "$se_env" = on ]; then
+        env_set "$(envf entry)" PEYVAND_INTEL_CYCLE_SECS 900
       else
         env_unset "$(envf entry)" PEYVAND_INTEL_CYCLE_SECS
       fi
@@ -279,6 +413,11 @@ ${BOOTSTRAP_CHANNELS:+Environment=PEYVAND_BOOTSTRAP_CHANNELS=${BOOTSTRAP_CHANNEL
 ${CENSOR_COOLDOWN:+Environment=PEYVAND_CENSOR_ALERT_COOLDOWN_SECS=${CENSOR_COOLDOWN}}
 ${NLP_MODE:+Environment=PEYVAND_NLP_MODE=${NLP_MODE}}
 ${PATH_INTEL:+Environment=PEYVAND_PATH_INTEL=${PATH_INTEL}}
+${se_env:+Environment=PEYVAND_SINGLE_EXIT_EXPAND=${se_env}}
+${ms_env:+Environment=PEYVAND_METHOD_SWITCH=${ms_env}}
+${cm_env:+Environment=PEYVAND_CANDIDATE_METHODS=${cm_env}}
+${ai_env:+Environment=PEYVAND_ADAPTIVE_IDLE=${ai_env}}
+${wl_env:+Environment=PEYVAND_WEAK_LINK=${wl_env}}
 ExecStart=$BIN $args
 RuntimeDirectory=peyvand
 RuntimeDirectoryPreserve=yes
@@ -287,7 +426,7 @@ Restart=always
 RestartSec=3
 LimitNOFILE=1048576
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW
 NoNewPrivileges=true
 
 [Install]
@@ -517,7 +656,6 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
   tufan_p=$(qparam "$code" tufan); peygham_p=$(qparam "$code" peygham)
   fnt_p=$(qparam "$code" fnt); spoof_p=$(qparam "$code" spoof)
   gost_p=$(qparam "$code" gost); gost_token=$(qparam "$code" gost_token)
-  [ -n "$gost_token" ] && { conf_set entry GOST_TOKEN "$gost_token"; env_set "$(envf entry)" PEYVAND_GOST_TOKEN "$gost_token"; }
   bs_z=$(qparam "$code" bz); bs_p=$(qparam "$code" bp)
   host="${ep%:*}"; main_p="${ep##*:}"
   valid_key "$pk" || { err "join code has no valid exit key"; return 1; }
@@ -525,8 +663,9 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
   if ! valid_key "$priv"; then read -r priv pub < <(keypair); warn "old-style code: on the Exit run  peyvand-manager allow $pub"; fi
 
   write_env entry "$priv" "active"
+  [ -n "$gost_token" ] && env_set "$(envf entry)" PEYVAND_GOST_TOKEN "$gost_token"
   local socks_addr="${PEYVAND_SOCKS:-127.0.0.1:1080}"
-  local exit_spec="$ep" rec_morph="off" rec_sbsx="wisp" rec_vg="on" probe_ok=0 best_c="tcp" fail_c="none" assess="direct"
+  local exit_spec="$ep" cand_uris="" rec_morph="off" rec_sbsx="wisp" rec_vg="on" probe_ok=0 best_c="tcp" fail_c="none" assess="direct"
 
   if [ -z "$mode" ] || [ "$(lc "$mode")" = direct ]; then
     local -a cand_args=(--candidate "$ep")
@@ -563,6 +702,7 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
     [ -n "$kt_p" ]   && cand_args+=(--candidate "ktunnel://$host:$kt_p")
     [ -n "$udp_p" ]  && cand_args+=(--candidate "udp://$host:$udp_p")
     [ -n "$bs_z" ]   && cand_args+=(--candidate "badsaba://$host:${bs_p:-53}/$bs_z")
+    local ci; for ((ci=1; ci<${#cand_args[@]}; ci+=2)); do cand_uris="${cand_uris:+$cand_uris }${cand_args[$ci]}"; done
 
     echo
     echo "${c_b}=== Smart Auto-Setup: Live-Testing ALL Tunnel Methods -> Seeding AI & Autopilot ===${c_0}"
@@ -600,6 +740,19 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
 
   mode=$(lc "$mode"); [ "$mode" = bridge ] || mode=direct
 
+  # One Exit given: never leave a single-member pool. Winners stay first,
+  # then one candidate per other method family to the SAME host, so autopilot
+  # can switch methods when one is filtered. Also when the probe found
+  # nothing (direct/keep-watching) or was skipped.
+  if [ "$mode" = direct ]; then
+    [ -n "$cand_uris" ] || cand_uris=$(default_diverse_pool "$host" "$main_p" | tr ',' ' ')
+    exit_spec=$(merge_pools "$exit_spec" "$(diverse_pool_from_candidates "$cand_uris")")
+    if is_single_exit_pool "$exit_spec"; then
+      single_exit_note
+      ok "single-exit pool: $(pool_member_count "$exit_spec") methods -> $host (autopilot on, intel 15min, candidates warm)"
+    fi
+  fi
+
   tg_spec=""
   if [ -t 0 ]; then
     tg_spec=$(ask "Telegram Alerts BOT_TOKEN:CHAT_ID (optional, notifies on switches/errors)" "")
@@ -613,6 +766,9 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
   conf_set entry SOCKS "$socks_addr"; conf_set entry PUB "$pub"; conf_set entry POOL "$POOL_DEFAULT"
   conf_set entry AUTOPILOT "on"; conf_set entry PREDICT "on"; conf_set entry AUTOPILOT_SPARE "1"
   conf_set entry AUTOPILOT_BROWNOUT "act"; conf_set entry AUTOPILOT_ROTATE "on"
+  conf_set entry INTEL_CYCLE_MIN 15; conf_set entry ADAPTIVE_IDLE on; conf_set entry WEAK_LINK auto
+  [ -n "$gost_token" ] && conf_set entry GOST_TOKEN "$gost_token"
+  if [ "$mode" = direct ] && is_single_exit_pool "$exit_spec"; then apply_single_exit_defaults; fi
   conf_set entry AUTO_VANGUARD "$rec_vg"; conf_set entry NLP_MODE "active"; conf_set entry PATH_INTEL "active"
   [ -n "$bs_z" ] && { conf_set entry BADSABA_ZONE "$bs_z"; conf_set entry BADSABA_TARGET "$host:${bs_p:-53}"; }
   if [ -n "$tg_spec" ]; then
@@ -643,6 +799,7 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
     status
     if [ -n "$tg_spec" ]; then
       send_tg_note "[OK] Peyvand Auto-Setup complete
+- Single-exit method switching: $(pool_member_count "$exit_spec") methods to one exit, autopilot on, intel 15min
 - Primary winner: $best_c
 - Failover: $fail_c
 - Assessment: $assess
@@ -725,9 +882,11 @@ auto_optimize_entry(){
   . "$AUTO_PROBE_ENV"
   [ "${AUTO_PROBE_OK_COUNT:-0}" -ge 1 ] || { warn "No tunnel passed live probe; keeping current Entry config unchanged."; return 1; }
 
-  local yn; yn=$(lc "$(ask "Apply winning pool ($BEST_PRIMARY_CARRIER + failover $BEST_FAILOVER_CARRIER + all methods monitored) + BBR? [y/n]" "y")")
+  local merged_pool; merged_pool=$(merge_pools "$BEST_EXIT_POOL" "$(diverse_pool_from_candidates "${cands[*]}")")
+  if is_single_exit_pool "$merged_pool"; then single_exit_note; fi
+  local yn; yn=$(lc "$(ask "Apply winning pool ($BEST_PRIMARY_CARRIER + failover $BEST_FAILOVER_CARRIER + $(pool_member_count "$merged_pool") methods monitored) + BBR? [y/n]" "y")")
   if [ "$yn" = y ] || [ "$yn" = yes ]; then
-    conf_set entry EXIT "$BEST_EXIT_POOL"
+    conf_set entry EXIT "$merged_pool"
     conf_set entry AUTOPILOT "on"
     conf_set entry PREDICT "on"
     conf_set entry AUTOPILOT_SPARE "1"
@@ -738,6 +897,7 @@ auto_optimize_entry(){
     conf_set entry SBSX_PROFILE "$RECOMMENDED_SBSX_PROFILE"
     conf_set entry NLP_MODE "active"
     conf_set entry PATH_INTEL "active"
+    if is_single_exit_pool "$merged_pool"; then apply_single_exit_defaults; fi
     tune
     apply_role entry
     sleep 2
@@ -745,7 +905,7 @@ auto_optimize_entry(){
 - New winner: $BEST_PRIMARY_CARRIER
 - Failover: $BEST_FAILOVER_CARRIER
 - Assessment: $NETWORK_ASSESSMENT
-- Autopilot pool: $BEST_EXIT_POOL
+- Autopilot pool: $merged_pool
 - AI memory (Bandit + Vanguard + Autopilot) updated from live all-method probe."
     ok "Optimization applied, AI seeded, Autopilot armed, and Telegram notified."
   else
@@ -784,15 +944,18 @@ status(){
       printf "  links_ready %-6s streams %s active / %s total   link_fails %s\n" "$(m "$M" links_ready)" "$(m "$M" streams_active)" "$(m "$M" streams_total)" "$(m "$M" link_failures_total)"
       local dn up; dn=$(m "$M" bytes_down_total); up=$(m "$M" bytes_up_total); dn=${dn%.*}; up=${up%.*}
       printf "  traffic down %s MB / up %s MB   rtt %s ms   loss %s/1000\n" "$(( ${dn:-0} / 1048576 ))" "$(( ${up:-0} / 1048576 ))" "$(m "$M" nlp_link_rtt_ms)" "$(m "$M" nlp_link_loss_per_mille)"
-      local it names=(healthy early_rst byte_freeze pmtu_drop throttle route_or_dns_fail unrelated); it=$(m "$M" nlp_last_intent); it=${it%.*}
+      local it names=(healthy early_rst byte_freeze pmtu_drop throttle route_or_dns_fail unrelated); it=$(m "$M" nlp_last_intent); it=${it%.*}; [[ "$it" =~ ^[0-9]+$ ]] || it=0
       printf "  nlp intent %s   actions %s   reverts %s   camo accepted %s fallback %s\n" "${names[${it:-0}]:-?}" "$(m "$M" nlp_actions_total)" "$(m "$M" nlp_reverts_total)" "$(m "$M" camo_accepted_total)" "$(m "$M" camo_fallback_total)"
       printf "  sbsx active %s   rs_fec_rec %s   cross_path %s   roam %s   replay_drop %s\n" "$(m "$M" sbsx_sessions_active)" "$(m "$M" sbsx_fec_recovered_total)" "$(m "$M" sbsx_cross_path_shards_total)" "$(m "$M" sbsx_roam_events_total)" "$(m "$M" sbsx_replay_dropped_total)"
-      local cr cnames=(clean blackout rst_dpi sni_block udp_drop pmtu_drop radio_fading throttle route_flap); cr=$(m "$M" censor_regime); cr=${cr%.*}
+      local cr cnames=(clean blackout rst_dpi sni_block udp_drop pmtu_drop radio_fading throttle route_flap); cr=$(m "$M" censor_regime); cr=${cr%.*}; [[ "$cr" =~ ^[0-9]+$ ]] || cr=0
       printf "  censor regime %s   confidence %s%%   transitions %s   tg_alerts %s\n" "${cnames[${cr:-0}]:-?}" "$(m "$M" censor_confidence)" "$(m "$M" censor_transitions_total)" "$(m "$M" censor_alerts_sent_total)"
     fi
     local sk; sk=$(journalctl -u "peyvand-$r" --since "-2min" --no-pager -o cat 2>/dev/null | grep -o 'timestamp skew [0-9]*s' | tail -1)
     [ -n "$sk" ] && err "peer rejected because of clock: $sk -> run  peyvand-manager fix-clock  on BOTH servers"
-    [ "$r" = entry ] && echo "  exit ip via tunnel: $(curl -s -m 8 --socks5-hostname "$(conf_get entry SOCKS)" https://ifconfig.me || echo FAILED)"
+    if [ "$r" = entry ]; then
+      single_exit_status_line
+      echo "  exit ip via tunnel: $(curl -s -m 8 --socks5-hostname "$(conf_get entry SOCKS)" https://ifconfig.me || echo FAILED)"
+    fi
   done
   clock_report
   [ $any = 0 ] && warn "no role configured on this server (use 1, 2 or 3)"
@@ -1217,7 +1380,7 @@ render_main_menu(){
       "$(printf " %score%s   sbsx=%s/%s  pad=%s  ap=%s  tg=%s" "${c_d}" "${c_0}" "$sp_s" "$pol_s" "$pd_s" "$ap_s" "$tg_s")"
     box_split_row "$lw" "$rw" \
       "$(printf " %sresult%s %s" "${c_d}" "${c_0}" "${result_s:0:48}")" \
-      "$(printf " %smode%s   %s" "${c_d}" "${c_0}" "$(conf_get entry MODE 2>/dev/null || echo direct)")"
+      "$(printf " %smode%s   %s %s" "${c_d}" "${c_0}" "$(conf_get entry MODE 2>/dev/null || echo direct)" "$(single_exit_badge)")"
 
     printf " %s%s%s%s%s%s%s\n" "${c_d}" "$B_ML" "$(rep_ch "$B_H" "$lw")" "$B_X" "$(rep_ch "$B_H" "$rw")" "$B_MR" "${c_0}"
 
@@ -1299,7 +1462,7 @@ render_main_menu(){
     box_split_row "$lw" "$rw" "" ""
 
     box_split_to_full "$lw" "$rw"
-    box_row "$full" "$(printf " %skeys:%s e=exit  i=iran  l=ltm  s=sbsx  f=filter  a=intel  g=ipv6  d=diag  c=catalog  t=tui     %sgithub.com/%s%s" "${c_w}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
+    box_row "$full" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx f=filter a=intel g=ipv6 d=diag r=readiness c=catalog t=tui     %sgithub.com/%s%s" "${c_w}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
     box_bot "$full"
   else
     # ===== COMPACT SINGLE-PANEL AIRY LAYOUT (76 inner cols = 78 total) =====
@@ -1323,9 +1486,10 @@ render_main_menu(){
     item 0 "Exit"                   ""
     box_row "$SUB_W" ""
     box_row "$SUB_W" "$(printf " %stunnel%s %s" "${c_d}" "${c_0}" "${ex_s:0:60}")"
+    box_row "$SUB_W" "$(printf " %smode%s   %s" "${c_d}" "${c_0}" "$(single_exit_badge)")"
     box_row "$SUB_W" "$(printf " %sresult%s %s" "${c_d}" "${c_0}" "${result_s:0:56}")"
     box_mid "$SUB_W"
-    box_row "$SUB_W" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx g=ipv6 d=diag f=filter c=catalog t=tui   %st.me/nullroutedev%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
+    box_row "$SUB_W" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx g=ipv6 d=diag r=readiness f=filter c=catalog t=tui   %st.me/nullroutedev%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
     footer
   fi
 }
@@ -1547,8 +1711,10 @@ conntest_apply_best(){
   if [ -n "$bsz" ] && [[ "$merged" != *"badsaba://"* ]]; then
     merged="$merged,badsaba://${bst:-$host_ip:53}/$bsz"
   fi
+  merged=$(merge_pools "$merged" "$(default_diverse_pool "$host_ip" "$p_port")")
+  if is_single_exit_pool "$merged"; then single_exit_note; fi
   echo "  Proposed Entry EXIT pool: $merged"
-  echo "  Proposed core settings:   AUTOPILOT=on, PREDICT=on, AUTOPILOT_SPARE=1, BROWNOUT=act, ROTATE=on, AUTO_VANGUARD=$RECOMMENDED_AUTO_VANGUARD, MORPH=$RECOMMENDED_MORPH, SBSX=$RECOMMENDED_SBSX_PROFILE"
+  echo "  Proposed core settings:   AUTOPILOT=on, PREDICT=on, AUTOPILOT_SPARE=1, BROWNOUT=act, ROTATE=on, INTEL=15min, ADAPTIVE_IDLE=on, WEAK_LINK=auto, AUTO_VANGUARD=$RECOMMENDED_AUTO_VANGUARD, MORPH=$RECOMMENDED_MORPH, SBSX=$RECOMMENDED_SBSX_PROFILE"
   local yn; yn=$(lc "$(ask "Apply Smart Auto-Setup to Entry now? [y/n]" "y")")
   if [ "$yn" = y ] || [ "$yn" = yes ]; then
     conf_set entry EXIT "$merged"
@@ -1562,6 +1728,7 @@ conntest_apply_best(){
     conf_set entry SBSX_PROFILE "$RECOMMENDED_SBSX_PROFILE"
     conf_set entry NLP_MODE "active"
     conf_set entry PATH_INTEL "active"
+    if is_single_exit_pool "$merged"; then apply_single_exit_defaults; fi
     [ -n "$bsz" ] && conf_set entry BADSABA_ZONE "$bsz"
     [ -n "$bst" ] && conf_set entry BADSABA_TARGET "$bst"
     apply_role entry
@@ -1606,6 +1773,7 @@ cli_conntest(){
     wartime|war|dns)    conntest_join_peer "${2:-}" "wartime" ;;
     quick|fast)         conntest_join_peer "${2:-}" "quick" ;;
     apply|auto)         conntest_apply_best ;;
+    readiness|ready)    pairtest_readiness "${2:-}" ;;
     show|last)          [ -f "$PAIR_TXT" ] && cat "$PAIR_TXT" || warn "No saved report yet" ;;
     *)                  menu_conntest ;;
   esac
@@ -1623,9 +1791,11 @@ menu_conntest(){ while true; do header "2-Server Full-Matrix Connection Test (Al
   item 7 "Auto-Optimize Entry"    "live-test all available Exit tunnels + AI"
   item 8 "Status & Doctor"        "service links, clock, DNS, firewall"
   item 9 "Local Omega Core Bench" "BARAN/FNT/KAVIR/SIMORGH/MORPH/RADIO"
+  item 10 "Pair-Test Readiness"   "Amadegi test: LTM/FRP/gost/g6/single-exit, fix menus"
   item 0 "Back"                   ""
   footer
-  case $(choice "[0-9]") in
+  case $(choice "[0-10]") in
+    10) pairtest_readiness ;;
     1) conntest_start_server ;;
     2) conntest_join_peer "" "full" ;;
     3) conntest_join_peer "" "wartime" ;;
@@ -1672,6 +1842,7 @@ smart_setup(){
   echo "  Press Enter with no code                  ->  this server = Exit (Kharej)"
   code=$(ask "Join code (blank = Exit)" "")
   if [ -n "$code" ]; then
+    echo "  One Exit is enough: method switching to that exit will protect you (tek-khorooj)."
     setup_entry "$code"
   else
     setup_exit
@@ -1711,10 +1882,12 @@ menu_diag(){ while true; do header "Path Diagnostics & Tools"
   item 18 "Intelligence Lab"   "offline packet/queue digital twin"
   item 19 "Verify Config"      "signed config HMAC + anti-rollback check"
   item 20 "NLP Calibrate"      "calibrate-risk / promote-nlp-candidate"
+  item 21 "Pair-Test Readiness" "NOT_TESTED helpers: LTM/FRP/gost/g6 + fix menus"
   item 0  "Back"               ""
   footer
   local a b c d
-  case $(choice "[0-20]") in
+  case $(choice "[0-21]") in
+    21) pairtest_readiness;;
     1) a=$(ask "Target HOST:PORT (run Freeze Serve there first)" "")
        b=$(ask "Payload bytes" "65536")
        [ -n "$a" ] && "$BIN" freeze-probe "$a" --bytes "$b" || warn "no target given";;
@@ -1785,7 +1958,7 @@ menu_setup(){ while true; do header "Setup Wizard"
   item 4 "Setup Bridge"        "Iran relay with international access"
   item 5 "Show Join Code"      "print one-line Iran install command"
   item 6 "Push to Iran (SSH)"  "copy binary + scripts over SSH"
-  item 7 "Smart Auto-Setup"    "1 question + auto IPv6 detect (recommended)"
+  item 7 "Smart Auto-Setup"    "1 question, IPv6 detect, single-exit method switching"
   item 8 "Path Diagnostics"    "freeze / ECH / frag / hop + all tools"
   item 0 "Back"                ""
   footer
@@ -2003,9 +2176,12 @@ menu_intel(){ while true; do header "Intelligence, Stealth & Bootstrap"
   item 12 "Toggle Brownout/Rotate" "opt-in voluntary failover on throttle/burn"
   item 13 "Wartime DNS Survival"  "configure BADSABA DNS + Autopilot blackout"
   item 14 "Intelligence Cycle"     "full probe/learn/re-rank/decide cycle, minutes (default 15, 0=off)"
+  item 15 "Toggle Adaptive Idle"   "quiet pool/probes when idle, wake on demand (default on)"
+  item 16 "Weak-Link Mode"         "off|auto|on: gentler probing/pool on weak links (default auto)"
+  item 17 "Single-Exit Switching"  "tek-khorooj: diverse methods to ONE exit + autopilot"
   item 0 "Back"                   ""
   footer
-  case $(choice "[0-14]") in
+  case $(choice "[0-17]") in
     1) has_role entry || { warn "Entry role required"; pause; continue; }
        local cur; cur=$(conf_get entry AUTOPILOT)
        [ "$(lc "${cur:-off}")" = on ] && conf_set entry AUTOPILOT "off" || conf_set entry AUTOPILOT "on"
@@ -2062,11 +2238,23 @@ menu_intel(){ while true; do header "Intelligence, Stealth & Bootstrap"
         apply_role entry ;;
     14) has_role entry || { warn "Entry role required"; pause; continue; }
         local cm; cm=$(ask "Intelligence cycle minutes (1..1440, 0=off)" "$(conf_get entry INTEL_CYCLE_MIN)")
-        if [[ "${cm:-15}" =~ ^[0-9]+$ ]]; then
+        if [[ "${cm:-15}" =~ ^[0-9]+$ ]] && [ "${cm:-15}" -le 1440 ]; then
           conf_set entry INTEL_CYCLE_MIN "${cm:-15}"
           ok "intelligence cycle every ${cm:-15} min (probe all paths, learn, re-rank, decide)"
           apply_role entry
-        else warn "must be an integer"; fi ;;
+        else warn "must be an integer 0..1440"; fi ;;
+    15) has_role entry || { warn "Entry role required"; pause; continue; }
+        local cur; cur=$(conf_get entry ADAPTIVE_IDLE)
+        [ "$(lc "${cur:-on}")" = on ] && conf_set entry ADAPTIVE_IDLE off || conf_set entry ADAPTIVE_IDLE on
+        ok "adaptive idle: $(conf_get entry ADAPTIVE_IDLE) (PEYVAND_ADAPTIVE_IDLE)"
+        apply_role entry ;;
+    16) has_role entry || { warn "Entry role required"; pause; continue; }
+        local wm; wm=$(lc "$(ask "Weak-link mode [off|auto|on]" "$(conf_get entry WEAK_LINK)")")
+        case "${wm:-auto}" in off|auto|on) conf_set entry WEAK_LINK "${wm:-auto}"
+          echo "  weak-link=${wm:-auto}: on weak links the core should probe less, keep fewer idle links,"
+          echo "  and prefer surviving methods (PEYVAND_WEAK_LINK). auto = detect, on = always gentle."
+          apply_role entry;; *) warn "off|auto|on";; esac ;;
+    17) single_exit_status_line; enable_single_exit_method_switch ;;
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
@@ -2407,12 +2595,14 @@ menu_ltm(){ while true; do header "Linux Tunnel Manager (Core LTM)"
   item 5 "Apply QoS (CAKE / HTB)"   "shape bufferbloat on active tunnel iface"
   item 6 "Benchmark Peer (iperf)"   "measure throughput, RTT & loss on tunnel"
   item 7 "Clean Temp Interfaces"    "remove temporary LTM interfaces"
+  item 8 "Pair-Test Readiness"      "kernel tunnels: iface up? peer reachable? fix menu"
   box_thin "$SUB_W"
   box_row "$SUB_W" ""
   box_row "$SUB_W" "$(printf "  %sLTM:%s peyvand_light, ipip, gre, gretap, vxlan, geneve, sit, l2tp, wireguard" "${c_d}" "${c_0}")"
   item 0 "Back"                     ""
   footer
-  case $(choice "[0-7]") in
+  case $(choice "[0-8]") in
+    8) RDY_BAD=0; ltm_readiness ;;
     1) ltm_create_tunnel ;;
     2) ltm_light_setup ;;
     3) local act; act=$(lc "$(ask "peyvand-light [status|restart|stop|logs]" "status")")
@@ -2579,10 +2769,12 @@ menu_g6(){ while true; do header "IPv6 GRE + FRP"
   item 6 "Install FRP"              "official release, SHA-256 checked"
   item 7 "Remove a link"            ""
   item 8 "Show join string"         "print it again (Iran)"
+  item 9 "g6 Doctor + Readiness"    "doctor + status + inner-peer check"
   item 0 "Back"                     ""
   footer
   local l r ports b n
-  case $(choice "[0-8]") in
+  case $(choice "[0-9]") in
+    9) g6_doctor_entry;;
     1) l=$(ask "This (Iran) server IPv6" ""); r=$(ask "Foreign server IPv6" "")
        n=$(ask "Link name (a-z 0-9)" "main")
        ports=""; [[ "$n" =~ ^[a-z0-9]{1,8}$ ]] && ports=$(sed -n 's/^bundle=//p' "$ETC/g6/$n.conf" 2>/dev/null | cut -d_ -f9)
@@ -2603,6 +2795,263 @@ menu_g6(){ while true; do header "IPv6 GRE + FRP"
        [ -n "$n" ] && { "$BIN" g6 show "$n" || err "no join string"; };;
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
+
+# ---------- Pair-test readiness (v0.51): NOT_TESTED helpers ----------
+# Honest per-group check for the methods pair-test can only mark NOT_TESTED
+# until they are deployed/configured: LTM kernel tunnels, advanced FRP, gost
+# relay variants, IPv6 GRE (g6), xray, backhaul, ssh/sshfwd, service
+# capabilities (ghost/spoof), badsaba zone, plus single-Exit method
+# switching. A group
+# is READY only on local evidence (config + interface/endpoint/binary, peer
+# ping where there is an inner peer); otherwise the exact menu to fix it.
+RDY_BAD=0
+env_file_get(){ [ -f "$1" ] || return 0; grep -E "^$2=" "$1" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'; }
+readiness_group(){ # $1 state $2 label $3 detail $4 fix-menu
+  printf '  [%-15s] %-22s %s\n' "$1" "$2" "$3"
+  if [ "$1" != READY ]; then RDY_BAD=$((RDY_BAD+1)); [ -n "${4:-}" ] && echo "      fix: $4"; fi; }
+iface_state(){ # echo up|down|missing
+  if [ -d "/sys/class/net/$1" ]; then
+    local st=""; st=$(cat "/sys/class/net/$1/operstate" 2>/dev/null)
+    [ "$st" = down ] && echo down || echo up
+  elif command -v ip >/dev/null 2>&1 && ip link show "$1" >/dev/null 2>&1; then echo up
+  else echo missing; fi; }
+peer_ping(){ # 0 reachable, 1 not reachable, 2 not probed (ping itself can exit 2)
+  [ "${PEYVAND_READINESS_NO_PING:-0}" = 1 ] && return 2
+  [ -n "${1:-}" ] || return 1
+  command -v ping >/dev/null 2>&1 || return 2
+  ping -c 1 -W 2 "$1" >/dev/null 2>&1 && return 0 || return 1; }
+ltm_readiness(){
+  local rows="" proto dev peer state prc any_cfg=0 any_ready=0 detail="" rp rd rpeer
+  if command -v python3 >/dev/null 2>&1; then
+    rows=$(python3 - "$(ltm_tunnels_json)" "$(peyvand_light_cfg)" <<'PYEOF' 2>/dev/null
+import json, sys
+out = []
+try:
+    for t in json.load(open(sys.argv[1])):
+        out.append("%s|%s|%s" % (t.get("proto","?"), t.get("dev","?"), t.get("peer_ip","")))
+except Exception:
+    pass
+try:
+    c = json.load(open(sys.argv[2]))
+    out.append("peyvand_light|%s|%s" % (c.get("tun_name","peyvand_light0"), c.get("peer_ip","")))
+except Exception:
+    pass
+print("\n".join(out))
+PYEOF
+)
+  fi
+  for proto in gre ipip sit gretap vxlan geneve l2tp wireguard peyvand_light; do
+    dev=""; peer=""
+    while IFS='|' read -r rp rd rpeer; do
+      if [ "$rp" = "$proto" ]; then dev="$rd"; peer="$rpeer"; fi
+    done <<<"$rows"
+    if [ -z "$dev" ]; then
+      echo "      $proto: not configured"
+    else
+      any_cfg=1; state=$(iface_state "$dev")
+      if [ "$state" = missing ]; then
+        echo "      $proto: configured ($dev) but interface missing (peer $peer)"
+      elif [ "$state" = down ]; then
+        echo "      $proto: configured ($dev) but interface down (peer $peer)"
+      else
+        peer_ping "$peer"; prc=$?
+        if [ "$prc" = 0 ]; then echo "      $proto: READY ($dev up, peer $peer reachable)"; any_ready=1
+        elif [ "$prc" = 2 ]; then echo "      $proto: configured ($dev up, peer $peer not probed)"
+        else echo "      $proto: configured ($dev up) but peer $peer not reachable"; fi
+      fi
+    fi
+  done
+  if [ "$any_ready" = 1 ]; then detail="at least one kernel tunnel up + peer reachable"
+  elif [ "$any_cfg" = 1 ]; then detail="configured but no tunnel verified up/reachable"
+  else detail="no kernel tunnel configured"; fi
+  if [ "$any_ready" = 1 ]; then readiness_group READY "LTM kernel" "$detail" ""
+  elif [ "$any_cfg" = 1 ]; then readiness_group CONFIGURED-DOWN "LTM kernel" "$detail" "main menu 8 (LTM) -> 4 restore / 1 create / 2 peyvand_light; same proto+swapped inner IPs on peer"
+  else readiness_group NOT-CONFIGURED "LTM kernel" "$detail" "main menu 8 (LTM) -> 1 create kernel tunnel, or 2 peyvand_light setup (both servers)"; fi
+}
+frp_readiness(){
+  local pool addrs hay v present="" missing="" bin_s="missing"
+  pool=""; has_role entry && pool=$(conf_get entry EXIT)
+  addrs="${FRP_ADVANCED_ADDRS:-} $(env_file_get "$(envf entry)" FRP_ADVANCED_ADDRS)"
+  hay=" $pool $addrs "
+  for v in frp-quic frp-wss-cdn frp-kcp-turbo frp-tcpmux-sni frp-xtcp frp-sudp frp-stealth-tls; do
+    case "$hay" in *"$v://"*) present="${present:+$present }$v";; *) missing="${missing:+$missing }$v";; esac
+  done
+  { command -v frpc >/dev/null 2>&1 || [ -x /usr/local/bin/frpc ]; } && bin_s="frpc present"
+  echo "      variants configured: ${present:-none}"
+  echo "      variants missing:    ${missing:-none}  ($bin_s)"
+  if [ -n "$present" ]; then
+    readiness_group READY "FRP advanced" "endpoint(s) in pool/env: $present" ""
+  else
+    readiness_group NOT-CONFIGURED "FRP advanced" "no frp-* endpoint in Entry pool or FRP_ADVANCED_ADDRS" "main menu 12 -> 9 Advanced FRP (deploy), menu g -> 6 install FRP binary, then add frp-* URI to pool (12 -> 3)"
+  fi
+}
+gost_readiness(){
+  local pool addrs hay v present="" missing="" bin_ok=0 tok_ok=0 gost_bin
+  pool=""; has_role entry && pool=$(conf_get entry EXIT)
+  addrs="${PEYVAND_GOST_RELAY_ADDRS:-} $(env_file_get "$(envf entry)" PEYVAND_GOST_RELAY_ADDRS)"
+  hay=" $pool $addrs "
+  for v in peyvand-gost-relay-tls peyvand-gost-relay-wss peyvand-gost-relay-quic peyvand-gost-relay-grpc peyvand-gost-relay-h2 peyvand-gost-relay-kcp peyvand-gost-relay-obfs gost; do
+    case "$hay" in *"$v://"*) present="${present:+$present }$v";; *) missing="${missing:+$missing }$v";; esac
+  done
+  gost_bin="${PEYVAND_GOST_BIN:-$(env_file_get "$(envf entry)" PEYVAND_GOST_BIN)}"
+  if { [ -n "$gost_bin" ] && [ -x "$gost_bin" ]; } || command -v peyvand-gost >/dev/null 2>&1 || [ -x /usr/local/bin/peyvand-gost ]; then bin_ok=1; fi
+  if { has_role entry && [ -n "$(conf_get entry GOST_TOKEN)" ]; } || [ -n "${PEYVAND_GOST_TOKEN:-}" ] || [ -n "$(env_file_get "$(envf entry)" PEYVAND_GOST_TOKEN)" ]; then tok_ok=1; fi
+  echo "      variants configured: ${present:-none}"
+  echo "      variants missing:    ${missing:-none}"
+  echo "      peyvand-gost binary: $([ "$bin_ok" = 1 ] && echo present || echo MISSING)   relay token: $([ "$tok_ok" = 1 ] && echo set || echo not set)"
+  if [ -n "$present" ] && [ "$bin_ok" = 1 ]; then
+    readiness_group READY "gost relay" "endpoint(s) in pool/env: $present" ""
+  elif [ -n "$present" ]; then
+    readiness_group CONFIGURED-DOWN "gost relay" "endpoint configured but peyvand-gost binary missing on this server" "main menu 12 -> 8 Gost relay (installs peyvand-gost), or re-run setup"
+  else
+    readiness_group NOT-CONFIGURED "gost relay" "no gost:// or peyvand-gost-relay-* endpoint in Entry pool/env" "main menu 12 -> 8 Gost + Peyvand-Gost Relay (wss/quic/grpc/h2/obfs/tls/kcp), then add URI to pool (12 -> 3)"
+  fi
+}
+g6_readiness(){
+  local names n id peer prc any_cfg=0 any_ready=0 v6
+  names=$(g6_names); v6=$(detect_ipv6)
+  echo "      global IPv6 here: ${v6:-none}"
+  for n in $names; do
+    any_cfg=1
+    id=$(sed -n 's/^bundle=//p' "$ETC/g6/$n.conf" 2>/dev/null | cut -d_ -f5)
+    if [[ "$id" =~ ^[0-9]+$ ]]; then
+      peer="10.66.$id.2"; peer_ping "$peer"; prc=$?
+      if [ "$prc" = 0 ]; then echo "      g6/$n: READY (inner peer $peer reachable)"; any_ready=1
+      elif [ "$prc" = 2 ]; then echo "      g6/$n: configured (inner peer $peer not probed)"
+      else echo "      g6/$n: configured but inner peer $peer not reachable"; fi
+    else
+      echo "      g6/$n: configured but bundle id unreadable"
+    fi
+  done
+  [ "$any_cfg" = 0 ] && echo "      no g6 link configured"
+  if [ "$any_ready" = 1 ]; then readiness_group READY "IPv6 GRE (g6)" "link up, inner peer reachable" ""
+  elif [ "$any_cfg" = 1 ]; then readiness_group CONFIGURED-DOWN "IPv6 GRE (g6)" "link configured, peer not verified" "main menu g -> 9 g6 doctor+readiness, g -> 3 status, g -> 5 add link to Entry pool"
+  else readiness_group NOT-CONFIGURED "IPv6 GRE (g6)" "no g6 link on this server" "main menu g -> 1 set up IRAN side / 2 join FOREIGN side, g -> 4 IPv6 doctor"; fi
+}
+helper_endpoint_configured(){ # $1 name (xray|backhaul|sshfwd|ssh): env/pool evidence
+  local addrs pool=""
+  addrs="${PEYVAND_PAIR_HELPER_ADDRS:-} $(env_file_get "$(envf entry)" PEYVAND_PAIR_HELPER_ADDRS)"
+  case " $addrs " in *"$1="*) return 0;; esac
+  has_role entry && pool=$(conf_get entry EXIT)
+  case " $pool " in *"$1://"*) return 0;; esac
+  return 1; }
+engine_readiness(){ # $1 label $2 binary/endpoint name $3 configure-fix
+  local bin_ok=0 cfg=0
+  { command -v "$2" >/dev/null 2>&1 || [ -x "/usr/local/bin/$2" ]; } && bin_ok=1
+  helper_endpoint_configured "$2" && cfg=1
+  echo "      $2 binary: $([ "$bin_ok" = 1 ] && echo present || echo MISSING)   endpoint configured: $([ "$cfg" = 1 ] && echo yes || echo no)"
+  if [ "$cfg" = 1 ] && [ "$bin_ok" = 1 ]; then
+    readiness_group READY "$1" "binary present + endpoint configured (peer side not verifiable locally)" ""
+  elif [ "$cfg" = 1 ]; then
+    readiness_group CONFIGURED-DOWN "$1" "endpoint configured but $2 binary missing on this server" "re-run install.sh (installs $2 checksum-verified), or install $2 to /usr/local/bin/$2"
+  elif [ "$bin_ok" = 1 ]; then
+    readiness_group NOT-CONFIGURED "$1" "binary present, no endpoint configured" "$3"
+  else
+    readiness_group NOT-CONFIGURED "$1" "binary missing and no endpoint configured" "re-run install.sh to install $2, then: $3"
+  fi
+}
+xray_readiness(){ engine_readiness "xray" xray "peyvand xray gen (both sides + keys), then PEYVAND_PAIR_HELPER_ADDRS=xray=HOST:PORT"; }
+backhaul_readiness(){ engine_readiness "backhaul" backhaul "manager suite 8 / bh1_ bundle (both sides + token), then PEYVAND_PAIR_HELPER_ADDRS=backhaul=HOST:PORT"; }
+ssh_readiness(){
+  local client=0 sshd_s="absent" key=0 cfg=0 u
+  [ -x /usr/bin/ssh ] && client=1
+  if [ -x /usr/sbin/sshd ] || command -v sshd >/dev/null 2>&1; then
+    sshd_s="installed, not running"
+    for u in ssh sshd ssh.socket; do
+      systemctl is-active -q "$u" 2>/dev/null && sshd_s="running ($u)"
+    done
+  fi
+  [ -f "$ETC/sshfwd_ed25519" ] && key=1
+  { helper_endpoint_configured sshfwd || helper_endpoint_configured ssh; } && cfg=1
+  echo "      ssh client: $([ "$client" = 1 ] && echo present || echo MISSING)   sshd here: $sshd_s   sshfwd key: $([ "$key" = 1 ] && echo present || echo none)   endpoint configured: $([ "$cfg" = 1 ] && echo yes || echo no)"
+  if [ "$client" = 1 ] && [ "$cfg" = 1 ]; then
+    readiness_group READY "ssh/sshfwd" "client present + endpoint configured (peer authorized_keys not verifiable locally)" ""
+  elif [ "$cfg" = 1 ]; then
+    readiness_group CONFIGURED-DOWN "ssh/sshfwd" "endpoint configured but /usr/bin/ssh missing" "re-run install.sh or install openssh-client"
+  else
+    readiness_group NOT-CONFIGURED "ssh/sshfwd" "no ssh/sshfwd endpoint configured" "peyvand sshfwd gen|apply|lock-key (key + restricted authorized_keys on peer); if this box is the ssh peer and sshd is not running: systemctl enable --now ssh (RHEL: sshd) - installer never enables it for you"
+  fi
+}
+caps_readiness(){
+  local file_caps="" ambient=0 f
+  command -v getcap >/dev/null 2>&1 && file_caps=$(getcap "$BIN" 2>/dev/null)
+  for f in "$UNIT"/peyvand-entry.service "$UNIT"/peyvand-exit.service "$UNIT"/peyvand-bridge.service \
+           "$UNIT"/peyvand-entry.service.d/*.conf "$UNIT"/peyvand-exit.service.d/*.conf "$UNIT"/peyvand-bridge.service.d/*.conf; do
+    [ -f "$f" ] && grep -q '^AmbientCapabilities=.*CAP_NET_RAW' "$f" 2>/dev/null && ambient=1
+  done
+  echo "      file caps on $BIN: ${file_caps:-none}   unit AmbientCapabilities CAP_NET_RAW: $([ "$ambient" = 1 ] && echo yes || echo no)"
+  if [ "$ambient" = 1 ]; then
+    readiness_group READY "caps (ghost/spoof)" "CAP_NET_RAW+CAP_NET_ADMIN granted to the service (ghost still needs H_DPI calibration: Path Diagnostics 9)" ""
+  elif [ -n "$file_caps" ]; then
+    readiness_group CONFIGURED-DOWN "caps (ghost/spoof)" "file caps set but no ambient caps in unit/drop-ins (NoNewPrivileges neutralises file caps for the service)" "re-run install.sh (writes caps drop-ins) or apply the role again from the manager, then restart the service"
+  else
+    readiness_group NOT-CONFIGURED "caps (ghost/spoof)" "no CAP_NET_RAW for peyvand" "re-run install.sh (setcap + systemd drop-ins; PEYVAND_WITH_CAPS=0 opts out), then restart the service; ghost also needs H_DPI calibration (Path Diagnostics 9)"
+  fi
+}
+badsaba_readiness(){
+  local zone="" target=""
+  has_role entry && { zone=$(conf_get entry BADSABA_ZONE); target=$(conf_get entry BADSABA_TARGET); }
+  if [ -z "$zone" ] && has_role exit; then zone=$(conf_get exit BADSABA_ZONE); fi
+  echo "      badsaba zone: ${zone:-none}   target: ${target:-none}"
+  if [ -n "$zone" ]; then
+    readiness_group READY "badsaba" "zone $zone configured (NS delegation to the Exit is not verifiable locally)" ""
+  else
+    readiness_group NOT-CONFIGURED "badsaba" "no DNS zone configured" "delegate a zone you control to the Exit (NS t.example.com -> Exit host, glue A = Exit IP), then manager wartime setup / BADSABA_ZONE; direct badsaba://EXIT_IP:53/ZONE needs no delegation"
+  fi
+}
+g6_doctor_entry(){
+  echo "=== g6 doctor ==="; "$BIN" g6 doctor || true
+  echo; echo "=== g6 status ==="; "$BIN" g6 status || true
+  echo; RDY_BAD=0; g6_readiness
+}
+pairtest_readiness(){
+  local prompt=1 fix spec n ap intel_v
+  [ "${1:-}" = --no-prompt ] && prompt=0
+  RDY_BAD=0
+  echo
+  echo "${c_b}=== Pair-test readiness / Amadegi-ye test-e ettesal ===${c_0}"
+  echo "  Methods pair-test marks NOT_TESTED until deployed, checked on local evidence only."
+  echo
+  if has_role entry; then
+    spec=$(conf_get entry EXIT); n=$(pool_member_count "$spec"); ap=$(conf_get entry AUTOPILOT)
+    intel_v=$(conf_get entry INTEL_CYCLE_MIN); intel_v=${intel_v:-15}
+    if is_single_exit_pool "$spec" && [ "$n" -ge 3 ] && [ "$(lc "${ap:-off}")" = on ]; then
+      readiness_group READY "single-exit" "1 exit, $n methods, autopilot on, intel ${intel_v}min" ""
+    elif is_single_exit_pool "$spec"; then
+      readiness_group NOT-CONFIGURED "single-exit" "1 exit but $n method(s), autopilot=${ap:-off}" "main menu 7 (Intel) -> 17 enable single-exit method switching"
+    elif [ -n "$spec" ]; then
+      readiness_group READY "single-exit" "multi-exit pool ($(pool_hosts "$spec" | wc -w) exits, $n members)" ""
+    else
+      readiness_group NOT-CONFIGURED "single-exit" "Entry EXIT pool empty" "main menu 1 (Setup Wizard) -> 7 Smart Auto-Setup"
+    fi
+  else
+    readiness_group NOT-CONFIGURED "single-exit" "no Entry role on this server" "main menu 1 (Setup Wizard) -> 7 Smart Auto-Setup (Iran side)"
+  fi
+  ltm_readiness
+  frp_readiness
+  gost_readiness
+  g6_readiness
+  xray_readiness
+  backhaul_readiness
+  ssh_readiness
+  caps_readiness
+  badsaba_readiness
+  echo
+  if [ "$RDY_BAD" = 0 ]; then ok "readiness: all groups READY - pair-test can really test these methods"
+  else warn "readiness: $RDY_BAD group(s) not ready - pair-test will mark those methods NOT_TESTED (see fix menus above)"; fi
+  if [ "$prompt" = 1 ] && [ -t 0 ] && [ "$RDY_BAD" != 0 ]; then
+    fix=$(lc "$(ask "Open a fix menu now? [single|ltm|frp|gost|g6|skip]" skip)")
+    case "$fix" in
+      single) enable_single_exit_method_switch;;
+      ltm) menu_ltm;;
+      frp) menu_advanced_frp;;
+      gost) menu_peyvand_gost_relay;;
+      g6) menu_g6;;
+      *) :;;
+    esac
+  fi
+  [ "$RDY_BAD" = 0 ]
+}
 
 # ---------- Complete Feature Console: every carrier, engine, knob & operation ----------
 PV_TRANSPORTS=(
@@ -2658,7 +3107,7 @@ menu_role_config(){
       BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS \
       SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR \
       AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN \
-      NLP_MODE PATH_INTEL ENTRY ENTRY_PUB PUB; \
+      NLP_MODE PATH_INTEL ENTRY ENTRY_PUB PUB INTEL_CYCLE_MIN SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK GOST_TOKEN; \
       [ ! -f "$f" ] || sed -nE 's/^([A-Z_][A-Z0-9_]*)=.*/\1/p' "$f"; } | sort -u )
     n=1
     if [ -n "$keys" ]; then
@@ -2713,7 +3162,7 @@ PEYVAND_FRP_ENCRYPTION PEYVAND_FRP_TCPMUX PEYVAND_AUTOPILOT_SAMPLES PEYVAND_AUTO
 PEYVAND_AUTOPILOT_BROWNOUT PEYVAND_AUTOPILOT_ROTATE PEYVAND_AUTOPILOT_SPARE PEYVAND_AUTOPILOT_STATE
 PEYVAND_AUTO_VANGUARD PEYVAND_BADSABA_ZONE PEYVAND_BADSABA_TARGET PEYVAND_ALERT_TELEGRAM PEYVAND_ALERT_WEBHOOK
 PEYVAND_ALERT_PROXY PEYVAND_CENSOR_ALERT_COOLDOWN_SECS PEYVAND_AUTO_PROBE_GOODPUT_TARGET PEYVAND_AUTO_PROBE_GOODPUT_HOST
-PEYVAND_AUTO_PROBE_GOODPUT_PORT PEYVAND_AUTO_PROBE_GOODPUT_PATH PEYVAND_CAMO_SECRET'
+PEYVAND_AUTO_PROBE_GOODPUT_PORT PEYVAND_AUTO_PROBE_GOODPUT_PATH PEYVAND_CAMO_SECRET PEYVAND_SINGLE_EXIT_EXPAND PEYVAND_METHOD_SWITCH PEYVAND_CANDIDATE_METHODS PEYVAND_ADAPTIVE_IDLE PEYVAND_WEAK_LINK PEYVAND_INTEL_CYCLE_SECS'
   while true; do
     header "Runtime Environment: $r"
     echo "  EnvironmentFile: $ef"
@@ -2790,6 +3239,10 @@ menu_choose_tunnel(){
     fi
     if [ "${scheme:-}" = sbsx+morph ]; then conf_set entry MORPH_MODE auto; fi
     conf_set entry EXIT "$uri"; ok "selected tunnel: $uri"; apply_role entry
+    single_exit_note
+    if ask "Add diverse backup methods to this one exit (method switching)? [y/n]" y | grep -qiE '^(y|yes)$'; then
+      enable_single_exit_method_switch
+    fi
   fi
 }
 
@@ -2799,6 +3252,7 @@ menu_candidate_pool(){
   cur=$(conf_get entry EXIT)
   header "Candidate Pool & Per-Exit Policy"
   echo "  Current pool (comma-separated): ${cur:-none}"
+  single_exit_status_line
   echo "  Per-exit options: URI;w=1..1000;p=N;max=N;standby;drain   (aliases weight/priority/max-conn/backup)"
   echo
   pick=$(lc "$(ask "Action [show|replace|add|remove|clear|policy|pool-mode|failback]" show)")
@@ -2838,7 +3292,16 @@ menu_candidate_pool(){
       mode=$(lc "$(ask "Failback [auto|manual]" "$fb")"); [ "$mode" = manual ] || mode=auto; conf_set entry FAILBACK "$mode";;
     *) warn unknown; return 1 ;;
   esac
-  if [ "$pick" != show ]; then apply_role entry; fi
+  if [ "$pick" != show ]; then
+    apply_role entry
+    cur=$(conf_get entry EXIT)
+    if is_single_exit_pool "$cur" && [ "$(pool_member_count "$cur")" -lt 3 ]; then
+      single_exit_note
+      if ask "Expand to diverse methods to this one exit (method switching)? [y/n]" y | grep -qiE '^(y|yes)$'; then
+        enable_single_exit_method_switch
+      fi
+    fi
+  fi
 }
 
 menu_autopilot_settings(){
@@ -2861,6 +3324,11 @@ menu_autopilot_settings(){
   v=$(lc "$(ask "Vanguard auto dialing [off|on]" "$(conf_get entry AUTO_VANGUARD || echo on)")"); [ "$v" = on ] && conf_set entry AUTO_VANGUARD on || conf_set entry AUTO_VANGUARD ""
   v=$(lc "$(ask "Stealth idle [off|on]" "$(conf_get entry STEALTH_IDLE || echo off)")"); [ "$v" = on ] && conf_set entry STEALTH_IDLE on || conf_set entry STEALTH_IDLE ""
   v=$(lc "$(ask "Predictive reconnect [off|on]" "$(conf_get entry PREDICT || echo on)")"); [ "$v" = on ] && conf_set entry PREDICT on || conf_set entry PREDICT ""
+  v=$(lc "$(ask "Adaptive idle (quiet pool/probes when idle) [off|on]" "$(conf_get entry ADAPTIVE_IDLE || echo on)")"); [ "$v" = off ] && conf_set entry ADAPTIVE_IDLE off || conf_set entry ADAPTIVE_IDLE on
+  v=$(lc "$(ask "Weak-link mode [off|auto|on]" "$(conf_get entry WEAK_LINK || echo auto)")"); case "$v" in off|auto|on) conf_set entry WEAK_LINK "$v";; *) conf_set entry WEAK_LINK auto;; esac
+  echo "  weak-link: gentler probing, fewer idle links, prefer survivors on weak links (PEYVAND_WEAK_LINK)"
+  n=$(ask "Intelligence cycle minutes (15 default, 0=off)" "$(conf_get entry INTEL_CYCLE_MIN || echo 15)"); if [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -le 1440 ]; then conf_set entry INTEL_CYCLE_MIN "$n"; else warn "integer 0..1440 required"; fi
+  single_exit_status_line
   apply_role entry
 }
 
@@ -2899,9 +3367,12 @@ menu_peyvand_gost_relay(){
   local transports=(peyvand-gost-relay-tls peyvand-gost-relay-wss peyvand-gost-relay-quic peyvand-gost-relay-grpc peyvand-gost-relay-h2 peyvand-gost-relay-kcp peyvand-gost-relay-obfs)
   local i pick listen username password apply render_only t
   header "Peyvand-Gost Relay (7 transports + multi-hop + UDP/TCP forwarding)"
+  RDY_BAD=0; gost_readiness
   echo "  Transports:"; for i in "${!transports[@]}"; do echo "    $((i+1))) ${transports[$i]}"; done
   pick=$(ask "Transport number or name" "1")
-  if [[ "$pick" =~ ^[0-9]+$ ]]; then t="${transports[$((pick-1))]:-}"; else t=$(lc "$pick"); fi
+  if [[ "$pick" =~ ^[0-9]+$ ]]; then
+    if [ "$pick" -ge 1 ] && [ "$pick" -le "${#transports[@]}" ]; then t="${transports[$((pick-1))]}"; else t=""; fi
+  else t=$(lc "$pick"); fi
   [ -n "$t" ] || { warn "no transport selected"; return 1; }
   listen=$(ask "Listen address" "0.0.0.0:443"); username=$(ask "Relay username" "peyvand"); password=$(ask "Relay token (blank=auto)" "")
   render_only=$(lc "$(ask "Render only (do not install)? [y/n]" y)")
@@ -2920,9 +3391,12 @@ menu_advanced_frp(){
   local transports=(frp-quic frp-wss-cdn frp-kcp-turbo frp-tcpmux-sni frp-xtcp frp-sudp frp-stealth-tls)
   local i pick t server listen token port
   header "Advanced FRP (all 7 methods + classic tcp/kcp/quic/websocket + Backhaul)"
+  RDY_BAD=0; frp_readiness
   for i in "${!transports[@]}"; do echo "  $((i+1))) ${transports[$i]}"; done
   pick=$(ask "FRP transport number or name" "1")
-  if [[ "$pick" =~ ^[0-9]+$ ]]; then t="${transports[$((pick-1))]:-}"; else t=$(lc "$pick"); fi
+  if [[ "$pick" =~ ^[0-9]+$ ]]; then
+    if [ "$pick" -ge 1 ] && [ "$pick" -le "${#transports[@]}" ]; then t="${transports[$((pick-1))]}"; else t=""; fi
+  else t=$(lc "$pick"); fi
   [ -n "$t" ] || return 1
   server=$(ask "FRP server address" "127.0.0.1"); listen=$(ask "Local listen address" "0.0.0.0"); port=$(ask "Port" "443"); token=$(ask "Shared token (blank=auto)" "")
   "$BIN" frp-render "$t" --server-addr "$server" --listen-addr "$listen" --port "$port" ${token:+--token "$token"} || true
@@ -2972,9 +3446,11 @@ menu_advanced(){ while true; do header "Complete Feature Console - no manual edi
   item 13 "CLI Command Runner"         "every peyvand subcommand + flags, no shell needed"
   item 14 "Backup / Update / Doctor"   "backup, restore, update, cleanup, ops, verify"
   item 15 "Path Diagnostics & Tools"   "freeze, ECH, frag, hop, brief, lab, verify"
+  item 16 "Pair-Test Readiness"        "LTM/FRP/gost/g6/single-exit NOT_TESTED helpers"
   item 0  "Back"                       ""
   footer
-  case $(choice "[0-15]") in
+  case $(choice "[0-16]") in
+    16) pairtest_readiness;;
     1) "$BIN" transports || true; pause;;
     2) menu_choose_tunnel;;
     3) menu_candidate_pool;;
@@ -3018,7 +3494,7 @@ cli_help(){ cat <<EOF
     peyvand-manager peyvand-gost-relay <transport> [--listen ADDR] [--apply]
     peyvand-manager frp-advanced <frp-quic|frp-wss-cdn|frp-kcp-turbo|frp-tcpmux-sni|frp-xtcp|frp-sudp|frp-stealth-tls>
     peyvand-manager catalog | censor | sbsx | intel | ltm
-    peyvand-manager suite | g6 | diag | smart-setup | logs | fix-clock | tune | backup | restore FILE
+    peyvand-manager suite | g6 | diag | smart-setup | readiness | logs | fix-clock | tune | backup | restore FILE
     peyvand-manager update | update-manager | cleanup | version
 EOF
 }
@@ -3042,6 +3518,7 @@ menu(){
       12) menu_advanced; continue;;
       13|d|diag) menu_diag; continue;;
       0|q|quit|exit) exit 0;;
+      r|ready|readiness) pairtest_readiness;;
       e) setup_exit;; i) setup_entry;; j) show_join;; p) push_to "";; k) manage_keys;; h|"?") cli_help;;
       "") continue;; *) warn "unknown choice";;
     esac
@@ -3075,9 +3552,10 @@ case "$(lc "${1:-menu}")" in
   g6) menu_g6;;
   diag|diagnostics) menu_diag;;
   smart-setup|smart) smart_setup;;
+  readiness|ready|pair-readiness) pairtest_readiness "${2:-}";;
   sbsx) menu_sbsx;;
   ltm|tunnels) menu_ltm;;
   intel) menu_intel;;
   cleanup) cleanup;; version) echo "peyvand-manager $VERSION_MGR";;
-  *) echo "usage: peyvand-manager [menu|smart-setup|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|diag|tune|backup|update]"; exit 2;;
+  *) echo "usage: peyvand-manager [menu|smart-setup|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|diag|readiness|tune|backup|update]"; exit 2;;
 esac

@@ -1,14 +1,50 @@
-Peyvand Tunnel v0.49.0 — g6 in-binary, freeze probe, ECH/frag diagnostics, port hopping
+Peyvand Tunnel v0.51.0 — single-Exit method switching, adaptive idle, flap
+dampening, deeper honest pair-test, UDP/FD-exhaustion fixes, one-line
+install of all method helpers
 =====================================================================
-STATUS: VERIFIED 2026-12-18
-  - cargo build --release --locked --features full: PASS
-  - cargo test --locked --features full --lib: 658 passed, 0 failed, 1 ignored
-  - cargo test --locked --test neg_security: 22 passed, 0 failed
-  - New module tests (g6/freeze/netdiag): 13 passed
+STATUS: RELEASED 2026-12-18 (tag v0.51.0)
 
-Live verification (Iran Entry <-> two foreign Exits):
-  - Tunnel up with Autopilot + SOCKS5 on both Exits in one pool; egress IP confirmed
-  - Full pair-test matrix on both paths: 35/36 dialable passed, 6/6 wartime/DNS passed
-  - freeze-probe 64KiB both ways: healthy on both paths
-  - g6 GRE6 link created on both sides; inner ping did not pass on the tested
-    path (GRE proto 47 appears filtered there) — reported honestly
+Tests (final deployed build):
+  - cargo test --locked --features full: 764 passed, 0 failed, 1 ignored
+  - bash tests/manager.sh: 80 passed, 0 failed (incl. off-toggle tests:
+    METHOD_SWITCH/CANDIDATE_METHODS/ADAPTIVE_IDLE/WEAK_LINK/
+    SINGLE_EXIT_MODE=off emit explicit =off env in the unit)
+  - bash -n: install.sh PASS, scripts/peyvand-manager PASS
+  - Deployed binary SHA-256 prefix (all 3 servers): b91ab0b14c9aa24e
+  - install.sh IPv6 detection false-negative fixed (pipefail + grep -q
+    SIGPIPE); extracted-function tests 8/8 PASS.
+
+Live verification (Iran Entry <-> two foreign Exits, final build):
+  - All 3 servers on 0.51.0 / b91ab0b14c9aa24e; pool 15/15 up, udp
+    serving on both Exits, health=PASS, SOCKS egress via the Exits,
+    Google 200.
+  - FD exhaustion fixed live: Entry FDs 101-166 (was 458-512, peak
+    1215 during the ktunnel force), Exit FDs 100/64 (was 356/747),
+    after the ktunnel socket-leak, ktunnel link-cap and dial-
+    reservation fixes. No panics; main services active, restarts=0.
+  - Install helpers frp 0.72.1 / xray v26.11.9 / backhaul v0.7.2
+    checksum-verified on all 3 servers. The gretap kernel module
+    fails to load on all 3 (installer warns explicitly, naming the
+    affected LTM/g6 methods).
+
+Pair-test (final build, under real Iran-network traffic degradation):
+  - Exit1: 78 methods, 53 real pass (incl. profile-probes), 4
+    loopback, 3 BLOCKED, 18 NOT_TESTED. TUNNEL 32/38, wartime 7/8.
+    Winner frp-stealth-tls 91.7.
+  - Exit2: 78 methods, 50 real pass, 4 loopback, 4 BLOCKED, 20
+    NOT_TESTED. TUNNEL 30/36, wartime 7/8. Winner sbsx+morph 91.6.
+  - BLOCKED, honestly: frp-quic (QUIC filtered on the Iran path;
+    config verified on loopback, both directions time out), frp-sudp
+    (pair-test probe is TCP-only, the visitor is UDP — a probe
+    limit, not the network), the generic frp row (artifact: its
+    first configured variant is frp-quic), and g6 on Exit2 (the saved
+    link points at Exit1).
+  - NOT_TESTED, with exact reasons: kernel tunnel not created 11,
+    helper not a carrier 6, ghost 1 (CAP_NET_RAW + calibrated
+    H_DPI), tcp6/udp6 on Exit2 2 (no IPv6 peer configured there).
+  - Two production bugs found by the pair-test and fixed with
+    regression tests: gost client handler.chain broke every wss
+    dial ("websocket: bad handshake") and grpc (authority mismatch)
+    — the chain now renders at service level (chains:); ephemeral
+    pair-test relays could orphan after the responder exited and
+    hold their ports — now wrapped in timeout 120.

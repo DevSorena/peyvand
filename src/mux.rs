@@ -372,8 +372,10 @@ struct CarrierState {
 const CARRIER_STALL: Duration = Duration::from_secs(25);
 /// With work in flight, probe a quiet carrier after this long (any reply, even a PONG, proves life).
 const CARRIER_PING_AFTER: Duration = Duration::from_secs(4);
-/// An idle carrier is pinged every 15 s by its writer; no frame at all for this long means dead.
-const CARRIER_IDLE_DEAD: Duration = Duration::from_secs(75);
+/// An idle carrier is pinged by its writer (15 s active; 30/45 s in
+/// adaptive idle modes, see pool::IdleMode); no frame at all for the
+/// matching idle-dead threshold means dead. Busy carriers always use
+/// the fast stall path, so failover detection under demand is unchanged.
 
 pub struct MuxCarrier {
     tx: mpsc::Sender<Vec<u8>>,
@@ -450,7 +452,7 @@ impl MuxCarrier {
                 }
                 let frame = tokio::select! {
                     _ = closed_rd_wait(&mut closed_wr_rx) => break,
-                    res = timeout(Duration::from_secs(15), rx.recv()) => match res {
+                    res = timeout(Duration::from_secs(crate::pool::idle_mode().carrier_ping_secs()), rx.recv()) => match res {
                         Ok(Some(f)) => f,
                         Ok(None) => break,
                         Err(_) => {
@@ -668,7 +670,11 @@ impl MuxCarrier {
                 if busy && quiet >= CARRIER_PING_AFTER {
                     c_mon.ping_pending.store(true, Relaxed);
                 }
-                let limit = if busy { CARRIER_STALL } else { CARRIER_IDLE_DEAD };
+                let limit = if busy {
+                    CARRIER_STALL
+                } else {
+                    Duration::from_secs(crate::pool::idle_mode().carrier_idle_dead_secs())
+                };
                 if quiet >= limit {
                     stats::log_err_rl(&format!(
                         "[mux] carrier silent for {}s with {} work in flight: replacing it",

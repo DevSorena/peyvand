@@ -168,7 +168,10 @@ impl PredictiveEngine {
             self.history.pop_front();
         }
         self.history.push_back(severity);
-        let trend = linear_slope(&self.history);
+        // Slope over the recent window only: over the full 64-sample history a
+        // fresh degradation was diluted by an hour of healthy samples.
+        let recent: VecDeque<u8> = self.history.iter().rev().take(16).rev().copied().collect();
+        let trend = linear_slope(&recent);
         // CUSUM positive drift over baseline (slack = 6 severity pts)
         let delta = (severity as f64) - self.ewma_baseline - 6.0;
         self.cusum_drift = (self.cusum_drift + delta).clamp(0.0, 120.0);
@@ -392,7 +395,11 @@ impl PathIntelligence {
         } else {
             alpha
         };
-        p.ewma_goodput_kbps += alpha_gp * (sample.goodput_kbps - p.ewma_goodput_kbps);
+        // Zero goodput = idle / not measured: do not drag the EWMA to zero
+        // (the comment above promised this, the code did the opposite).
+        if sample.goodput_kbps > 0.0 || p.observations == 0 {
+            p.ewma_goodput_kbps += alpha_gp * (sample.goodput_kbps - p.ewma_goodput_kbps);
+        }
         p.ewma_loss_pct += alpha * (sample.loss_pct - p.ewma_loss_pct);
         p.ewma_jitter_ms += alpha * (sample.jitter_ms - p.ewma_jitter_ms);
         p.observations = p.observations.saturating_add(1);
@@ -409,13 +416,27 @@ impl PathIntelligence {
     }
 
     pub fn rank(&self) -> Vec<PathRanking> {
+        self.rank_at(Instant::now())
+    }
+
+    /// Ranking with staleness decay: a path with no sample for a while has its
+    /// score pulled toward neutral 50 (half-life = PATH_STALE_AFTER), so a
+    /// once-great path nobody has measured lately cannot stay "best" forever.
+    pub fn rank_at(&self, now: Instant) -> Vec<PathRanking> {
         let mut out: Vec<_> = self
             .paths
             .iter()
-            .map(|(id, p)| PathRanking {
-                path_id: id.clone(),
-                score: path_quality_score(p),
-                observations: p.observations,
+            .map(|(id, p)| {
+                let raw = path_quality_score(p);
+                let score = match p.last_seen {
+                    Some(t) => {
+                        let age = now.saturating_duration_since(t).as_secs_f64();
+                        let keep = 0.5f64.powf(age / PATH_STALE_AFTER.as_secs_f64());
+                        50.0 + (raw - 50.0) * keep
+                    }
+                    None => 50.0,
+                };
+                PathRanking { path_id: id.clone(), score, observations: p.observations }
             })
             .collect();
         // v0.15.1: NaN-safe total order with deterministic tie-breaks.
@@ -853,6 +874,10 @@ impl BanditArm {
 #[derive(Clone, Debug, Default)]
 pub struct CarrierBandit {
     arms: HashMap<(NetworkMode, String), BanditArm>,
+    /// Per local-hour carrier profile: filtering quality is strongly
+    /// time-of-day dependent, and mode alone cannot express "sbsx is great at
+    /// noon, dead at 21:00".
+    hourly: HashMap<(u8, String), BanditArm>,
     total_pulls: u64,
     /// Carrier -> unix time of its last failure (runtime only; drives the shared-fate discount).
     recent_fails: HashMap<String, u64>,
@@ -933,6 +958,26 @@ impl CarrierBandit {
         arm.ewma_reward += alpha * diff;
         arm.ewma_var = (1.0 - alpha) * (arm.ewma_var + alpha * diff * diff);
         self.total_pulls = self.total_pulls.saturating_add(1);
+        {
+            let hour = crate::brain::local_hour(now);
+            if self.hourly.len() < 24 * 32 || self.hourly.contains_key(&(hour, carrier.to_string())) {
+                let h = self.hourly.entry((hour, carrier.to_string())).or_insert(BanditArm {
+                    ewma_reward: BANDIT_PRIOR,
+                    ewma_var: 0.0,
+                    pulls: 0,
+                    last_ts: 0,
+                    burst: 0,
+                    last_ok: true,
+                    flip_used: false,
+                });
+                *h = h.decayed_at(now);
+                h.pulls = h.pulls.saturating_add(1);
+                let ha = if ok { 0.18 } else { 0.36 };
+                h.ewma_reward += ha * (reward - h.ewma_reward);
+                h.last_ts = now;
+                h.last_ok = ok;
+            }
+        }
         if !ok {
             if self.recent_fails.len() >= 64 {
                 self.recent_fails.clear();
@@ -982,18 +1027,44 @@ impl CarrierBandit {
     /// so its switching and the tunnel's own learning stop disagreeing.
     pub fn carrier_reward_at(&self, carrier: &str, now: u64) -> Option<(f64, u64)> {
         let (mut wsum, mut psum) = (0.0f64, 0u64);
+        // Real observed pulls, reported to callers; the hourly blend below
+        // only weights the average and must not inflate the count.
+        let mut real_pulls = 0u64;
         for ((_, c), arm) in self.arms.iter() {
             if c == carrier {
                 let a = arm.decayed_at(now);
                 wsum += a.ewma_reward * a.pulls as f64;
                 psum = psum.saturating_add(a.pulls);
+                real_pulls = real_pulls.saturating_add(a.pulls);
+            }
+        }
+        // Blend this local hour's profile (and neighbours at half weight) with
+        // double weight: "how does this carrier do at this time of day" is the
+        // question ranking actually asks.
+        let hour = crate::brain::local_hour(now);
+        for (h, weight) in [((hour + 23) % 24, 1.0), (hour, 2.0), ((hour + 1) % 24, 1.0)] {
+            if let Some(arm) = self.hourly.get(&(h, carrier.to_string())) {
+                let a = arm.decayed_at(now);
+                if a.pulls > 0 {
+                    wsum += a.ewma_reward * a.pulls as f64 * weight;
+                    psum = psum.saturating_add((a.pulls as f64 * weight) as u64);
+                }
             }
         }
         if psum == 0 {
             None
         } else {
-            Some((wsum / psum as f64, psum))
+            Some(((wsum / psum as f64).clamp(0.0, 1.0), real_pulls))
         }
+    }
+
+    /// Learned reward of `carrier` in one local hour (decayed), for reports.
+    pub fn hourly_reward_at(&self, hour: u8, carrier: &str, now: u64) -> Option<(f64, u64)> {
+        self.hourly
+            .get(&(hour % 24, carrier.to_string()))
+            .map(|a| a.decayed_at(now))
+            .filter(|a| a.pulls > 0)
+            .map(|a| (a.ewma_reward, a.pulls))
     }
 
     /// Discounted-UCB decay for network regime shifts.
@@ -1031,6 +1102,13 @@ impl CarrierBandit {
             let name: String = k.1.chars().map(|ch| if ch == '|' || ch.is_control() { '_' } else { ch }).collect();
             o.push_str(&format!("B|{}|{}|{:.6}|{}|{}\n", k.0.as_str(), name, a.ewma_reward, a.pulls, a.last_ts));
         }
+        let mut hkeys: Vec<&(u8, String)> = self.hourly.keys().collect();
+        hkeys.sort();
+        for k in hkeys {
+            let a = &self.hourly[k];
+            let name: String = k.1.chars().map(|ch| if ch == '|' || ch.is_control() { '_' } else { ch }).collect();
+            o.push_str(&format!("H|{}|{}|{:.6}|{}|{}\n", k.0, name, a.ewma_reward, a.pulls, a.last_ts));
+        }
         o
     }
 
@@ -1057,6 +1135,20 @@ impl CarrierBandit {
                     }
                     b.arms.insert(
                         (mode, (*carrier).to_string()),
+                        BanditArm { ewma_reward: reward.clamp(0.0, 1.0), ewma_var: 0.0, pulls: pulls.min(BANDIT_MAX_PULLS), last_ts: ts, burst: 0, last_ok: true, flip_used: false },
+                    );
+                }
+                ["H", hour, carrier, reward, pulls, ts] => {
+                    let (Ok(hour), Ok(reward), Ok(pulls), Ok(ts)) =
+                        (hour.parse::<u8>(), reward.parse::<f64>(), pulls.parse::<u64>(), ts.parse::<u64>())
+                    else {
+                        continue;
+                    };
+                    if hour >= 24 || carrier.is_empty() || carrier.len() > 32 || !reward.is_finite() || b.hourly.len() >= 24 * 32 {
+                        continue;
+                    }
+                    b.hourly.insert(
+                        (hour, (*carrier).to_string()),
                         BanditArm { ewma_reward: reward.clamp(0.0, 1.0), ewma_var: 0.0, pulls: pulls.min(BANDIT_MAX_PULLS), last_ts: ts, burst: 0, last_ok: true, flip_used: false },
                     );
                 }
@@ -2189,5 +2281,38 @@ mod bandit_learning_tests {
         }
         assert_eq!(fr.len(), 16);
         assert!(fr.summary_text(5).contains("event-19"));
+    }
+    #[test]
+    fn idle_samples_do_not_drag_path_goodput_and_stale_paths_decay_to_neutral() {
+        let mut pi = PathIntelligence::default();
+        let busy = NetworkSample { rtt_ms: 60.0, baseline_rtt_ms: 55.0, jitter_ms: 3.0, loss_pct: 0.0, retransmit_pct: 0.0, goodput_kbps: 8000.0, connect_success_pct: 100.0 };
+        for _ in 0..6 { pi.observe("sbsx://x", busy); }
+        let score_busy = pi.score_for("sbsx://x").unwrap().0;
+        let idle = NetworkSample { goodput_kbps: 0.0, ..busy };
+        for _ in 0..10 { pi.observe("sbsx://x", idle); }
+        let score_idle = pi.score_for("sbsx://x").unwrap().0;
+        assert!(score_idle > score_busy - 3.0, "busy {score_busy} idle {score_idle}");
+        // Staleness: far-future ranking pulls the score toward 50.
+        let later = Instant::now() + Duration::from_secs(3600);
+        let stale = pi.rank_at(later)[0].score;
+        assert!((stale - 50.0).abs() < (score_idle - 50.0).abs(), "stale {stale}");
+    }
+
+    #[test]
+    fn carrier_bandit_learns_hourly_profile_and_persists_it() {
+        let mut b = CarrierBandit::default();
+        // 21:00 Tehran = 17:30 UTC; pick a timestamp and derive its local hour
+        // through the same helper the code uses, so the test is tz-agnostic.
+        let t0 = 1_767_300_000u64;
+        let hour = crate::brain::local_hour(t0);
+        for i in 0..10u64 {
+            b.record_at(NetworkMode::Normal, "sbsx", true, 60.0, 0.0, t0 + i * 61);
+            b.record_at(NetworkMode::Normal, "wss", false, 900.0, 90.0, t0 + i * 61);
+        }
+        let (r_sbsx, n) = b.hourly_reward_at(hour, "sbsx", t0 + 700).expect("hourly sbsx");
+        let (r_wss, _) = b.hourly_reward_at(hour, "wss", t0 + 700).expect("hourly wss");
+        assert!(n >= 5 && r_sbsx > r_wss + 0.3, "sbsx {r_sbsx} wss {r_wss}");
+        let back = CarrierBandit::from_text(&b.to_text());
+        assert!(back.hourly_reward_at(hour, "sbsx", t0 + 700).is_some());
     }
 }

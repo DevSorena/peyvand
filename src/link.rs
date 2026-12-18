@@ -183,6 +183,9 @@ pub struct Link {
     created: Instant,
     last_checked: Instant,
     peer_pub: Option<Vec<u8>>,
+    /// Exit address this link was dialed to (Entry direct mode), so pooled
+    /// links / mux carriers can be steered off a quarantined Exit.
+    addr: Option<String>,
 }
 
 impl LinkWriter {
@@ -265,7 +268,17 @@ impl Link {
             created: now,
             last_checked: now,
             peer_pub,
+            addr: None,
         }
+    }
+
+    pub fn with_addr(mut self, addr: String) -> Self {
+        self.addr = Some(addr);
+        self
+    }
+
+    pub fn addr(&self) -> Option<&str> {
+        self.addr.as_deref()
     }
 
     /// Keep `g` alive exactly as long as this link lives (used for per-Exit live-link counts).

@@ -39,6 +39,23 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Install Go (peyvand-gost)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: integrations/peyvand-gost/go.mod
+
+      - name: Build peyvand-gost (gost:// + relay-* need it on both servers)
+        run: |
+          case "${{ matrix.name }}" in
+            linux-amd64) GOARCH=amd64 ;;
+            linux-arm64) GOARCH=arm64 ;;
+          esac
+          cd integrations/peyvand-gost
+          CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath \
+            -ldflags "-s -w -X main.version=${{ github.ref_name }}" \
+            -o "$GITHUB_WORKSPACE/peyvand-gost" ./cmd/peyvand-gost
+          file "$GITHUB_WORKSPACE/peyvand-gost"
+
       - name: Build static release binary
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.linker }}
@@ -66,6 +83,11 @@ jobs:
           STAGE="peyvand-${{ matrix.name }}"
           mkdir -p "$STAGE/deploy" "$STAGE/scripts" "$STAGE/integrations"
           cp "target/${{ matrix.target }}/release/peyvand" "$STAGE/"
+          cp peyvand-gost "$STAGE/"
+          # Standalone asset too, so install.sh / manager can fetch just peyvand-gost
+          # (e.g. onto a server installed before it shipped in the archive).
+          tar -czf "peyvand-gost-${{ matrix.name }}.tar.gz" peyvand-gost
+          sha256sum "peyvand-gost-${{ matrix.name }}.tar.gz" > "peyvand-gost-${{ matrix.name }}.tar.gz.sha256"
           cp -r deploy/* "$STAGE/deploy/"
           # helpers ship INSIDE the archive so install.sh never has to pull unverified code from main
           cp scripts/peyvand-tui scripts/peyvand-manager "$STAGE/"
@@ -99,6 +121,8 @@ jobs:
           path: |
             peyvand-${{ matrix.name }}.tar.gz
             peyvand-${{ matrix.name }}.tar.gz.sha256
+            peyvand-gost-${{ matrix.name }}.tar.gz
+            peyvand-gost-${{ matrix.name }}.tar.gz.sha256
 
   publish:
     needs: build

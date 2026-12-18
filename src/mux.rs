@@ -391,6 +391,8 @@ pub struct MuxCarrier {
     ping_pending: AtomicBool,
     max_age: Duration,
     peer_pub: Vec<u8>,
+    /// Exit address the underlying link was dialed to (steering/quarantine).
+    addr: Option<String>,
     close_tx: watch::Sender<bool>,
     state: StdMutex<CarrierState>,
 }
@@ -398,6 +400,7 @@ pub struct MuxCarrier {
 impl MuxCarrier {
     pub fn spawn(link: Link, max_age: Duration) -> Arc<Self> {
         let peer_pub = link.peer_pub().unwrap_or_default().to_vec();
+        let addr = link.addr().map(|a| a.to_string());
         let (mut lr, mut lw) = link.split();
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(CARRIER_TX_CAP);
         let effective_max_age = max_age.min(crate::mayfly::rotate_age(REKEY_MAX_AGE)).max(Duration::from_secs(5));
@@ -416,6 +419,7 @@ impl MuxCarrier {
             ping_pending: AtomicBool::new(false),
             max_age: effective_max_age,
             peer_pub,
+            addr,
             close_tx: closed_tx.clone(),
             state: StdMutex::new(CarrierState {
                 pending_syn: HashMap::new(),
@@ -732,6 +736,11 @@ impl MuxCarrier {
     /// `streams`, so they are counted from `resumable_owners`; before, they counted as zero and
     /// every new stream picked the same "least loaded" carrier, so one carrier (and one throttled
     /// TCP connection) carried everything while the others sat idle.
+    /// Exit address this carrier's link was dialed to, when known.
+    pub fn addr(&self) -> Option<&str> {
+        self.addr.as_deref()
+    }
+
     pub fn load(&self) -> usize {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.streams.len() + st.resumable_owners.values().filter(|o| !o.closed.load(Relaxed)).count()

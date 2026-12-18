@@ -9,7 +9,7 @@
 //!   * `diagnose()` is strictly advisory/read-only (never mutates routing, keys, or policy).
 
 use crate::stats;
-use crate::util::{now_unix, rand_range};
+use crate::util::now_unix;
 use std::sync::atomic::Ordering::Relaxed;
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -26,6 +26,27 @@ const HYSTERESIS_TICK_INTERVAL: Duration = Duration::from_secs(10);
 const MIN_SAMPLES_TO_PROMOTE: u32 = 2;
 const CUSUM_SLACK_MS: f64 = 15.0;
 const CUSUM_ALERT_THRESHOLD: f64 = 120.0;
+
+/// Process-wide mirror of the degraded quarantine. The Entry link pool and
+/// mux carriers hold already-dialed links and have no `Exits` handle at
+/// stream-assignment time; without this they kept handing new streams to
+/// pooled links on a quarantined Exit (live netem finding: preferred moved
+/// in ~35 s but new connections still egressed the degraded Exit).
+static GLOBAL_DEGRADED: Mutex<Option<std::collections::HashMap<String, Instant>>> =
+    Mutex::new(None);
+
+/// Is `addr` currently quarantined as degraded (any `Exits` instance)?
+pub fn addr_is_degraded(addr: &str) -> bool {
+    let mut g = GLOBAL_DEGRADED.lock().unwrap_or_else(|e| e.into_inner());
+    match g.as_mut() {
+        Some(m) => {
+            let now = Instant::now();
+            m.retain(|_, until| *until > now);
+            m.contains_key(addr)
+        }
+        None => false,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CircuitState {
@@ -133,9 +154,21 @@ pub struct Exits {
     inner: Mutex<Inner>,
     policy: Mutex<crate::pool::PoolPolicy>,
     inflight: Arc<Mutex<std::collections::HashMap<String, u32>>>,
+    /// Dials picked but not yet established/released. Counted as load by `pick()` so a
+    /// burst of dialers spreads across members instead of all choosing the same
+    /// currently-emptiest Exit before any link lands in `inflight`.
+    pending: Mutex<std::collections::HashMap<String, u32>>,
     last_served: Mutex<Option<String>>,
     forced: Mutex<Option<String>>,
     forced_at: Mutex<Option<Instant>>,
+    /// Quality quarantine: addr -> quarantine expiry. A member whose Exit is
+    /// confirmed degraded (still reachable, so its circuit stays Closed) is
+    /// skipped for *new* dials while any non-quarantined member is
+    /// selectable. Existing links are untouched, and when every selectable
+    /// member is quarantined the quarantine is ignored entirely, so it can
+    /// never strand the tunnel. Leaf lock: never held while taking `inner`
+    /// in the opposite order (only `inner -> degraded` in `pick`).
+    degraded: Mutex<std::collections::HashMap<String, Instant>>,
 }
 
 /// Counts one live link against an Exit; dropping it (link closed) releases the count.
@@ -193,9 +226,11 @@ impl Exits {
             }),
             policy: Mutex::new(crate::pool::PoolPolicy::default()),
             inflight: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            pending: Mutex::new(std::collections::HashMap::new()),
             last_served: Mutex::new(None),
             forced: Mutex::new(None),
             forced_at: Mutex::new(None),
+            degraded: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -221,6 +256,51 @@ impl Exits {
         self.forced.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Quarantine `addr` for new dials for `dur` (quality collapse on its
+    /// Exit while a healthy member exists). Re-marking extends the expiry.
+    pub fn mark_degraded(&self, addr: &str, dur: Duration) {
+        let until = Instant::now() + dur;
+        {
+            let mut m = self.degraded.lock().unwrap_or_else(|e| e.into_inner());
+            let e = m.entry(addr.to_string()).or_insert(until);
+            if until > *e {
+                *e = until;
+            }
+        }
+        let mut g = GLOBAL_DEGRADED.lock().unwrap_or_else(|e| e.into_inner());
+        let m = g.get_or_insert_with(std::collections::HashMap::new);
+        let e = m.entry(addr.to_string()).or_insert(until);
+        if until > *e {
+            *e = until;
+        }
+    }
+
+    pub fn clear_degraded(&self, addr: &str) {
+        self.degraded.lock().unwrap_or_else(|e| e.into_inner()).remove(addr);
+        if let Some(m) = GLOBAL_DEGRADED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            m.remove(addr);
+        }
+    }
+
+    pub fn is_degraded(&self, addr: &str) -> bool {
+        self.degraded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(addr)
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    /// Snapshot of currently quarantined addresses (expired entries pruned).
+    fn degraded_set(&self, now: Instant) -> std::collections::HashSet<String> {
+        let mut m = self.degraded.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, until| *until > now);
+        m.keys().cloned().collect()
+    }
+
     pub fn set_policy(&self, p: crate::pool::PoolPolicy) {
         *self.policy.lock().unwrap_or_else(|e| e.into_inner()) = p;
     }
@@ -229,6 +309,30 @@ impl Exits {
     pub fn slot(&self, addr: &str) -> ExitSlot {
         *self.inflight.lock().unwrap_or_else(|e| e.into_inner()).entry(addr.to_string()).or_insert(0) += 1;
         ExitSlot { map: self.inflight.clone(), addr: addr.to_string() }
+    }
+
+    /// Mark one picked dial as finished (established or failed). Every `pick()` /
+    /// `pick_other()` caller must call this exactly once for the returned address;
+    /// established links then count through `slot()` instead.
+    pub fn release_pick(&self, addr: &str) {
+        let mut m = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(addr) {
+            *n = n.saturating_sub(1);
+        }
+    }
+
+    fn note_pick(&self, addr: &str) {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()).entry(addr.to_string()).or_insert(0) += 1;
+        *self.last_served.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr.to_string());
+    }
+
+    /// Live + in-flight-dial load per member, for fair-share decisions.
+    fn loads(&self) -> std::collections::HashMap<String, u32> {
+        let mut m = self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (a, n) in self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            *m.entry(a.clone()).or_insert(0) += *n;
+        }
+        m
     }
 
     pub fn set_drain(&self, addr: &str, drain: bool) -> bool {
@@ -244,18 +348,26 @@ impl Exits {
     pub fn pool_status_json(&self) -> String {
         let pol = self.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let cur = self.last_served.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let degraded = self.degraded_set(Instant::now());
         let snaps = self.snapshot();
         let members: Vec<String> = snaps
             .iter()
             .map(|s| {
                 let o = pol.opts_for(&s.addr);
                 format!(
-                    "{{\"addr\":\"{}\",\"up\":{},\"selectable\":{},\"rtt_ms\":{:.1},\"links\":{},\"weight\":{},\"priority\":{},\"standby\":{},\"max\":{},\"drain\":{},\"serving\":{}}}",
+                    "{{\"addr\":\"{}\",\"up\":{},\"selectable\":{},\"rtt_ms\":{:.1},\"links\":{},\"pending\":{},\"weight\":{},\"priority\":{},\"standby\":{},\"max\":{},\"drain\":{},\"serving\":{},\"degraded\":{}}}",
                     s.addr.replace('"', ""), s.up, s.selectable, s.ewma_ms,
                     inflight.get(&s.addr).copied().unwrap_or(0),
+                    pending.get(&s.addr).copied().unwrap_or(0),
                     o.weight, o.priority, o.standby, o.max_conn, o.drain,
-                    cur.as_deref() == Some(s.addr.as_str())
+                    // serving = actually carrying (or most recently picked for) traffic.
+                    // It used to compare only against last_served, which the legacy pick
+                    // path never set, so every member reported serving=false forever.
+                    s.up && (inflight.get(&s.addr).copied().unwrap_or(0) > 0
+                        || cur.as_deref() == Some(s.addr.as_str())),
+                    degraded.contains(&s.addr)
                 )
             })
             .collect();
@@ -425,12 +537,31 @@ impl Exits {
         if selectable.is_empty() {
             return None;
         }
+        // Quality quarantine: new dials avoid a confirmed-degraded member
+        // (including a previously forced one) while a healthy member can
+        // take them. If every selectable member is quarantined, keep them
+        // all: a degraded path beats no path.
+        {
+            let degraded = self.degraded_set(now);
+            if !degraded.is_empty() {
+                let healthy: Vec<usize> = selectable
+                    .iter()
+                    .copied()
+                    .filter(|&i| !degraded.contains(&g.exits[i].addr))
+                    .collect();
+                if !healthy.is_empty() {
+                    selectable = healthy;
+                }
+            }
+        }
 
         if let Some(f) = self.forced.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             if let Some(&i) = selectable.iter().find(|&&i| g.exits[i].addr == f) {
                 if g.exits[i].circuit == CircuitState::HalfOpen {
                     g.exits[i].half_open_probe_sent = true;
                 }
+                drop(g);
+                self.note_pick(&f);
                 return Some(f);
             }
         }
@@ -438,7 +569,7 @@ impl Exits {
         {
             let pol = self.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if pol.enabled {
-                let infl = self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let infl = self.loads();
                 let cur = self.last_served.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let cands: Vec<crate::pool::Cand<'_>> = selectable
                     .iter()
@@ -457,7 +588,8 @@ impl Exits {
                             g.exits[idx].half_open_probe_sent = true;
                         }
                         let a = g.exits[idx].addr.clone();
-                        *self.last_served.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.clone());
+                        drop(g);
+                        self.note_pick(&a);
                         Some(a)
                     }
                     None => None,
@@ -465,12 +597,40 @@ impl Exits {
             }
         }
 
-        if selectable.len() > 1 && rand_range(0, 99) < 15 {
-            let idx = selectable[rand_range(0, selectable.len() - 1)];
-            if g.exits[idx].circuit == CircuitState::HalfOpen {
-                g.exits[idx].half_open_probe_sent = true;
+        // Minimum-share fairness, same rule as pool::choose: a member under half its
+        // fair share of the live+pending load gets the next dial. The old legacy pick
+        // (preferred + 15% random exploration, load-blind) filled the whole 128-link
+        // pool from one Exit and starved the second (1 link), so failover paths were
+        // cold and `serving` never reflected reality. Preferred still wins the rest.
+        let loads = self.loads();
+        let load_of = |i: usize| loads.get(&g.exits[i].addr).copied().unwrap_or(0);
+        let closed: Vec<usize> = selectable
+            .iter()
+            .copied()
+            .filter(|&i| g.exits[i].circuit == CircuitState::Closed)
+            .collect();
+        let fair_pool = if closed.is_empty() { &selectable } else { &closed };
+        let total: u64 = fair_pool.iter().map(|&i| load_of(i) as u64).sum();
+        if fair_pool.len() > 1 && total >= (fair_pool.len() as u64) * 2 {
+            let floor = total as f64 / fair_pool.len() as f64 / 2.0;
+            if let Some(&idx) = fair_pool
+                .iter()
+                .filter(|&&i| (load_of(i) as f64) < floor)
+                .min_by(|&&a, &&b| {
+                    load_of(a)
+                        .cmp(&load_of(b))
+                        .then(Self::score(&g.exits[a]).total_cmp(&Self::score(&g.exits[b])))
+                        .then(g.exits[a].addr.cmp(&g.exits[b].addr))
+                })
+            {
+                if g.exits[idx].circuit == CircuitState::HalfOpen {
+                    g.exits[idx].half_open_probe_sent = true;
+                }
+                let a = g.exits[idx].addr.clone();
+                drop(g);
+                self.note_pick(&a);
+                return Some(a);
             }
-            return Some(g.exits[idx].addr.clone());
         }
 
         let chosen_idx = if let Some(pref_addr) = g.preferred.as_deref() {
@@ -494,16 +654,28 @@ impl Exits {
         if g.exits[chosen_idx].circuit == CircuitState::HalfOpen {
             g.exits[chosen_idx].half_open_probe_sent = true;
         }
-        Some(g.exits[chosen_idx].addr.clone())
+        let a = g.exits[chosen_idx].addr.clone();
+        drop(g);
+        self.note_pick(&a);
+        Some(a)
     }
 
     /// Best *other* selectable exit (for hedged dials). `None` if there is no alternative.
     pub fn pick_other(&self, not: &str) -> Option<String> {
         let now = Instant::now();
+        let degraded = self.degraded_set(now);
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Prefer a non-quarantined alternative; fall back to a quarantined
+        // one only when nothing else is selectable.
+        let any_healthy = g.exits.iter().any(|s| {
+            s.addr != not && Self::is_selectable_now(s, now) && !degraded.contains(&s.addr)
+        });
         let mut best: Option<usize> = None;
         for i in 0..g.exits.len() {
             if g.exits[i].addr == not || !Self::is_selectable_now(&g.exits[i], now) {
+                continue;
+            }
+            if any_healthy && degraded.contains(&g.exits[i].addr) {
                 continue;
             }
             best = match best {
@@ -518,7 +690,10 @@ impl Exits {
         if g.exits[i].circuit == CircuitState::HalfOpen {
             g.exits[i].half_open_probe_sent = true;
         }
-        Some(g.exits[i].addr.clone())
+        let a = g.exits[i].addr.clone();
+        drop(g);
+        self.note_pick(&a);
+        Some(a)
     }
 
     pub fn ok(&self, addr: &str, rtt: Duration) {
@@ -765,5 +940,80 @@ mod tests {
         s.intel_score = Some((100.0, 10));
         s.circuit = CircuitState::Open;
         assert!((Exits::apply_intel_tiebreaker(100.0, &s, true) - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn legacy_pick_gives_every_member_a_minimum_share() {
+        // 12 members like the live pool (6 carriers x 2 Exits), 128 picks with no
+        // releases (all dials in flight): nobody may starve at ~1 link.
+        let addrs: Vec<String> = (0..12).map(|i| format!("exit{}:443", i / 6)).collect::<Vec<_>>()
+            .iter().enumerate().map(|(i, a)| format!("c{i}://{a}")).collect();
+        let exits = Exits::new(addrs.clone());
+        let mut counts = std::collections::HashMap::new();
+        for _ in 0..128 {
+            let a = exits.pick().unwrap();
+            *counts.entry(a).or_insert(0u32) += 1;
+        }
+        for a in &addrs {
+            let n = counts.get(a).copied().unwrap_or(0);
+            assert!(n >= 4, "member {a} starved with {n}/128 picks: {counts:?}");
+        }
+        // Preferred member still gets the largest share, just not everything.
+        let pref = counts.get(&addrs[0]).copied().unwrap_or(0);
+        assert!(pref >= 16 && pref < 128, "preferred share {pref}/128");
+    }
+
+    #[test]
+    fn degraded_quarantine_steers_new_dials_off_forced_member() {
+        let exits = Exits::new(vec!["wss://bad:443".into(), "wss://good:443".into()]);
+        exits.force(Some("wss://bad:443".into()));
+        assert_eq!(exits.pick().as_deref(), Some("wss://bad:443"));
+        exits.release_pick("wss://bad:443");
+        // Confirmed degradation: forced choice no longer captures new
+        // dials while a healthy member is selectable.
+        exits.mark_degraded("wss://bad:443", Duration::from_secs(180));
+        assert!(exits.is_degraded("wss://bad:443"));
+        assert_eq!(exits.pick().as_deref(), Some("wss://good:443"));
+        exits.release_pick("wss://good:443");
+        // Every member quarantined: quarantine is ignored, never strands.
+        exits.mark_degraded("wss://good:443", Duration::from_secs(180));
+        assert_eq!(exits.pick().as_deref(), Some("wss://bad:443"));
+        exits.release_pick("wss://bad:443");
+        // Clearing (recovery) restores normal forced picking.
+        exits.clear_degraded("wss://bad:443");
+        exits.clear_degraded("wss://good:443");
+        assert!(!exits.is_degraded("wss://bad:443"));
+        assert_eq!(exits.pick().as_deref(), Some("wss://bad:443"));
+        exits.release_pick("wss://bad:443");
+        // Zero-duration quarantine is already expired.
+        exits.mark_degraded("wss://bad:443", Duration::ZERO);
+        assert!(!exits.is_degraded("wss://bad:443"));
+        // pool.status exposes the flag.
+        exits.mark_degraded("wss://bad:443", Duration::from_secs(180));
+        assert!(exits.pool_status_json().contains("\"degraded\":true"));
+    }
+
+    #[test]
+    fn degraded_quarantine_pick_other_prefers_healthy() {
+        let exits = Exits::new(vec!["a:443".into(), "b:443".into(), "c:443".into()]);
+        exits.mark_degraded("b:443", Duration::from_secs(180));
+        assert_eq!(exits.pick_other("a:443").as_deref(), Some("c:443"));
+        exits.release_pick("c:443");
+        exits.mark_degraded("c:443", Duration::from_secs(180));
+        // Only quarantined alternatives left: hedged dial still possible.
+        assert!(exits.pick_other("a:443").is_some());
+    }
+
+    #[test]
+    fn serving_reflects_links_and_last_pick() {
+        let exits = Exits::new(vec!["a:443".into(), "b:443".into()]);
+        let a = exits.pick().unwrap();
+        exits.release_pick(&a);
+        let _slot = exits.slot("b:443");
+        let json = exits.pool_status_json();
+        assert!(json.contains("\"serving\":true"), "someone must be serving: {json}");
+        assert!(!json.contains("\"pending\":1"), "released pick must not stay pending: {json}");
+        // Both members serving here: a = last picked, b = holds a live link.
+        assert_eq!(json.matches("\"serving\":true").count(), 2, "{json}");
     }
 }

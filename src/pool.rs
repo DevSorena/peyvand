@@ -15,6 +15,8 @@
 //! Per-Exit options are written after the address, separated by `;`:
 //!   `--exit 203.0.113.5:443;w=2;p=0;max=300`  `--exit 198.51.100.9:443;standby;drain`
 //!   w=<weight 1..1000>  p=<priority, 0 is best>  max=<live-link cap, 0 = unlimited>
+//!   pk=<64-hex exit public key for THIS exit> (multi-Exit pools whose Exits have
+//!      different keypairs; see `map_exit_pubs`)
 //!   standby = used only while no normal member can take a link   drain = take no new links
 //!
 //! `--failback manual` keeps traffic on a backup after a failover until the operator runs
@@ -61,11 +63,13 @@ pub struct MemberOpts {
     pub standby: bool,
     pub max_conn: u32,
     pub drain: bool,
+    /// Per-Exit public key from `;pk=<hex>`; overrides the positional `--exit-pub` mapping.
+    pub pubkey: Option<Vec<u8>>,
 }
 
 impl Default for MemberOpts {
     fn default() -> Self {
-        MemberOpts { weight: 1, priority: 0, standby: false, max_conn: 0, drain: false }
+        MemberOpts { weight: 1, priority: 0, standby: false, max_conn: 0, drain: false, pubkey: None }
     }
 }
 
@@ -99,12 +103,59 @@ pub fn parse_exit_spec(raw: &str) -> Result<(String, MemberOpts)> {
             ("max" | "max-conn", Some(v)) => {
                 o.max_conn = v.parse().with_context(|| format!("bad max '{v}' on {addr}"))?;
             }
+            ("pk" | "pubkey" | "exit-pub", Some(v)) => {
+                let b = crate::util::unhex(v)
+                    .with_context(|| format!("bad pk= public key on {addr} (want 64 hex chars)"))?;
+                if b.len() != 32 {
+                    bail!("pk= public key must be 32 bytes (64 hex chars) on {addr}");
+                }
+                o.pubkey = Some(b);
+            }
             ("standby" | "backup", None) => o.standby = true,
             ("drain", None) => o.drain = true,
-            _ => bail!("unknown exit option '{p}' on {addr} (w= p= max= standby drain)"),
+            _ => bail!("unknown exit option '{p}' on {addr} (w= p= max= pk= standby drain)"),
         }
     }
     Ok((addr, o))
+}
+
+/// Map every `--exit` to the public key of *its* Exit (live-test bug: only the first
+/// `--exit-pub` was used, so a pool spanning two Exits with different keypairs could
+/// never handshake with the second one).
+///
+/// Rules, in order:
+///   * `;pk=<hex>` on an exit spec always wins for that exit.
+///   * One `--exit-pub` for N exits: shared key for all (legacy single-Exit setups and
+///     pools whose Exits deliberately share a keypair keep working unchanged).
+///   * N `--exit-pub` for N exits: positional mapping — the i-th `--exit-pub` belongs
+///     to the i-th `--exit`, in command-line order.
+///   * Any other count is a hard error instead of silently using the wrong key.
+pub fn map_exit_pubs(
+    exits: &[String],
+    opts: &HashMap<String, MemberOpts>,
+    pubs: &[Vec<u8>],
+) -> Result<Vec<(String, Vec<u8>)>> {
+    if pubs.is_empty() {
+        bail!("missing --exit-pub");
+    }
+    if pubs.len() != 1 && pubs.len() != exits.len() {
+        bail!(
+            "got {} --exit-pub value(s) for {} --exit value(s): pass one shared --exit-pub,              one --exit-pub per --exit (same order), or pin each key with ;pk=<hex> on its --exit",
+            pubs.len(),
+            exits.len()
+        );
+    }
+    Ok(exits
+        .iter()
+        .enumerate()
+        .map(|(i, addr)| {
+            let pk = opts
+                .get(addr)
+                .and_then(|o| o.pubkey.clone())
+                .unwrap_or_else(|| if pubs.len() == 1 { pubs[0].clone() } else { pubs[i].clone() });
+            (addr.clone(), pk)
+        })
+        .collect())
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +241,36 @@ impl PoolPolicy {
         if pool.is_empty() {
             return None;
         }
+        // Minimum-share fairness (live-test bug: one Exit took ~all 128 pooled links and
+        // the second Exit starved, so its paths were never warm when failover needed
+        // them). When the pool is meaningfully loaded, a member holding less than half
+        // its fair share (total / members / 2) wins the next link regardless of mode.
+        // Distinct failover priorities are exempt: an explicit p=0/p=1 setup means the
+        // backup is *supposed* to idle. Standby/drain/max are already filtered above.
+        {
+            let same_priority = pool.iter().all(|&i| self.opts_for(cands[i].addr).priority
+                == self.opts_for(cands[pool[0]].addr).priority);
+            if same_priority && pool.len() > 1 {
+                let total: u64 = pool.iter().map(|&i| cands[i].inflight as u64).sum();
+                if total >= (pool.len() as u64) * 2 {
+                    let floor = total as f64 / pool.len() as f64 / 2.0;
+                    let starved = pool
+                        .iter()
+                        .copied()
+                        .filter(|&i| (cands[i].inflight as f64) < floor)
+                        .min_by(|&a, &b| {
+                            cands[a]
+                                .inflight
+                                .cmp(&cands[b].inflight)
+                                .then(cands[a].ewma_ms.total_cmp(&cands[b].ewma_ms))
+                                .then(cands[a].addr.cmp(cands[b].addr))
+                        });
+                    if let Some(i) = starved {
+                        return Some(i);
+                    }
+                }
+            }
+        }
         let w = |i: usize| self.opts_for(cands[i].addr).weight.max(1) as f64;
         let pr = |i: usize| self.opts_for(cands[i].addr).priority;
         let by_lat = |a: &usize, b: &usize| {
@@ -262,7 +343,7 @@ mod tests {
     fn spec_parsing() {
         let (a, o) = parse_exit_spec("udp://1.2.3.4:443;w=3;p=2;max=50;standby;drain").unwrap();
         assert_eq!(a, "udp://1.2.3.4:443");
-        assert_eq!(o, MemberOpts { weight: 3, priority: 2, standby: true, max_conn: 50, drain: true });
+        assert_eq!(o, MemberOpts { weight: 3, priority: 2, standby: true, max_conn: 50, drain: true, pubkey: None });
         assert_eq!(parse_exit_spec("1.2.3.4:443").unwrap().1, MemberOpts::default());
         assert!(parse_exit_spec("1.2.3.4:443;w=0").is_err());
         assert!(parse_exit_spec("1.2.3.4:443;bogus").is_err());
@@ -342,5 +423,57 @@ mod tests {
         // everyone full or drained: nothing
         let none = [c("a:1", 1.0, 2), c("d:1", 1.0, 0)];
         assert_eq!(p.choose(&none, 0, 7, None), None);
+    }
+
+    #[test]
+    fn exit_pub_mapping_single_shared_and_positional() {
+        let exits = vec!["a:443".to_string(), "b:443".to_string()];
+        let no_opts = HashMap::new();
+        let k1 = vec![1u8; 32];
+        let k2 = vec![2u8; 32];
+        // Legacy: one shared key for every exit.
+        let m = map_exit_pubs(&exits, &no_opts, std::slice::from_ref(&k1)).unwrap();
+        assert_eq!(m, vec![("a:443".into(), k1.clone()), ("b:443".into(), k1.clone())]);
+        // Two Exits, two different keypairs: positional mapping, second exit gets ITS key.
+        let m = map_exit_pubs(&exits, &no_opts, &[k1.clone(), k2.clone()]).unwrap();
+        assert_eq!(m[0].1, k1);
+        assert_eq!(m[1].1, k2);
+        // Mismatched counts are an error, never a silent wrong-key handshake.
+        assert!(map_exit_pubs(&exits, &no_opts, &[k1.clone(), k2.clone(), vec![3u8; 32]]).is_err());
+        assert!(map_exit_pubs(&exits, &no_opts, &[]).is_err());
+    }
+
+    #[test]
+    fn exit_pub_pk_option_overrides_positional() {
+        let hex = "ab".repeat(32);
+        let (addr, o) = parse_exit_spec(&format!("b:443;pk={hex}")).unwrap();
+        assert_eq!(o.pubkey, Some(vec![0xabu8; 32]));
+        let mut opts = HashMap::new();
+        opts.insert(addr, o);
+        let exits = vec!["a:443".to_string(), "b:443".to_string()];
+        let m = map_exit_pubs(&exits, &opts, &[vec![1u8; 32]]).unwrap();
+        assert_eq!(m[0].1, vec![1u8; 32], "shared key still applies where no pk= is pinned");
+        assert_eq!(m[1].1, vec![0xabu8; 32], "pk= pins this exit's own key");
+        assert!(parse_exit_spec("b:443;pk=abcd").is_err(), "short pk= rejected");
+        assert!(parse_exit_spec("b:443;pk=zz").is_err(), "non-hex pk= rejected");
+    }
+
+    #[test]
+    fn min_share_starved_member_wins_next_link() {
+        // Live pool shape: 128 links, second exit nearly empty -> it must get links.
+        for mode in [PoolMode::Balance, PoolMode::Latency, PoolMode::Least, PoolMode::Failover] {
+            let p = pol(mode, &["a:1", "b:1"]);
+            let cs = [c("a:1", 10.0, 127), c("b:1", 90.0, 1)];
+            assert_eq!(p.choose(&cs, 0, 42, None), Some(1), "{mode:?}: starved member first");
+        }
+        // Explicit failover priorities stay exempt: backup idles on purpose.
+        let p = pol(PoolMode::Failover, &["a:1;p=0", "b:1;p=1"]);
+        assert_eq!(p.choose(&[c("a:1", 10.0, 127), c("b:1", 90.0, 1)], 0, 42, None), Some(0));
+        // A balanced pool is left to the mode's own logic.
+        let p = pol(PoolMode::Latency, &["a:1", "b:1"]);
+        assert_eq!(p.choose(&[c("a:1", 10.0, 64), c("b:1", 90.0, 64)], 0, 42, None), Some(0));
+        // Standby members do not collect a minimum share while a primary is usable.
+        let p = pol(PoolMode::Balance, &["a:1", "s:1;standby"]);
+        assert_eq!(p.choose(&[c("a:1", 10.0, 127), c("s:1", 10.0, 0)], 0, 42, None), Some(0));
     }
 }

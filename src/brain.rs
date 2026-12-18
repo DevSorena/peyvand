@@ -149,7 +149,7 @@ fn snapshot_text() -> String {
             b.flight.to_text(),
         )
     });
-    let (bu, th, bo, vg) = with_brain(|b| (b.burn.to_text(), b.thrash.to_text(), b.brownout.to_text(), b.vanguard.to_text()));
+    let (bu, th, bo, vg, cu) = with_brain(|b| (b.burn.to_text(), b.thrash.to_text(), b.brownout.to_text(), b.vanguard.to_text(), b.cusum.to_text()));
     compose(&[
         ("mayfly", mayfly::export_text()),
         ("cartographer", cartographer::export_text()),
@@ -172,6 +172,7 @@ fn snapshot_text() -> String {
         ("thrash", th),
         ("brownout", bo),
         ("vanguard", vg),
+        ("cusum", cu),
     ])
 }
 
@@ -240,6 +241,9 @@ fn apply_text(text: &str) {
         }
         if let Some(t) = sec.get("vanguard") {
             b.vanguard = crate::regime_fsm::VanguardCore::from_text(t);
+        }
+        if let Some(t) = sec.get("cusum") {
+            b.cusum = crate::cusum::CusumDetector::from_text(t);
         }
     });
 }
@@ -339,6 +343,13 @@ pub fn observe_probe(addr: &str, ok: bool) {
     cartographer::observe_global(&proto, port, "-", &range, ok);
 }
 
+/// Local hour for time-of-day learning. Filtering schedules follow local
+/// time, not UTC: with UTC blocks the "evening" arm in Tehran (UTC+3:30)
+/// actually learned late afternoon. Offset from PEYVAND_TZ_OFFSET_MIN / system.
+pub fn local_hour(now: u64) -> u8 {
+    crate::autopilot::local_hour(now, crate::util::detect_tz_offset_min())
+}
+
 pub fn record_switch_outcome(
     carrier: &str,
     handshake_ok: bool,
@@ -348,7 +359,7 @@ pub fn record_switch_outcome(
     now: u64,
 ) {
     let regime = current_regime();
-    let hour_utc = ((now / 3600) % 24) as u8;
+    let hour_local = local_hour(now);
     with_brain(|b| {
         if b.world.intl_memory_frozen() || b.deadman.intl_memory_locked {
             b.flight.record(
@@ -364,7 +375,7 @@ pub fn record_switch_outcome(
             Tier::Slow => 1,
             Tier::Mailbag => 2,
         };
-        let ctx = crate::bandit::ContextKey::new(regime, hour_utc, tier_code);
+        let ctx = crate::bandit::ContextKey::new(regime, hour_local, tier_code);
         let out = crate::bandit::SurvivalOutcome {
             handshake_ok,
             survival_ratio,
@@ -395,8 +406,19 @@ pub fn carrier_bonus(carrier: &str) -> i64 {
         .filter(|s| s.is_finite())
         .map(|s| ((s.clamp(0.0, 1.0) - 0.5) * 600.0) as i64)
         .unwrap_or(0);
-    let (bandit_adj, posture_adj) = with_brain(|b| {
-        let ba = b.bandit.bonus_for(carrier);
+    // One lock acquisition and one clock read for all three adjustments:
+    // candidate_quality() calls this once per candidate on every ranking.
+    let now = crate::util::now_unix();
+    let regime = current_regime();
+    let hour = local_hour(now);
+    let (bandit_adj, posture_adj, breaker_adj) = with_brain(|b| {
+        let tier_code = match b.ladder.tier() {
+            Tier::Full => 0,
+            Tier::Slow => 1,
+            Tier::Mailbag => 2,
+        };
+        let ctx = crate::bandit::ContextKey::new(regime, hour, tier_code);
+        let ba = b.bandit.bonus_for_ctx_at(ctx, carrier, now);
         let mut pa = 0i64;
         if b.deadman.should_prefer_siphon() && carrier == "siphon" {
             pa += 240;
@@ -407,9 +429,9 @@ pub fn carrier_bonus(carrier: &str) -> i64 {
         if active_carrier != "auto" && active_carrier == carrier {
             pa += 120;
         }
-        (ba, pa)
+        let breaker = b.thrash.rank_penalty(carrier, now);
+        (ba, pa, breaker)
     });
-    let breaker_adj = with_brain(|b| b.thrash.rank_penalty(carrier, crate::util::now_unix()));
     belief + ladder::carrier_bonus(tier(), carrier) + bandit_adj + posture_adj + breaker_adj
 }
 
@@ -611,6 +633,15 @@ pub fn thrash_switch_ok(now: u64, min_dwell_secs: u64) -> bool {
     with_brain(|b| b.thrash.switch_budget_ok(now) && b.thrash.dwell_ok(now, min_dwell_secs))
 }
 
+/// Hourly switch budget only (no dwell). A confirmed catastrophic quality
+/// drop uses this plus its own short cooldown instead of the 10-minute
+/// voluntary dwell: staying on a collapsed path for the dwell is exactly
+/// the failure the fast switch exists to avoid, while the hourly budget
+/// still caps flapping.
+pub fn thrash_budget_ok(now: u64) -> bool {
+    with_brain(|b| b.thrash.switch_budget_ok(now))
+}
+
 /// Feed one tick of link telemetry to the Brownout Sentinel; returns a message on a state change.
 pub fn brownout_observe(t: crate::brownout::Tick, now: u64) -> Option<String> {
     with_brain(|b| {
@@ -661,7 +692,19 @@ pub fn vanguard_outcome(carrier: &str, snap: &crate::regime_fsm::TelemetrySnapsh
             b.vanguard.observe_outcome(carrier, snap, reward, now);
         }
     });
-    save_now();
+    // Outcomes can arrive in bursts; rewriting the whole brain file on every
+    // one is wasteful flash wear. The periodic tick save covers the rest.
+    let due = with_brain(|b| {
+        if b.path.is_some() && now.saturating_sub(b.last_save) >= 60 {
+            b.last_save = now;
+            true
+        } else {
+            false
+        }
+    });
+    if due {
+        save_now();
+    }
 }
 
 pub fn vanguard_bonus(carrier: &str) -> i64 {

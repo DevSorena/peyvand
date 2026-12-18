@@ -173,6 +173,7 @@ fn usage() {
   peyvand brief [--control SOCK]       live brief: intelligence + autopilot + paths (after setup)
   peyvand forward add|ls|rm ...        manage live port forwards on running Entry
   peyvand tgbot --token T --admin CHAT_ID   Telegram control bot (admin chats only)
+  peyvand alert-test                   send a test tunnel-event message (env PEYVAND_ALERT_TELEGRAM=BOT_TOKEN:CHAT_ID)
   peyvand backup run|list|verify|restore     encrypted config backups (--pass-file, --dir, --keep)
   peyvand pool status|drain|undrain|failback   multi-Exit pool control on running Entry
   peyvand autopilot [--state FILE]     show Autopilot history
@@ -229,7 +230,9 @@ fn usage() {
                                         deterministic UDP port-hopping schedule
   peyvand verify-config <FILE> <KEY>   verify SignedConfig HMAC & anti-rollback revision
 
-  peyvand exit   --listen ADDR [--udp-listen ADDR] [--sbsx-listen ADDR] [--ktunnel-listen ADDR]
+  peyvand exit   --listen ADDR [--listen6 ADDR] [--udp-listen ADDR] [--sbsx-listen ADDR] [--ktunnel-listen ADDR]
+                  (--listen 0.0.0.0:PORT binds dual-stack [::]:PORT when IPv6 is available;
+                   --listen6 adds an explicit second IPv6 listener)
                   [--ws-listen ADDR] [--wss-listen ADDR]
                   [--reverse-entry HOST:PORT [--reverse-pool N]]
                   --key HEX --allow ENTRY_PUB [--allow ...] [--allow-private]
@@ -237,14 +240,16 @@ fn usage() {
                   [--camo-secret HEX --camo-fallback HOST:PORT [--camo-pad N]]
                   [--metrics ADDR] [--control /run/peyvand/exit.sock]
 
-  peyvand entry  --key HEX --exit-pub EXIT_PUB [--socks ADDR] [--pool N] [--max-age SECS]
+  peyvand entry  --key HEX --exit-pub EXIT_PUB [--exit-pub EXIT2_PUB ...] [--socks ADDR] [--pool N] [--max-age SECS]
+                  (multi-Exit pool: repeat --exit-pub once per --exit in the same order,
+                   or pin a key per exit with --exit HOST:PORT;pk=HEX)
                   [--listen-exit ADDR] [--tun peyvand0]
                   [--mux-carriers N] [--no-mux] [--no-session-resume] [--pool-max N] [--no-adapt] [--adapt-state FILE|off]
                   [--bridge-listen ADDR --allow-bridge BRIDGE_PUB [--allow-bridge ...] [--require-channel-binding]]
-                  [--exit HOST:PORT|auto://|sbsx://|udp://|ktunnel://|ws://|wss://|ssh://|spoof://...[;w=N;p=N;max=N;standby;drain] [--exit ...]]
+                  [--exit HOST:PORT|auto://|sbsx://|udp://|ktunnel://|ws://|wss://|ssh://|spoof://...[;w=N;p=N;max=N;pk=HEX;standby;drain] [--exit ...]]
                   [--pool-mode failover|balance|sticky|latency|least] [--failback auto|manual]
                   [--autopilot|--no-autopilot] [--ap-down MIN] [--ap-cooldown MIN] [--ap-per-day N] [--ap-no-path-test]
-                                [--ap-quiet FROM-TO] [--ap-carriers tcp,sbsx,udp,ktunnel,ws,wss,ssh,spoof,auto] [--ap-state FILE|off]]
+                                [--ap-quiet FROM-TO] [--ap-carriers tcp,sbsx,udp,ktunnel,ws,wss,ssh,spoof,auto] [--ap-state FILE|off] [--ap-cycle-min N]]
                   [--alert-webhook URL] [--alert-telegram BOT_TOKEN:CHAT_ID] [--alert-proxy socks5h://127.0.0.1:1088]
                   [--egress-bridge 127.0.0.1:1088] [--dial-mode auto|gre|public --dial-gre-addr IP:PORT --dial-public-addr IP:PORT]
                   [--camo-secret HEX --camo-sni NAME [--camo-pad N]]
@@ -275,6 +280,28 @@ fn adapt_state_path(a: &Args, role: &str) -> Option<String> {
     }
 }
 
+/// Per-subcommand help for the diagnostic commands. `--help`/`-h` anywhere after one
+/// of these prints usage and exits 0 — it must never be parsed as a host/address
+/// (`peyvand freeze-probe --help` used to probe a host literally named "--help", and
+/// `alert-test --help` would have sent a real test message).
+fn subcommand_help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "freeze-probe" => "usage: peyvand freeze-probe HOST:PORT [--bytes N] [--timeout-ms N]\n  Post-handshake freeze test: moves N bytes (default 64KiB) each way against a\n  freeze-serve echo peer and reports the exact byte where data froze (JSON).\n  Exit code 3 when the path is not healthy.",
+        "freeze-serve" => "usage: peyvand freeze-serve [ADDR]\n  Echo server for freeze-probe (default 0.0.0.0:29450; use [::]:29450 for dual-stack).",
+        "ech-check" => "usage: peyvand ech-check DOMAIN [--resolver 1.1.1.1:53]\n  Reports whether DOMAIN publishes an ECH config in its HTTPS DNS record (SNI hiding).",
+        "frag-test" => "usage: peyvand frag-test HOST:PORT --sni NAME\n  Compares a plain TLS ClientHello with one fragmented inside the SNI to detect\n  SNI-filter bypass on this path.",
+        "hop-plan" => "usage: peyvand hop-plan --secret HEX [--base N --count N --window SECS]\n  Prints the deterministic UDP port-hopping schedule both sides derive from the secret.",
+        "g6" => "usage: peyvand g6 iran --local6 A --remote6 B [--ports 443,2083|none] [--name main] [--mtu auto] [--plan | --render DIR]\n       peyvand g6 join g62_... [--target 127.0.0.1] [--plan]\n       peyvand g6 show NAME | apply NAME | status [NAME] | doctor [--local6 A --remote6 B] | remove NAME\n  IPv6 GRE link with optional FRP forwarding (IPv4 filtered, IPv6 open).",
+        "alert-test" => "usage: peyvand alert-test [--alert-proxy URL]  (env PEYVAND_ALERT_TELEGRAM=BOT_TOKEN:CHAT_ID)\n  Sends one test tunnel-event message to the configured Telegram chat / webhook.",
+        "brief" | "live" => "usage: peyvand brief [--control SOCK]\n  Live brief from the running Entry: intelligence + autopilot + paths.",
+        _ => return None,
+    })
+}
+
+fn wants_help(rest: &[String]) -> bool {
+    rest.iter().any(|a| a == "--help" || a == "-h")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     stats::init_process_start();
@@ -299,6 +326,12 @@ async fn main() -> Result<()> {
         usage();
         return Ok(());
     };
+    if wants_help(&argv[1..]) {
+        if let Some(help) = subcommand_help(&cmd) {
+            println!("{help}");
+            return Ok(());
+        }
+    }
     let a = Args::parse(&argv[1..]);
     match cmd.as_str() {
         "ui" | "tui" | "menu" | "dashboard" => {
@@ -477,8 +510,17 @@ sha256:     {}",
             #[cfg(unix)]
             {
                 let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
-                let resp = send_control_rpc(&sock, "{\"method\":\"brief\"}").await?;
-                print!("{resp}");
+                // The control plane registers this as intel.brief; "brief" alone used
+                // to come back unknown_method (the server now aliases it too).
+                let resp = send_control_rpc(&sock, "{\"method\":\"intel.brief\"}").await?;
+                let brief = peyvand::hjson::Json::parse(resp.trim())
+                    .ok()
+                    .map(|j| j.str_of("brief"))
+                    .filter(|b| !b.is_empty());
+                match brief {
+                    Some(b) => println!("{b}"),
+                    None => print!("{resp}"),
+                }
             }
             #[cfg(not(unix))]
             bail!("brief command requires Unix domain sockets");
@@ -1483,6 +1525,20 @@ foreign_inner: {b_ip}/30");
                 _ => bail!("usage: peyvand ops doctor | tune [--apply] [--plan]"),
             }
         }
+        "alert-test" => {
+            // Token comes from the environment only, never argv/logs.
+            let mut cfg = alerts::AlertCfg::from_env();
+            if let Some(t) = a.get("alert-telegram") {
+                cfg.telegram = Some(alerts::AlertCfg::parse_telegram(&t).context("--alert-telegram must be BOT_TOKEN:CHAT_ID")?);
+            }
+            if let Some(px) = a.get("alert-proxy") {
+                cfg.proxy = Some(px);
+            }
+            match alerts::send_test(&cfg) {
+                Ok(m) => println!("[alert-test] {m}"),
+                Err(e) => bail!("[alert-test] {e}"),
+            }
+        }
         "tgbot" => {
             #[cfg(unix)]
             {
@@ -2005,6 +2061,18 @@ action:     {}",
                     let ap_state = a.get("ap-state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".to_string());
                     report.persist_intelligence(Some(&ap_state));
                     println!("{}", report.format_table());
+                    if let Some(al) = alerts::Alerts::new(alerts::AlertCfg::from_env()) {
+                        let tested = report.results.iter().filter(|r| r.verdict != "NOT_TESTED").count();
+                        let passed = report.results.iter().filter(|r| r.reachable).count();
+                        al.send_event(&alerts::TunnelEvent::path_test(
+                            &report.best_primary,
+                            &report.best_failover,
+                            &format!(
+                                "تست اتصال کامل: {passed}/{tested} متد پاسخ دادند | شرایط سخت: {} | بقا: {} | ارزیابی شبکه: {}",
+                                report.best_harsh, report.best_wartime, report.network_assessment
+                            ),
+                        ));
+                    }
                 }
                 _ => {
                     println!("Usage:");
@@ -2042,6 +2110,13 @@ action:     {}",
                 Some(&out_txt),
             ).await?;
             println!("{}", report.format_table());
+            if let Some(al) = alerts::Alerts::new(alerts::AlertCfg::from_env()) {
+                al.send_event(&alerts::TunnelEvent::path_test(
+                    &report.best_primary_carrier,
+                    &report.best_failover_carrier,
+                    &format!("auto-probe: {} مسیر تست شد | ارزیابی شبکه: {}", report.entries.len(), report.network_assessment),
+                ));
+            }
         }
         "verify-config" => {
             let path = argv.get(1).context("usage: peyvand verify-config <FILE> <HEX_KEY> [MIN_REV]")?;
@@ -2341,6 +2416,7 @@ action:     {}",
             }
             exit::run(exit::ExitCfg {
                 listen: a.req("listen")?,
+                listen6: a.get("listen6"),
                 udp_listen: a.get("udp-listen"),
                 sbsx_listen: a.get("sbsx-listen"),
                 zalzal_listen: a.get("zalzal-listen"),
@@ -2369,7 +2445,12 @@ action:     {}",
             .await?;
         }
         "entry" => {
-            let exit_pub = a.pubkeys("exit-pub")?.into_iter().next().context("missing --exit-pub")?;
+            // One --exit-pub = shared key; N --exit-pub for N --exit = positional
+            // mapping (i-th key for i-th exit); ;pk=<hex> pins a key per exit.
+            // Only the first key used to be read, breaking multi-Exit pools whose
+            // Exits have different keypairs.
+            let exit_pubs_all = a.pubkeys("exit-pub")?;
+            let exit_pub = exit_pubs_all.first().cloned().context("missing --exit-pub")?;
             let raw_exits = a.all("exit");
             let mut exits = Vec::new();
             let mut member_opts = std::collections::HashMap::new();
@@ -2389,6 +2470,8 @@ action:     {}",
                 Some("manual") => true,
                 Some(o) => bail!("--failback must be auto|manual, got '{o}'"),
             };
+            // Map keys before member_opts is moved into the pool policy.
+            let exit_pubs = pool::map_exit_pubs(&exits, &member_opts, &exit_pubs_all)?;
             let pool_policy = if pool_mode.is_some() || any_opts || manual_failback {
                 pool::PoolPolicy::new(pool_mode.unwrap_or(pool::PoolMode::Failover), manual_failback, member_opts)
             } else {
@@ -2417,6 +2500,7 @@ action:     {}",
                 socks: a.get("socks").unwrap_or_else(|| "127.0.0.1:1080".into()),
                 key: a.key()?,
                 exit_pub,
+                exit_pubs,
                 bridge_listen: a.get("bridge-listen"),
                 allowed_bridges: a.pubkeys("allow-bridge")?,
                 listen_exit: a.get("listen-exit"),
@@ -2433,7 +2517,7 @@ action:     {}",
                 session_resume: !a.flag("no-session-resume"),
                 forwards: parsed_forwards,
                 adapt: !a.flag("no-adapt"),
-                pool_max: a.num("pool-max", (a.num("pool", 16) * 8).clamp(64, 128)),
+                pool_max: a.num("pool-max", (a.num("pool", 16) * 8).clamp(64, 256)),
                 adapt_state: adapt_state_path(&a, "entry"),
                 pool_policy,
                 autopilot: {
@@ -2462,6 +2546,14 @@ action:     {}",
                             quiet,
                             allowed: a.get("ap-carriers").map(|c| c.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
                             tz_offset_min: util::detect_tz_offset_min(),
+                            intel_cycle_secs: match a.get("ap-cycle-min") {
+                                Some(v) => autopilot::intel_cycle_secs_from_min(v.trim().parse::<u64>().context("--ap-cycle-min must be minutes (0=off)")?),
+                                None => std::env::var("PEYVAND_INTEL_CYCLE_SECS")
+                                    .ok()
+                                    .and_then(|v| v.trim().parse::<u64>().ok())
+                                    .map(autopilot::intel_cycle_secs_clamped)
+                                    .unwrap_or(autopilot::DEFAULT_INTEL_CYCLE_SECS),
+                            },
                             monitor_only: a.flag("ap-monitor-only"),
                             ..Default::default()
                         })
@@ -2579,4 +2671,22 @@ action:     {}",
         other => { usage(); bail!("unknown command '{other}'"); }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_subcommands_have_help_and_flag_is_detected() {
+        for cmd in ["freeze-probe", "freeze-serve", "ech-check", "frag-test", "hop-plan", "g6", "alert-test", "brief"] {
+            let help = subcommand_help(cmd).unwrap_or_else(|| panic!("no help for {cmd}"));
+            assert!(help.contains("usage: peyvand"), "{cmd}: {help}");
+        }
+        assert!(subcommand_help("entry").is_none(), "only diagnostic commands short-circuit");
+        assert!(wants_help(&["--help".to_string()]));
+        assert!(wants_help(&["1.2.3.4:443".to_string(), "-h".to_string()]));
+        assert!(!wants_help(&["1.2.3.4:443".to_string(), "--bytes".to_string(), "1024".to_string()]));
+        assert!(!wants_help(&[]));
+    }
 }

@@ -78,6 +78,10 @@ pub struct CusumSample {
     pub rtt_ms: f64,
     pub goodput_kbps: f64,
     pub rst_per_min: f64,
+    /// Open streams: goodput collapse is only meaningful under demand. An idle
+    /// tunnel (0 streams, 0 goodput) used to look like a permanent collapse
+    /// and eventually fired a regime shock + bandit fast-forget.
+    pub streams_active: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +122,7 @@ impl CusumDetector {
                 self.last_goodput_base = self.last_goodput_base * 0.96 + s.goodput_kbps * 0.04;
             }
         }
-        let drop_ratio = if self.last_goodput_base > 10.0 {
+        let drop_ratio = if self.last_goodput_base > 10.0 && s.streams_active > 0 {
             (1.0 - (s.goodput_kbps.max(0.0) / self.last_goodput_base)).clamp(0.0, 1.0)
         } else {
             0.0
@@ -133,7 +137,9 @@ impl CusumDetector {
                 hit = Some((ShockMetric::GoodputCollapse, sev));
             }
         }
-        if let Some(sev) = self.rtt_ph.push_upward(s.rtt_ms.max(0.0)) {
+        // rtt 0 = no measurement (link down), not a super-fast path: feeding it
+        // dragged the baseline down and made recovery look like an RTT spike.
+        if let Some(sev) = if s.rtt_ms > 0.0 { self.rtt_ph.push_upward(s.rtt_ms) } else { None } {
             if hit.map_or(true, |(_, cur)| sev > cur) {
                 hit = Some((ShockMetric::RttSpike, sev));
             }
@@ -152,6 +158,37 @@ impl CusumDetector {
 
     pub fn status(&self) -> String {
         format!("cusum: shocks={} last_ts={}", self.shock_count, self.last_shock_ts)
+    }
+
+    /// Persisted in the brain file: baselines learned before a restart must
+    /// not be relearned from scratch (the detector used to reset every boot).
+    pub fn to_text(&self) -> String {
+        format!(
+            "cusum|{}|{}|{:.3}|{:.3}|{:.3}|{:.3}\n",
+            self.shock_count,
+            self.last_shock_ts,
+            self.rtt_ph.mean,
+            self.rst_ph.mean,
+            self.goodput_drop_ph.mean,
+            self.last_goodput_base
+        )
+    }
+
+    pub fn from_text(text: &str) -> Self {
+        let mut d = Self::new();
+        for line in text.lines() {
+            let p: Vec<&str> = line.trim().split('|').collect();
+            if p.len() == 7 && p[0] == "cusum" {
+                let f = |i: usize| p[i].parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+                d.shock_count = p[1].parse().unwrap_or(0);
+                d.last_shock_ts = p[2].parse().unwrap_or(0);
+                if let Some(v) = f(3) { d.rtt_ph.mean = v; d.rtt_ph.samples = 4; }
+                if let Some(v) = f(4) { d.rst_ph.mean = v; d.rst_ph.samples = 4; }
+                if let Some(v) = f(5) { d.goodput_drop_ph.mean = v.min(1.0); d.goodput_drop_ph.samples = 4; }
+                if let Some(v) = f(6) { d.last_goodput_base = v; }
+            }
+        }
+        d
     }
 }
 
@@ -265,11 +302,11 @@ mod tests {
     fn cusum_catches_sudden_choke_within_five_ticks() {
         let mut d = CusumDetector::new();
         for t in 0..8 {
-            assert!(d.observe(CusumSample { rtt_ms: 85.0, goodput_kbps: 2000.0, rst_per_min: 0.0 }, t).is_none());
+            assert!(d.observe(CusumSample { rtt_ms: 85.0, goodput_kbps: 2000.0, rst_per_min: 0.0, streams_active: 2 }, t).is_none());
         }
         let mut triggered_at = None;
         for t in 8..15 {
-            if let Some(shock) = d.observe(CusumSample { rtt_ms: 260.0, goodput_kbps: 60.0, rst_per_min: 5.0 }, t) {
+            if let Some(shock) = d.observe(CusumSample { rtt_ms: 260.0, goodput_kbps: 60.0, rst_per_min: 5.0, streams_active: 2 }, t) {
                 triggered_at = Some((t - 8, shock));
                 break;
             }
@@ -290,5 +327,20 @@ mod tests {
         assert!(sc.arm_probe("masque://good.example:443", 105));
         assert!(sc.finish_probe("masque://good.example:443", true, 65_536, 900, 107));
         assert_eq!(sc.take_ready_swap(110).as_deref(), Some("masque://good.example:443"));
+    }
+    #[test]
+    fn idle_tunnel_is_not_a_goodput_collapse_and_state_persists() {
+        let mut d = CusumDetector::new();
+        for t in 0..10u64 {
+            assert!(d.observe(CusumSample { rtt_ms: 60.0, goodput_kbps: 3000.0, rst_per_min: 0.0, streams_active: 3 }, t).is_none());
+        }
+        // Idle for a long stretch: no demand, no shock.
+        for t in 10..80u64 {
+            assert!(d.observe(CusumSample { rtt_ms: 60.0, goodput_kbps: 0.0, rst_per_min: 0.0, streams_active: 0 }, t).is_none(),
+                "idle tick {t} fired a shock");
+        }
+        let back = CusumDetector::from_text(&d.to_text());
+        assert_eq!(back.shock_count, d.shock_count);
+        assert!((back.last_goodput_base - d.last_goodput_base).abs() < 1.0);
     }
 }

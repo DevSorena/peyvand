@@ -161,7 +161,25 @@ pub struct CensorTransition {
 }
 
 /// Pure, deterministic classifier that scores all 9 network/censorship regimes from fused evidence.
-pub fn classify_filtering(ev: &CensorEvidence) -> CensorAssessment {
+pub fn classify_filtering(ev_in: &CensorEvidence) -> CensorAssessment {
+    // Non-finite telemetry must not classify as Clean with high confidence
+    // (every NaN comparison is false, so a broken sensor looked healthy).
+    let fin = |v: f64, d: f64| if v.is_finite() && v >= 0.0 { v } else { d };
+    let ratio = |v: Option<f64>| v.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
+    let ev_owned = CensorEvidence {
+        rtt_ms: fin(ev_in.rtt_ms, 0.0),
+        baseline_rtt_ms: fin(ev_in.baseline_rtt_ms, 0.0),
+        jitter_ms: fin(ev_in.jitter_ms, 0.0),
+        loss_pct: fin(ev_in.loss_pct, 100.0).min(100.0),
+        udp_loss_pct: fin(ev_in.udp_loss_pct, 100.0).min(100.0),
+        goodput_kbps: fin(ev_in.goodput_kbps, 0.0),
+        connect_fail_pct: fin(ev_in.connect_fail_pct, 100.0).min(100.0),
+        udp_ok_ratio: ratio(ev_in.udp_ok_ratio),
+        sbsx_ok_ratio: ratio(ev_in.sbsx_ok_ratio),
+        tcp_or_wss_ok_ratio: ratio(ev_in.tcp_or_wss_ok_ratio),
+        ..ev_in.clone()
+    };
+    let ev = &ev_owned;
     let ts_unix = now_unix();
     let rtt_ratio = if ev.baseline_rtt_ms > 1.0 {
         ev.rtt_ms / ev.baseline_rtt_ms
@@ -291,11 +309,12 @@ pub fn classify_filtering(ev: &CensorEvidence) -> CensorAssessment {
         scores[7].1 = sc.min(90);
     }
 
+    // Earliest regime wins ties (scores are ordered most-severe first);
+    // max_by_key would return the *last* maximum, e.g. route-flap over blackout.
     let (best_regime, best_score) = scores
         .iter()
         .copied()
-        .max_by_key(|(_, s)| *s)
-        .unwrap_or((CensorRegime::Clean, 0));
+        .fold((CensorRegime::Clean, 0u8), |best, cur| if cur.1 > best.1 { cur } else { best });
 
     let (regime, confidence) = if best_score >= 58 {
         (best_regime, best_score)
@@ -498,6 +517,7 @@ pub struct CensorMonitor {
     prev_camo_fb: u64,
     prev_sbsx_fec: u64,
     prev_sbsx_replay: u64,
+    last_countermeasure_at: Option<Instant>,
 }
 
 impl Default for CensorMonitor {
@@ -513,6 +533,7 @@ impl Default for CensorMonitor {
             prev_camo_fb: 0,
             prev_sbsx_fec: 0,
             prev_sbsx_replay: 0,
+            last_countermeasure_at: None,
         }
     }
 }
@@ -626,6 +647,7 @@ impl CensorMonitor {
             });
 
             apply_countermeasures(&assessment);
+            self.last_countermeasure_at = Some(now);
 
             let same_regime_cooling = self.last_alert_regime == Some(self.confirmed)
                 && self.last_alert_at.map_or(false, |t| now.saturating_duration_since(t) < cooldown);
@@ -641,8 +663,16 @@ impl CensorMonitor {
         } else {
             stats::CENSOR_REGIME.store(self.confirmed.code() as i64, Relaxed);
             stats::CENSOR_CONFIDENCE.store(assessment.confidence as i64, Relaxed);
-            if self.confirmed != CensorRegime::Clean {
+            // Countermeasures record synthetic carrier outcomes; applying them
+            // every 30 s tick (and with a not-yet-confirmed assessment) poisoned
+            // the ranker with fabricated wins. Refresh at most every 10 min and
+            // only when the assessment matches the confirmed regime.
+            let due = self
+                .last_countermeasure_at
+                .map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_secs(600));
+            if self.confirmed != CensorRegime::Clean && assessment.regime == self.confirmed && due {
                 apply_countermeasures(&assessment);
+                self.last_countermeasure_at = Some(now);
             }
         }
 
@@ -917,5 +947,24 @@ mod tests {
         assert!(r2.unwrap().contains("بازیابی"));
         assert_eq!(mon.confirmed_regime(), CensorRegime::Clean);
         assert_eq!(mon.history().len(), 2);
+    }
+    #[test]
+    fn nan_evidence_does_not_classify_as_clean() {
+        let ev = CensorEvidence {
+            rtt_ms: f64::NAN,
+            baseline_rtt_ms: f64::NAN,
+            jitter_ms: f64::INFINITY,
+            loss_pct: f64::NAN,
+            udp_loss_pct: f64::NAN,
+            goodput_kbps: f64::NAN,
+            connect_fail_pct: f64::NAN,
+            exits_total: 2,
+            exits_up: 2,
+            ..Default::default()
+        };
+        let a = classify_filtering(&ev);
+        // Sanitized loss=100% must surface as some fault regime, not Clean.
+        assert_ne!(a.regime, CensorRegime::Clean, "{}", a.summary_fa);
+        assert!(a.evidence.loss_pct.is_finite() && a.evidence.rtt_ms.is_finite());
     }
 }

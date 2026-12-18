@@ -65,7 +65,8 @@ fn find_binary() -> Result<PathBuf> {
         return Ok(cand);
     }
     bail!(
-        "peyvand-gost binary not found; install it (scripts/peyvand-gost-install.sh install) or set PEYVAND_GOST_BIN_PATH"
+        "peyvand-gost binary not found on this server (gost:// and peyvand-gost-relay-* need it on BOTH sides); \
+         re-run install.sh or scripts/peyvand-gost-install.sh install, or set PEYVAND_GOST_BIN_PATH"
     )
 }
 

@@ -78,7 +78,8 @@ pub fn help_text() -> String {
 /backups  list backups\n\
 /drain ADDR  stop new links to an Exit\n\
 /undrain ADDR  allow it again\n\
-/failback  return to the primary Exit"
+/failback  return to the primary Exit\n\
+Event reports (switch/down/recovered/regime/path-test) are pushed automatically when alerts are configured in the manager (Forensics & Telegram menu)."
         .to_string()
 }
 
@@ -318,7 +319,8 @@ where
     eprintln!(
         "[tgbot] running for {} admin chat(s) (proxy={})",
         admins.len(),
-        proxy.as_deref().unwrap_or("direct")
+        // Proxy URLs can embed credentials: never log them.
+        if proxy.as_deref().is_some_and(|p| !p.trim().is_empty()) { "set" } else { "direct" }
     );
     loop {
         let t = token.clone();

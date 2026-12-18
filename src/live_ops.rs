@@ -243,7 +243,21 @@ pub async fn run_soft_optimizer_with_alerts(
                 eprintln!("[censor] {tag}");
                 last_actions.push(tag);
                 if let Some(a) = &alerts {
-                    a.send_urgent(&alert_text);
+                    // Structured regime event; the anti-spam gate aggregates
+                    // flapping transitions instead of flooding the chat.
+                    let mut ev = crate::alerts::TunnelEvent::regime(
+                        "",
+                        assessment.regime.title_fa(),
+                        Some(assessment.confidence),
+                        &alert_text,
+                    );
+                    ev.after = Some(crate::alerts::QualitySnap::new(
+                        assessment.evidence.rtt_ms,
+                        assessment.evidence.loss_pct,
+                        assessment.evidence.jitter_ms,
+                        assessment.evidence.goodput_kbps,
+                    ));
+                    a.send_event(&ev);
                 }
             }
         }
@@ -258,7 +272,9 @@ pub async fn run_soft_optimizer_with_alerts(
                     eprintln!("[live_ops] {msg}");
                     last_actions.push(msg.clone());
                     if let Some(a) = &alerts {
-                        a.send(&format!("[peyvand] {msg}"));
+                        a.send_event(&crate::alerts::TunnelEvent::warning(
+                            "نگهبان مسیر خارجی: استریم فعال است ولی داده‌ای رد نمی‌شود؛ اجبار مسیر قبلی پاک شد",
+                        ));
                     }
                 }
                 // Rotate preferred to next-best selectable exit.
@@ -267,7 +283,9 @@ pub async fn run_soft_optimizer_with_alerts(
                     eprintln!("[live_ops] {msg}");
                     last_actions.push(msg.clone());
                     if let Some(a) = &alerts {
-                        a.send(&format!("[peyvand] {msg}"));
+                        a.send_event(&crate::alerts::TunnelEvent::warning(&format!(
+                            "نگهبان مسیر خارجی: بازیابی با جابجایی مسیر ترجیحی — {msg}"
+                        )));
                     }
                 }
                 stall_since = None;
@@ -278,8 +296,16 @@ pub async fn run_soft_optimizer_with_alerts(
 
         if all_exits_down && streams > 0 {
             let msg = "guardian: all exits down while streams active — waiting for autopilot hard switch".to_string();
-            eprintln!("[live_ops] {msg}");
-            last_actions.push(msg);
+            if last_actions.last() != Some(&msg) {
+                eprintln!("[live_ops] {msg}");
+                last_actions.push(msg);
+            }
+        }
+        if last_actions.len() > 64 {
+            last_actions.drain(..last_actions.len() - 64);
+        }
+        if let Some(a) = &alerts {
+            a.maybe_summary();
         }
 
         // Periodic soft prefer toward higher intelligence score (speed + stability).
@@ -334,7 +360,7 @@ pub async fn run_soft_optimizer_with_alerts(
             dig.push_str(&short);
 
             if let Some(a) = &alerts {
-                a.send(&dig);
+                a.send_event(&crate::alerts::TunnelEvent::digest(&dig));
             } else {
                 eprintln!("[live_ops] digest (no telegram configured):\n{dig}");
             }

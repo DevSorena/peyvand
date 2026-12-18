@@ -212,6 +212,24 @@ pub async fn connect(
     }
     subflows.sort_by_key(|(id, _)| *id);
 
+    // Peer verification: the ktunnel wire has no hello-ack, so a TCP connect
+    // + hello write "succeeds" against ANY listener. In the auto:// cascade
+    // that meant ktunnel dialed the Exit's camo main port, reported success,
+    // and the link handshake died `early eof` without ever trying tcp.
+    // A real ktunnel server stays silent until we send data; a wrong peer
+    // (camo fallback, HTTP, ...) answers or closes immediately. Peek the
+    // first flow briefly: bytes or EOF = wrong peer, silence = real server.
+    if let Some((_, first)) = subflows.first() {
+        let probe = (connect_timeout / 4).clamp(Duration::from_millis(200), Duration::from_millis(600));
+        let mut peek_buf = [0u8; 1];
+        match timeout(probe, first.peek(&mut peek_buf)).await {
+            Ok(Ok(0)) => bail!("ktunnel: peer closed after hello (not a ktunnel listener at {addr})"),
+            Ok(Ok(_)) => bail!("ktunnel: peer answered hello with data (not a ktunnel listener at {addr})"),
+            Ok(Err(e)) => bail!("ktunnel: peer check failed at {addr}: {e}"),
+            Err(_) => {} // silence: real ktunnel server waiting for data
+        }
+    }
+
     Ok(spawn_multiflow_bridge(subflows, key_vec))
 }
 

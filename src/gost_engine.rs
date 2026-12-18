@@ -239,10 +239,12 @@ fn emit_hop(
     match dialer {
         "wss" | "mws" => {
             let _ = writeln!(out, "        tls:");
-            let _ = writeln!(out, "          secure: true");
-            // Self-signed relay certs are generated on the relay; Peyvand Noise authenticates
-            // the inner session end-to-end, so TLS pinning here would only break connectivity.
-            let _ = writeln!(out, "          insecure: true");
+            // gost v3 derives InsecureSkipVerify from `secure` alone (!Secure); there is
+            // no separate insecure knob. Rendering secure:true + insecure:true (the old
+            // output) therefore VERIFIED the relay's generated self-signed cert and every
+            // TLS relay dial died with "bad certificate". secure:false accepts it;
+            // Peyvand Noise authenticates the inner session end-to-end.
+            let _ = writeln!(out, "          secure: false");
             let host = cover_host.unwrap_or("www.cloudflare.com");
             let _ = writeln!(out, "          serverName: {}", yaml_quote(host));
             let _ = writeln!(out, "        metadata:");
@@ -251,10 +253,12 @@ fn emit_hop(
         }
         "tls" | "quic" | "grpc" | "h2" | "otls" => {
             let _ = writeln!(out, "        tls:");
-            let _ = writeln!(out, "          secure: true");
-            // Self-signed relay certs are generated on the relay; Peyvand Noise authenticates
-            // the inner session end-to-end, so TLS pinning here would only break connectivity.
-            let _ = writeln!(out, "          insecure: true");
+            // gost v3 derives InsecureSkipVerify from `secure` alone (!Secure); there is
+            // no separate insecure knob. Rendering secure:true + insecure:true (the old
+            // output) therefore VERIFIED the relay's generated self-signed cert and every
+            // TLS relay dial died with "bad certificate". secure:false accepts it;
+            // Peyvand Noise authenticates the inner session end-to-end.
+            let _ = writeln!(out, "          secure: false");
             let host = cover_host.unwrap_or("www.cloudflare.com");
             let _ = writeln!(out, "          serverName: {}", yaml_quote(host));
         }
@@ -298,6 +302,28 @@ pub fn render_relay_service(transport: &str, listen_addr: &str, username: &str, 
     s.push_str(&auth_yaml("    ", username, password));
     let _ = writeln!(s, "  listener:");
     let _ = writeln!(s, "    type: {listener}");
+    if listener == "kcp" {
+        // Must mirror the client connector metadata exactly (FEC shards, MTU,
+        // smux version): a bare kcp listener uses gost defaults and every
+        // client dial dies server-side as "accept stream: invalid protocol".
+        s.push_str("    metadata:\n");
+        s.push_str("      kcp.keepalive: 10\n");
+        s.push_str("      kcp.smuxbuf: 4194304\n");
+        s.push_str("      kcp.streambuf: 2097152\n");
+        s.push_str("      kcp.smuxver: 2\n");
+        s.push_str("      kcp.config:\n");
+        s.push_str("        nodelay: 1\n");
+        s.push_str("        interval: 10\n");
+        s.push_str("        resend: 2\n");
+        s.push_str("        nc: 1\n");
+        s.push_str("        sndwnd: 2048\n");
+        s.push_str("        rcvwnd: 2048\n");
+        s.push_str("        mtu: 1200\n");
+        s.push_str("        datashard: 10\n");
+        s.push_str("        parityshard: 3\n");
+        s.push_str("        nocomp: true\n");
+        s.push_str("        acknodelay: true\n");
+    }
     if listener == "wss" || listener == "mws" || listener == "h2" || listener == "tls" || listener == "quic" || listener == "grpc" || listener == "otls" {
         let _ = writeln!(s, "    tls:");
         let _ = writeln!(s, "      certFile: /etc/peyvand/peyvand-relay-cert.pem");
@@ -451,9 +477,16 @@ mod tests {
         for t in PEYVAND_GOST_RELAY_TRANSPORTS {
             let y = render(t);
             if y.contains("tls:") {
-                assert!(y.contains("insecure: true"), "self-signed relay cert must be accepted: {t}");
+                // gost v3: InsecureSkipVerify = !Secure, and `insecure:` is not a knob.
+                // secure:true (with or without insecure:true) rejects the generated
+                // self-signed relay cert; secure:false is the only accepting render.
+                assert!(y.contains("secure: false"), "self-signed relay cert must be accepted: {t}\n{y}");
+                assert!(!y.contains("secure: true"), "secure:true verifies the self-signed cert: {t}");
+                assert!(!y.contains("insecure:"), "insecure: is not a gost v3 tls knob: {t}");
             }
         }
+        // KCP has no TLS block at all and must not gain one.
+        assert!(!render("peyvand-gost-relay-kcp").contains("secure:"));
     }
 
     #[test]
@@ -477,6 +510,10 @@ mod tests {
         assert!(kcp.contains("kcp.smuxbuf") || kcp.contains("smux")); // multiplexed mux
         assert!(kcp.contains("smuxver"));
         assert!(kcp.contains("keepalive"));
+        // Server listener must carry the same kcp metadata or gost rejects
+        // every client stream as "invalid protocol" (FEC/MTU mismatch).
+        let srv = render_relay_service("peyvand-gost-relay-kcp", "[::]:2444", "peyvand", "tok", None).unwrap();
+        assert!(srv.contains("datashard: 10") && srv.contains("parityshard: 3") && srv.contains("mtu: 1200"), "{srv}");
         let wss = render("peyvand-gost-relay-wss");
         assert!(wss.contains("type: wss"));
         assert!(wss.contains("serverName"));

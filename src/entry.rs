@@ -149,7 +149,16 @@ impl LinkPool {
 
     fn try_pop(&self) -> Option<Link> {
         let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
-        let l = q.pop_front();
+        // Steering: never hand a new stream a pooled link on a quarantined
+        // (degraded) Exit while a healthy pooled link exists. Degraded
+        // links stay queued (age-out / last resort), they are not dropped.
+        let pos = q
+            .iter()
+            .position(|l| !l.addr().is_some_and(crate::health::addr_is_degraded));
+        let l = match pos {
+            Some(p) => q.remove(p),
+            None => q.pop_front(),
+        };
         stats::LINKS_READY.store(q.len() as i64, Relaxed);
         drop(q);
         if l.is_some() {
@@ -210,7 +219,11 @@ struct DirectDialer {
 pub struct EntryCfg {
     pub socks: String,
     pub key: Vec<u8>,
+    /// Default/shared Exit public key (single-Exit setups, reverse/bridge links).
     pub exit_pub: Vec<u8>,
+    /// Per-Exit public keys for multi-Exit pools with different keypairs, keyed by the
+    /// exact `--exit` address string (see `pool::map_exit_pubs`). Empty = shared key.
+    pub exit_pubs: Vec<(String, Vec<u8>)>,
     pub bridge_listen: Option<String>,
     pub allowed_bridges: Vec<Vec<u8>>,
     pub listen_exit: Option<String>,
@@ -271,7 +284,15 @@ impl MuxPool {
     fn pick_least_loaded(&self) -> Option<Arc<MuxCarrier>> {
         let mut list = self.carriers.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|c| c.is_usable());
-        list.iter().min_by_key(|c| c.load()).cloned()
+        // Steering: new streams avoid carriers on a quarantined (degraded)
+        // Exit while a healthy carrier exists; existing streams finish on
+        // their carrier. All-degraded falls back to least-loaded overall.
+        let healthy = list
+            .iter()
+            .filter(|c| !c.addr().is_some_and(crate::health::addr_is_degraded))
+            .min_by_key(|c| c.load())
+            .cloned();
+        healthy.or_else(|| list.iter().min_by_key(|c| c.load()).cloned())
     }
 
     fn insert(&self, c: Arc<MuxCarrier>) {
@@ -285,6 +306,14 @@ impl MuxPool {
     fn needs_more(&self) -> bool {
         let mut list = self.carriers.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|c| c.is_usable());
+        // All carriers on a quarantined Exit: warm a healthy one even at target.
+        if !list.is_empty()
+            && list
+                .iter()
+                .all(|c| c.addr().is_some_and(crate::health::addr_is_degraded))
+        {
+            return true;
+        }
         if list.len() < self.target_carriers {
             return true;
         }
@@ -303,7 +332,9 @@ impl MuxPool {
             // for a brand-new carrier's handshake when a working one is already there (that made the
             // first burst of short requests several seconds slower on every carrier type).
             let below_target = self.carriers.lock().unwrap_or_else(|e| e.into_inner()).len() < self.target_carriers;
-            if !below_target || carrier.load() < 2 {
+            let carrier_degraded =
+                carrier.addr().is_some_and(crate::health::addr_is_degraded);
+            if !carrier_degraded && (!below_target || carrier.load() < 2) {
                 return Some(carrier);
             }
         }
@@ -405,6 +436,18 @@ impl MuxPool {
             break;
         }
         MuxOpenResult::CarrierDead
+    }
+}
+
+impl EntryCfg {
+    /// The public key of the Exit at `addr` — its own key in a multi-key pool, else
+    /// the shared/default `--exit-pub`.
+    pub fn exit_pub_for(&self, addr: &str) -> &[u8] {
+        self.exit_pubs
+            .iter()
+            .find(|(a, _)| a == addr)
+            .map(|(_, k)| k.as_slice())
+            .unwrap_or(&self.exit_pub)
     }
 }
 
@@ -669,8 +712,11 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                 let (txp, kcfg) = (txp.clone(), kcfg.clone());
                 async move {
                     let t0 = Instant::now();
-                    let s = timeout(Duration::from_secs(8), txp.dial(&addr)).await??;
-                    let l = timeout(Duration::from_secs(8), link::initiate(s, &kcfg.key, &kcfg.exit_pub)).await??;
+                    // auto:// cascades through several carriers before tcp; an 8 s cap
+                    // killed it before the working stage (same bug as the pool dial).
+                    let dial_budget = if addr.starts_with("auto://") { Duration::from_secs(25) } else { Duration::from_secs(8) };
+                    let s = timeout(dial_budget, txp.dial(&addr)).await??;
+                    let l = timeout(Duration::from_secs(8), link::initiate(s, &kcfg.key, kcfg.exit_pub_for(&addr))).await??;
                     drop(l);
                     Ok::<Duration, anyhow::Error>(t0.elapsed())
                 }
@@ -1067,7 +1113,12 @@ async fn dial_once(
     t: Tuning,
 ) -> Result<Link> {
     let t0 = Instant::now();
-    let ct = if cfg.camo.is_some() {
+    let ct = if addr.starts_with("auto://") {
+        // The auto cascade tries sbsx/udp/ktunnel/wss before tcp; with the plain
+        // connect timeout it was cancelled before ever reaching the tcp stage that
+        // pair-test proved works, so auto:// members never came up in the pool.
+        t.connect_timeout.max(Duration::from_secs(25))
+    } else if cfg.camo.is_some() {
         t.connect_timeout.max(Duration::from_secs(15))
     } else {
         t.connect_timeout
@@ -1083,13 +1134,15 @@ async fn dial_once(
             Ok(Err(e)) => return Err((e, Stage::Connect)),
             Err(el) => return Err((anyhow::Error::from(el), Stage::Connect)),
         };
-        match timeout(ht, link::initiate(stream, &cfg.key, &cfg.exit_pub)).await {
+        match timeout(ht, link::initiate(stream, &cfg.key, cfg.exit_pub_for(&addr))).await {
             Ok(Ok(l)) => Ok(l),
             Ok(Err(e)) => Err((e, Stage::Handshake)),
             Err(el) => Err((anyhow::Error::from(el), Stage::Handshake)),
         }
     }
     .await;
+    // The pick's pending slot ends here either way; a live link counts via slot().
+    exits.release_pick(&addr);
     match res {
         Ok(l) => {
             let rtt = t0.elapsed();
@@ -1103,7 +1156,7 @@ async fn dial_once(
                 exits.update_path_intel(&addr, score, obs);
             }
             adapt::record_global(Event::DialOk { rtt });
-            Ok(l.with_guard(exits.slot(&addr)))
+            Ok(l.with_addr(addr.clone()).with_guard(exits.slot(&addr)))
         }
         Err((e, stage)) => {
             let kind = Exits::classify_error(&e);

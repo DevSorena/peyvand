@@ -33,7 +33,7 @@ use sha2::Sha256;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -298,7 +298,7 @@ pub async fn server_flight(
     Some(flight)
 }
 
-async fn read_record(tcp: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
+async fn read_record<S: AsyncRead + Unpin>(tcp: &mut S) -> anyhow::Result<(u8, Vec<u8>)> {
     let mut h = [0u8; 5];
     tcp.read_exact(&mut h).await?;
     let len = u16::from_be_bytes([h[3], h[4]]) as usize;
@@ -313,8 +313,8 @@ async fn read_record(tcp: &mut TcpStream) -> anyhow::Result<(u8, Vec<u8>)> {
 /// Client side, called after the ServerHello record was read. Consumes the rest of the flight:
 /// either a transplanted one (ends at the marker record) or the legacy synthetic one
 /// (`legacy_appdata` application records, the last of `finished_len` bytes, then silence).
-pub async fn client_finish_flight(
-    tcp: &mut TcpStream,
+pub async fn client_finish_flight<S: AsyncRead + Unpin>(
+    tcp: &mut S,
     secret: &[u8],
     sid: &[u8; 32],
     legacy_appdata: usize,

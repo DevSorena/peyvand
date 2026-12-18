@@ -100,16 +100,49 @@ pub struct CarrierProbeResult {
 }
 
 pub fn calculate_score(loss_pct: f64, rtt_ms: f64, jitter_ms: f64) -> u8 {
-    if loss_pct >= 100.0 {
+    // A probe that produced no usable numbers must never score as healthy:
+    // NaN comparisons are all false, so without this guard a NaN RTT/jitter
+    // used to sail through with a near-perfect score.
+    let loss = if loss_pct.is_finite() { loss_pct.clamp(0.0, 100.0) } else { 100.0 };
+    if loss >= 100.0 {
         return 0;
     }
+    let rtt = if rtt_ms.is_finite() { rtt_ms.max(0.0) } else { 5_000.0 };
+    let jitter = if jitter_ms.is_finite() { jitter_ms.max(0.0) } else { 1_000.0 };
     let mut score = 100.0;
-    score -= loss_pct * 3.0;
-    if rtt_ms > 50.0 {
-        score -= (rtt_ms - 50.0) * 0.18;
+    score -= loss * 3.0;
+    if rtt > 50.0 {
+        score -= (rtt - 50.0) * 0.18;
     }
-    score -= jitter_ms * 0.6;
+    score -= jitter * 0.6;
+    // Loss and jitter together are worse than the sum: retransmits land in an
+    // already-unstable stream (greyhole shape), so add an interaction term.
+    score -= (loss * jitter / 100.0).min(15.0);
     score.clamp(0.0, 100.0).round() as u8
+}
+
+/// Score including measured throughput. A carrier with clean ping but a
+/// strangled data path (post-handshake throttle/freeze shape) used to score
+/// like a healthy one because `mbps` never entered the score.
+pub fn calculate_score_full(loss_pct: f64, rtt_ms: f64, jitter_ms: f64, mbps: f64) -> u8 {
+    let base = calculate_score(loss_pct, rtt_ms, jitter_ms) as f64;
+    if base <= 0.0 || !mbps.is_finite() || mbps < 0.0 {
+        return 0;
+    }
+    let pen = if mbps <= 0.0 {
+        60.0
+    } else if mbps < 0.5 {
+        40.0
+    } else if mbps < 1.0 {
+        28.0
+    } else if mbps < 3.0 {
+        16.0
+    } else if mbps < 10.0 {
+        7.0
+    } else {
+        0.0
+    };
+    (base - pen).clamp(0.0, 100.0).round() as u8
 }
 
 pub fn determine_status(score: u8, loss_pct: f64) -> &'static str {
@@ -300,11 +333,27 @@ async fn measure_stream_echo(mut s: crate::util::BoxRw) -> Result<(f64, f64, f64
     };
 
     let payload = vec![0x5Au8; PT_ECHO_PAYLOAD];
-    let mut rx = vec![0u8; PT_ECHO_PAYLOAD];
     let t_bw = Instant::now();
     let (mut rd, mut wr) = tokio::io::split(s);
     let write_task = tokio::spawn(async move { wr.write_all(&payload).await });
-    timeout(Duration::from_secs(8), rd.read_exact(&mut rx)).await??;
+    // Read in chunks so a post-handshake freeze reports where data stopped
+    // instead of a bare timeout indistinguishable from a dead path.
+    let mut received = 0usize;
+    let mut buf = vec![0u8; 16 * 1024];
+    while received < PT_ECHO_PAYLOAD {
+        let want = (PT_ECHO_PAYLOAD - received).min(buf.len());
+        match timeout(Duration::from_secs(8), rd.read(&mut buf[..want])).await {
+            Ok(Ok(0)) | Err(_) => {
+                write_task.abort();
+                bail!("frozen after handshake: echo stopped at {received}/{PT_ECHO_PAYLOAD} bytes");
+            }
+            Ok(Ok(n)) => received += n,
+            Ok(Err(e)) => {
+                write_task.abort();
+                bail!("echo read failed at {received}/{PT_ECHO_PAYLOAD} bytes: {e}");
+            }
+        }
+    }
     write_task.await??;
     let secs = t_bw.elapsed().as_secs_f64().max(0.0005);
     let mbps = ((PT_ECHO_PAYLOAD as f64) * 8.0 * 2.0) / (secs * 1_000_000.0);
@@ -373,7 +422,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
             Ok((rtt, jit, mbps)) => CarrierProbeResult {
                 id: "tcp", name: "TCP", proto: "tcp", status: "ok",
                 rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score(0.0, rtt, jit), note: "clean".into(),
+                score: calculate_score_full(0.0, rtt, jit, mbps), note: "clean".into(),
             },
             Err(e) => CarrierProbeResult {
                 id: "tcp", name: "TCP", proto: "tcp", status: "fail",
@@ -405,7 +454,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
                 Ok((rtt, jit, mbps)) => CarrierProbeResult {
                     id: "camo", name: "TCP+Camo TLS", proto: "tcp", status: "ok",
                     rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                    score: calculate_score(0.0, rtt, jit), note: format!("sni={}", code.sni),
+                    score: calculate_score_full(0.0, rtt, jit, mbps), note: format!("sni={}", code.sni),
                 },
                 Err(e) => CarrierProbeResult {
                     id: "camo", name: "TCP+Camo TLS", proto: "tcp", status: "fail",
@@ -429,7 +478,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
             Ok((rtt, jit, mbps)) => CarrierProbeResult {
                 id: "ws", name: "WebSocket (ws://)", proto: "tcp", status: "ok",
                 rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score(0.0, rtt, jit), note: "RFC 6455".into(),
+                score: calculate_score_full(0.0, rtt, jit, mbps), note: "RFC 6455".into(),
             },
             Err(e) => CarrierProbeResult {
                 id: "ws", name: "WebSocket (ws://)", proto: "tcp", status: "fail",
@@ -448,7 +497,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
             Ok((rtt, jit, mbps)) => CarrierProbeResult {
                 id: "wss", name: "WSS (wss://)", proto: "tcp", status: "ok",
                 rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score(0.0, rtt, jit), note: "TLS+WS".into(),
+                score: calculate_score_full(0.0, rtt, jit, mbps), note: "TLS+WS".into(),
             },
             Err(e) => CarrierProbeResult {
                 id: "wss", name: "WSS (wss://)", proto: "tcp", status: "fail",
@@ -467,7 +516,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
             Ok((rtt, jit, mbps)) => CarrierProbeResult {
                 id: "udp+fec", name: "UDP+ARQ+FEC (udp://)", proto: "udp", status: "ok",
                 rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score(0.0, rtt, jit), note: "0-RTT FEC".into(),
+                score: calculate_score_full(0.0, rtt, jit, mbps), note: "0-RTT FEC".into(),
             },
             Err(e) => CarrierProbeResult {
                 id: "udp+fec", name: "UDP+ARQ+FEC (udp://)", proto: "udp", status: "fail",
@@ -486,7 +535,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
             Ok((rtt, jit, mbps)) => CarrierProbeResult {
                 id: "ktunnel", name: "Ktunnel Mux (ktunnel://)", proto: "tcp", status: "ok",
                 rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score(0.0, rtt, jit), note: "8 flows".into(),
+                score: calculate_score_full(0.0, rtt, jit, mbps), note: "8 flows".into(),
             },
             Err(e) => CarrierProbeResult {
                 id: "ktunnel", name: "Ktunnel Mux (ktunnel://)", proto: "tcp", status: "fail",
@@ -505,7 +554,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
             Ok((rtt, jit, mbps)) => CarrierProbeResult {
                 id: "sbsx", name: "SBS-X Radio/Stealth (sbsx://)", proto: "udp", status: "ok",
                 rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score(0.0, rtt, jit), note: "RS-FEC+0fp".into(),
+                score: calculate_score_full(0.0, rtt, jit, mbps), note: "RS-FEC+0fp".into(),
             },
             Err(e) => CarrierProbeResult {
                 id: "sbsx", name: "SBS-X Radio/Stealth (sbsx://)", proto: "udp", status: "fail",
@@ -525,7 +574,7 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
                 Ok((rtt, jit, mbps)) => CarrierProbeResult {
                     id: "tcp6", name: "TCP over IPv6 (4in6 ready)", proto: "tcp6", status: "ok",
                     rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                    score: calculate_score(0.0, rtt, jit), note: h6.clone(),
+                    score: calculate_score_full(0.0, rtt, jit, mbps), note: h6.clone(),
                 },
                 Err(e) => CarrierProbeResult {
                     id: "tcp6", name: "TCP over IPv6", proto: "tcp6", status: "fail",
@@ -610,5 +659,33 @@ mod tests {
         assert_eq!(calculate_score(0.0, 20.0, 1.0), 99);
         assert_eq!(calculate_score(100.0, 0.0, 0.0), 0);
         assert_eq!(determine_status(90, 0.0), "optimal");
+    }
+
+    #[test]
+    fn score_never_rewards_missing_or_non_finite_measurements() {
+        assert_eq!(calculate_score(f64::NAN, 20.0, 1.0), 0);
+        assert_eq!(calculate_score(0.0, f64::NAN, 1.0), 0);
+        assert_eq!(calculate_score(0.0, 20.0, f64::INFINITY), 0);
+        assert_eq!(calculate_score(-5.0, -10.0, -1.0), 100, "negatives clamp, not bonus");
+    }
+
+    #[test]
+    fn score_penalises_loss_plus_jitter_more_than_either_alone() {
+        let loss_only = calculate_score(10.0, 50.0, 0.0);
+        let jitter_only = calculate_score(0.0, 50.0, 30.0);
+        let both = calculate_score(10.0, 50.0, 30.0);
+        assert!(both < loss_only && both < jitter_only);
+        // Interaction term: combined penalty exceeds the sum of the parts.
+        assert!(100 - both as i32 > (100 - loss_only as i32) + (100 - jitter_only as i32));
+    }
+    #[test]
+    fn score_penalises_strangled_throughput_despite_clean_ping() {
+        let clean_fast = calculate_score_full(0.0, 40.0, 2.0, 50.0);
+        let clean_frozen = calculate_score_full(0.0, 40.0, 2.0, 0.0);
+        let clean_slow = calculate_score_full(0.0, 40.0, 2.0, 0.8);
+        assert!(clean_fast > 90, "{clean_fast}");
+        assert!(clean_frozen < clean_fast - 40, "{clean_frozen} vs {clean_fast}");
+        assert!(clean_slow < clean_fast && clean_slow > clean_frozen);
+        assert_eq!(calculate_score_full(0.0, 40.0, 2.0, f64::NAN), 0);
     }
 }

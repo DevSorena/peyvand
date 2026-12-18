@@ -586,7 +586,9 @@ mod unix_impl {
                     .unwrap_or_else(|e| e.into_inner())
                     .status_json()
             }
-            "intel.brief" => {
+            // `peyvand brief` sends "brief"; accept it (and "live") as aliases of
+            // intel.brief instead of answering unknown_method.
+            "intel.brief" | "brief" | "live" => {
                 let brief = crate::live_ops::render_brief(
                     st.role,
                     st.exits.as_deref(),

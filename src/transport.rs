@@ -435,6 +435,37 @@ pub struct AutoTransport {
     pub connect_timeout: Duration,
 }
 
+/// Per-stage time budgets for the `auto://` cascade, summing to at most `total`.
+///
+/// Live-test bug: every stage got `connect_timeout / 4` (5 s at the 20 s default) and
+/// the stages ran sbsx -> udp -> ktunnel -> wss -> tcp, so four dead carriers burned
+/// the whole budget (and the Entry's shorter outer dial timeout) before the tcp stage
+/// that pair-test proved works was ever tried — `auto://` members never came up.
+/// Now non-tcp stages share the budget with a hard 3 s cap each, and the tcp stage
+/// keeps a reserved slice (total/4, clamped 2..5 s) plus whatever the caps left over,
+/// wherever the ranker ordered it.
+pub fn auto_stage_budgets(total: Duration, kinds: &[TKind]) -> Vec<Duration> {
+    if kinds.is_empty() {
+        return Vec::new();
+    }
+    let has_tcp = kinds.iter().any(|k| *k == TKind::Tcp);
+    let non_tcp = kinds.iter().filter(|k| **k != TKind::Tcp).count();
+    if !has_tcp || non_tcp == 0 {
+        let each = total / kinds.len() as u32;
+        return vec![each; kinds.len()];
+    }
+    let reserve = (total / 4).clamp(Duration::from_secs(2), Duration::from_secs(5)).min(total);
+    let share = (total - reserve) / non_tcp as u32;
+    let each = share.clamp(Duration::from_millis(500), Duration::from_secs(3));
+    // If the 500 ms floor would overshoot the total, shrink back to the exact share.
+    let each = if each * non_tcp as u32 + reserve > total { share } else { each };
+    let tcp_budget = total - each * non_tcp as u32;
+    kinds
+        .iter()
+        .map(|k| if *k == TKind::Tcp { tcp_budget } else { each })
+        .collect()
+}
+
 impl AutoTransport {
     /// Plain TCP (optionally camo-wrapped) stage of `auto://`.
     async fn tcp_stage(&self, addr: &str, stage_timeout: Duration) -> Result<BoxRw> {
@@ -459,7 +490,6 @@ impl Transport for AutoTransport {
     fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         Box::pin(async move {
             if let Some(auto_addr) = addr.strip_prefix("auto://") {
-                let stage_timeout = (self.connect_timeout / 4).max(Duration::from_secs(2));
                 // Carriers available for this configuration, in the static default order; the
                 // live ranking (`transport_rank`) only re-orders them, it never removes one.
                 let vanguard_auto = matches!(
@@ -494,20 +524,25 @@ impl Transport for AutoTransport {
                     default.push(TKind::Badsaba);
                 }
                 let mut last_err: Option<anyhow::Error> = None;
-                for kind in transport_rank::order(auto_addr, &default) {
+                let ordered = transport_rank::order(auto_addr, &default);
+                let budgets = auto_stage_budgets(self.connect_timeout, &ordered);
+                for (kind, stage_timeout) in ordered.into_iter().zip(budgets) {
                     let t0 = std::time::Instant::now();
-                    let res: Result<BoxRw> = match kind {
+                    // Hard per-stage deadline: a carrier that ignores its timeout
+                    // parameter must not eat the tcp stage's reserved slice.
+                    let stage = async {
+                    match kind {
                         TKind::Zalzal => zalzal::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
                         TKind::Shabnam => shabnam::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
                         TKind::Sarab => sarab::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
                         TKind::Badsaba => match badsaba_auto_uri(auto_addr) {
                             // DNS round trips are slow: give the stage a floor of 6 s.
                             Some(uri) => badsaba::connect(&uri, &self.udp_auth_key, stage_timeout.max(Duration::from_secs(6))).await,
-                            None => continue,
+                            None => Err(anyhow::anyhow!("auto: badsaba zone not configured")),
                         },
                         TKind::Sangar => match &self.camo {
                             Some(cfg) => sangar::connect(auto_addr, cfg, stage_timeout).await,
-                            None => continue,
+                            None => Err(anyhow::anyhow!("auto: sangar needs camo config")),
                         },
                         TKind::Sbsx => sbsx::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
                         TKind::Udp => udp_transport::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
@@ -522,9 +557,25 @@ impl Transport for AutoTransport {
                         }
                         TKind::Wss => match &self.camo {
                             Some(cfg) => ws_transport::connect_wss(auto_addr, cfg, stage_timeout).await,
-                            None => continue,
+                            None => Err(anyhow::anyhow!("auto: wss needs camo config")),
                         },
                         TKind::Tcp => self.tcp_stage(auto_addr, stage_timeout).await,
+                    }
+                    };
+                    // Badsaba is DNS-shaped and slow by design; it is the last resort
+                    // and only configured with a zone, so it may overrun its slice.
+                    let deadline = if kind == TKind::Badsaba {
+                        stage_timeout.max(Duration::from_secs(6))
+                    } else {
+                        stage_timeout
+                    };
+                    let res: Result<BoxRw> = match timeout(deadline, stage).await {
+                        Ok(r) => r,
+                        Err(_) => Err(anyhow::anyhow!(
+                            "auto: {} stage timed out after {:?}",
+                            kind.as_str(),
+                            stage_timeout
+                        )),
                     };
                     let engine_kind = match kind {
                         TKind::Zalzal => CarrierKind::Zalzal,
@@ -608,12 +659,23 @@ impl Transport for AutoTransport {
             if addr.starts_with("peygham://") {
                 return crate::peygham::connect(addr, &self.udp_auth_key, self.connect_timeout).await;
             }
-            // `gost://` first-class Peyvand-Gost relay shorthand + `peyvand-gost-relay-*://` relays
-            if addr.starts_with("gost://") {
-                return crate::gost_transport::connect_gost(addr, &self.udp_auth_key, self.connect_timeout).await;
-            }
-            if crate::gost_transport::scheme_of(addr).is_some() {
-                return crate::gost_transport::connect(addr, &self.udp_auth_key, self.connect_timeout).await;
+            // `gost://` first-class Peyvand-Gost relay shorthand + `peyvand-gost-relay-*://` relays.
+            // The relay forwards raw TCP to `?target=`, which in every manager
+            // setup is the Exit's camo main listener, so wrap the relay stream
+            // in camo exactly like the tcp stage does (`&camo=0` opts out for a
+            // plain, camo-less Exit target).
+            if addr.starts_with("gost://") || crate::gost_transport::scheme_of(addr).is_some() {
+                let stream = if addr.starts_with("gost://") {
+                    crate::gost_transport::connect_gost(addr, &self.udp_auth_key, self.connect_timeout).await?
+                } else {
+                    crate::gost_transport::connect(addr, &self.udp_auth_key, self.connect_timeout).await?
+                };
+                return match &self.camo {
+                    Some(cfg) if !addr.contains("camo=0") => {
+                        crate::camo::client_over(stream, cfg, None).await
+                    }
+                    _ => Ok(stream),
+                };
             }
             // `frp-*://` advanced FRP relay methods: Peyvand Noise inside FRP-forwarded TCP.
             if let Some(scheme) = addr.split("://").next() {
@@ -624,7 +686,12 @@ impl Transport for AutoTransport {
                         .await
                         .context("frp-advanced: connect timeout")??;
                     link::tune(&tcp);
-                    return Ok(Box::new(tcp) as BoxRw);
+                    // Same as gost: the forwarded target is the camo main
+                    // listener, so the stream needs the camo wrap.
+                    return match &self.camo {
+                        Some(cfg) if !addr.contains("camo=0") => crate::camo::client(tcp, cfg).await,
+                        _ => Ok(Box::new(tcp) as BoxRw),
+                    };
                 }
             }
             if let Some(sbsx_addr) = addr.strip_prefix("sbsx://") {
@@ -862,6 +929,38 @@ mod tests {
     ///   (a) Bidirectional 64 KiB round-trip intact
     ///   (b) Live wire byte injection rejected with 0 corrupted bytes delivered
     ///   (c) Live wire frame replay rejected immediately
+    #[test]
+    fn auto_cascade_budgets_reserve_time_for_tcp_stage() {
+        // Live shape: sbsx, udp, ktunnel, wss dead, tcp works, 20 s total.
+        let kinds = [TKind::Sbsx, TKind::Udp, TKind::Ktunnel, TKind::Wss, TKind::Tcp];
+        let b = auto_stage_budgets(Duration::from_secs(20), &kinds);
+        assert_eq!(b.len(), kinds.len());
+        assert!(b.iter().sum::<Duration>() <= Duration::from_secs(20), "budgets {b:?}");
+        for (k, d) in kinds.iter().zip(&b) {
+            if *k == TKind::Tcp {
+                assert!(*d >= Duration::from_secs(5), "tcp reserve too small: {d:?}");
+            } else {
+                assert!(*d <= Duration::from_secs(3), "{k:?} stage can burn {d:?}");
+            }
+        }
+        // Vanguard shape (8 non-tcp stages): still fits, tcp still reserved.
+        let kinds = [
+            TKind::Zalzal, TKind::Shabnam, TKind::Sarab, TKind::Sbsx, TKind::Udp,
+            TKind::Ktunnel, TKind::Sangar, TKind::Wss, TKind::Tcp,
+        ];
+        let b = auto_stage_budgets(Duration::from_secs(20), &kinds);
+        assert!(b.iter().sum::<Duration>() <= Duration::from_secs(20), "budgets {b:?}");
+        assert!(*b.last().unwrap() >= Duration::from_secs(2));
+        assert!(b[..8].iter().all(|d| *d >= Duration::from_secs(1)), "stages starved: {b:?}");
+        // Ranker may put tcp first: reserve follows the kind, not the position.
+        let kinds = [TKind::Tcp, TKind::Udp, TKind::Sbsx];
+        let b = auto_stage_budgets(Duration::from_secs(12), &kinds);
+        assert!(b[0] >= Duration::from_secs(3) && b.iter().sum::<Duration>() <= Duration::from_secs(12));
+        // Degenerate inputs stay sane.
+        assert!(auto_stage_budgets(Duration::from_secs(20), &[]).is_empty());
+        assert_eq!(auto_stage_budgets(Duration::from_secs(9), &[TKind::Tcp]), vec![Duration::from_secs(9)]);
+    }
+
     #[tokio::test]
     async fn wrap_bound_stream_duplex_roundtrip_injection_and_replay() {
         let keys = derive_channel_binding_keys(&[0x11u8; 32], &[0x22u8; 32]);

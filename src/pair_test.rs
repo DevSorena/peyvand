@@ -351,6 +351,20 @@ impl ProtoProbeResult {
         (availability - loss * 0.25 - jitter_penalty).clamp(0.0, 100.0)
     }
 
+    /// True for rows measured against a listener on THIS host (sadaf/nafas/tufan/
+    /// peygham echo probes bind 127.0.0.1). Their RTT/score say nothing about the
+    /// real Iran->Exit path — peygham "won" a live pair-test at 1.7 ms this way —
+    /// so they are labelled LOOPBACK and can never be winner/failover/harsh/wartime,
+    /// seed intelligence, or count as a passed tunnel.
+    pub fn is_loopback_echo(&self) -> bool {
+        self.verdict == "LOOPBACK" || self.note.to_ascii_lowercase().contains("loopback")
+    }
+
+    /// Reachable on the real path (not a loopback echo): eligible to win.
+    pub fn real_reachable(&self) -> bool {
+        self.reachable && !self.is_loopback_echo()
+    }
+
     /// Composite per-tunnel score emitted by `compute_proto_score`, clamped for display.
     pub fn score_pct(&self) -> f64 {
         if self.score.is_finite() { self.score.clamp(0.0, 100.0) } else { 0.0 }
@@ -392,6 +406,9 @@ pub fn ensure_full_carrier_coverage(results: &mut Vec<ProtoProbeResult>) {
         "chrono", "gost-tls", "peyvand-gost-relay", "frp", "backhaul", "xray", "sshfwd", "cluster",
         "mesh", "lb", "rescue", "revpath", "pathtest", "gre", "ipip", "sit", "gretap",
         "vxlan", "geneve", "l2tp", "wireguard", "peyvand_light",
+        // IPv6 methods: real tcp6/udp6 probes run when the pair link is IPv6;
+        // otherwise these rows explain exactly how to test them (never silent).
+        "tcp6", "udp6", "g6",
     ] {
         known.push(extra.to_string());
     }
@@ -401,11 +418,7 @@ pub fn ensure_full_carrier_coverage(results: &mut Vec<ProtoProbeResult>) {
         }
         let kind = crate::transport_engine::CarrierKind::from_str(&name);
         let dialable = kind.map(|k| k.is_dialable()).unwrap_or(false);
-        let note = if dialable {
-            "registered dialable carrier; no live responder/result returned by this responder; test against matching listener/relay".to_string()
-        } else {
-            "registered profile / helper carrier; no transport::dial path in this build; honestly reported, not silently skipped".to_string()
-        };
+        let note = not_tested_reason(&name, dialable);
         results.push(blocked_result_static(name.clone(), &name, dialable, note));
     }
 }
@@ -435,6 +448,33 @@ fn carrier_result_present(results: &[ProtoProbeResult], name: &str) -> bool {
     false
 }
 
+/// Why a method has no live result in this run, and what to do to test it.
+/// Every NOT_TESTED row must carry one of these — a bare NOT_TESTED with no
+/// reason (the old behaviour) tells the operator nothing.
+pub fn not_tested_reason(name: &str, dialable: bool) -> String {
+    match name {
+        "gost" | "gost-tls" => "no Gost relay configured for this test; set PEYVAND_GOST_TEST_RELAY=gost://RELAY:PORT (manager fills this from the Entry pool) or deploy Gost on the Exit".into(),
+        "peyvand-gost-relay" => "no Peyvand-Gost relay deployed/configured; deploy via manager Gost menu or set PEYVAND_GOST_RELAY_ADDRS".into(),
+        n if n.starts_with("peyvand-gost-relay-") => format!(
+            "relay {n} not deployed/configured on this path; deploy via manager Gost menu or set PEYVAND_GOST_RELAY_ADDRS={n}://HOST:PORT"
+        ),
+        "frp" => "no FRP relay deployed/configured; deploy via manager Advanced FRP menu or set FRP_ADVANCED_ADDRS".into(),
+        n if n.starts_with("frp-") => format!(
+            "FRP method {n} not deployed/configured on this path; deploy via manager Advanced FRP menu or set FRP_ADVANCED_ADDRS={n}://HOST:PORT"
+        ),
+        "tcp6" | "udp6" => "pair link is IPv4, so IPv6 was not exercised; start the responder with the server public IPv6 (manager auto-detects it) and re-run".into(),
+        "g6" => "IPv6 GRE link is not created by pair-test; create it in the manager IPv6 GRE menu (key g) on both servers, then run g6 doctor".into(),
+        "gre" | "ipip" | "sit" | "gretap" | "vxlan" | "geneve" | "l2tp" | "wireguard" | "peyvand_light" => {
+            "kernel tunnel (LTM): needs interface setup on both servers, not a pair-test probe; create it in the manager LTM menu".into()
+        }
+        "xray" | "sshfwd" | "cluster" | "mesh" | "lb" | "rescue" | "revpath" | "pathtest" | "backhaul" => {
+            "helper/engine, not a dialable carrier in this matrix; use its manager menu entry to deploy/test it".into()
+        }
+        _ if dialable => "registered dialable carrier, but this responder returned no result for it; test against a matching listener/relay (auto-probe via Auto-Setup)".into(),
+        _ => "registered profile/helper carrier with no transport::dial path in this build; reported for completeness, nothing to dial".into(),
+    }
+}
+
 fn blocked_result_static(name: String, family_key: &str, dialable: bool, note: String) -> ProtoProbeResult {
     let family = transport_family(family_key);
     ProtoProbeResult {
@@ -443,9 +483,9 @@ fn blocked_result_static(name: String, family_key: &str, dialable: bool, note: S
         tier: "DAILY",
         dialable,
         reachable: false,
-        sent: 1,
+        sent: 0,
         received: 0,
-        loss_pct: 100.0,
+        loss_pct: 0.0,
         rtt_ms: 0.0,
         jitter_ms: 0.0,
         throughput_mbps: 0.0,
@@ -467,18 +507,22 @@ impl PairMatrixReport {
         mut results: Vec<ProtoProbeResult>,
     ) -> Self {
         ensure_full_carrier_coverage(&mut results);
+        // Real-path passes first, loopback echoes below them (however fast), then
+        // blocked/not-tested: a 1.7 ms loopback row must never sit at #1.
         results.sort_by(|a, b| {
-            b.reachable
-                .cmp(&a.reachable)
+            b.real_reachable()
+                .cmp(&a.real_reachable())
+                .then(b.reachable.cmp(&a.reachable))
                 .then(b.score.total_cmp(&a.score))
                 .then(a.rtt_ms.total_cmp(&b.rtt_ms))
         });
 
         // Always prefer directly dialable tunnel protocols for auto-setup winners.
+        // Loopback echo rows are never eligible (see is_loopback_echo).
         let best_primary = results
             .iter()
-            .find(|r| r.reachable && r.dialable)
-            .or_else(|| results.iter().find(|r| r.reachable))
+            .find(|r| r.real_reachable() && r.dialable)
+            .or_else(|| results.iter().find(|r| r.real_reachable()))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "auto".to_string());
 
@@ -490,9 +534,9 @@ impl PairMatrixReport {
 
         let best_failover = results
             .iter()
-            .find(|r| r.reachable && r.dialable && r.name != best_primary && r.family != primary_fam)
-            .or_else(|| results.iter().find(|r| r.reachable && r.dialable && r.name != best_primary))
-            .or_else(|| results.iter().find(|r| r.reachable && r.name != best_primary))
+            .find(|r| r.real_reachable() && r.dialable && r.name != best_primary && r.family != primary_fam)
+            .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable && r.name != best_primary))
+            .or_else(|| results.iter().find(|r| r.real_reachable() && r.name != best_primary))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "badsaba".to_string());
 
@@ -505,8 +549,8 @@ impl PairMatrixReport {
         };
         let best_harsh = results
             .iter()
-            .find(|r| r.reachable && r.dialable && is_harsh_carrier(&r.name))
-            .or_else(|| results.iter().find(|r| r.reachable && r.dialable))
+            .find(|r| r.real_reachable() && r.dialable && is_harsh_carrier(&r.name))
+            .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable))
             .map(|r| r.name.clone())
             .unwrap_or_else(|| "sangar".to_string());
 
@@ -519,31 +563,31 @@ impl PairMatrixReport {
 
         let tcp_family_up = results
             .iter()
-            .any(|r| r.reachable && matches!(r.name.as_str(), "tcp" | "tcp+camo" | "ws" | "wss" | "ktunnel" | "sangar"));
+            .any(|r| r.real_reachable() && matches!(r.name.as_str(), "tcp" | "tcp+camo" | "ws" | "wss" | "ktunnel" | "sangar"));
         let udp_fast_up = results
             .iter()
-            .any(|r| r.reachable && matches!(r.name.as_str(), "udp" | "sbsx" | "sbsx+morph" | "zalzal" | "shabnam" | "sarab" | "fnt"));
+            .any(|r| r.real_reachable() && matches!(r.name.as_str(), "udp" | "sbsx" | "sbsx+morph" | "zalzal" | "shabnam" | "sarab" | "fnt"));
         let dns_up = results
             .iter()
-            .any(|r| r.reachable && matches!(r.name.as_str(), "badsaba" | "beacon"));
-        let any_up = results.iter().any(|r| r.reachable);
+            .any(|r| r.real_reachable() && matches!(r.name.as_str(), "badsaba" | "beacon"));
+        let any_up = results.iter().any(|r| r.real_reachable());
 
         // In wartime / blackout scenarios (or when normal TCP+UDP fail), prioritize BADSABA (DNS) first!
         let best_wartime = if !tcp_family_up && !udp_fast_up {
             results
                 .iter()
-                .find(|r| r.reachable && r.name == "badsaba")
-                .or_else(|| results.iter().find(|r| r.reachable && r.tier == "WARTIME" && r.dialable))
-                .or_else(|| results.iter().find(|r| r.reachable && r.dialable))
-                .or_else(|| results.iter().find(|r| r.reachable))
+                .find(|r| r.real_reachable() && r.name == "badsaba")
+                .or_else(|| results.iter().find(|r| r.real_reachable() && r.tier == "WARTIME" && r.dialable))
+                .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable))
+                .or_else(|| results.iter().find(|r| r.real_reachable()))
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| "badsaba".to_string())
         } else {
             results
                 .iter()
-                .find(|r| r.reachable && r.tier == "WARTIME" && r.dialable)
-                .or_else(|| results.iter().find(|r| r.reachable && r.dialable && is_wartime_carrier(&r.name)))
-                .or_else(|| results.iter().find(|r| r.reachable && r.dialable))
+                .find(|r| r.real_reachable() && r.tier == "WARTIME" && r.dialable)
+                .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable && is_wartime_carrier(&r.name)))
+                .or_else(|| results.iter().find(|r| r.real_reachable() && r.dialable))
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| "badsaba".to_string())
         };
@@ -556,10 +600,10 @@ impl PairMatrixReport {
         let sbsx_plain = results.iter().find(|r| r.name == "sbsx");
         let sbsx_morph = results.iter().find(|r| r.name == "sbsx+morph");
         let avg_loss = {
-            let ok: Vec<f64> = results.iter().filter(|r| r.reachable).map(|r| r.loss_pct).collect();
+            let ok: Vec<f64> = results.iter().filter(|r| r.real_reachable()).map(|r| r.loss_pct).collect();
             if ok.is_empty() { 100.0 } else { ok.iter().sum::<f64>() / ok.len() as f64 }
         };
-        let blocked_cnt = results.iter().filter(|r| !r.reachable && r.name != "ssh").count();
+        let blocked_cnt = results.iter().filter(|r| !r.reachable && r.verdict != "NOT_TESTED" && r.name != "ssh").count();
 
         let network_assessment = if !any_up {
             "TOTAL BLACKOUT (0 PASS — USE BRIDGE OR BADSABA VIA DOMESTIC DNS RESOLVER)"
@@ -590,7 +634,7 @@ impl PairMatrixReport {
             "wisp"
         };
         let recommended_auto_vanguard = if results.iter().any(|r| {
-            r.reachable && matches!(r.name.as_str(), "zalzal" | "shabnam" | "sarab" | "sangar")
+            r.real_reachable() && matches!(r.name.as_str(), "zalzal" | "shabnam" | "sarab" | "sangar")
         }) {
             "on"
         } else {
@@ -650,13 +694,16 @@ impl PairMatrixReport {
                 "-".into()
             };
             let tun_s = if r.dialable { "YES" } else { "probe" };
-            let badge = if i == 0 && r.reachable && r.dialable {
+            let badge = if r.is_loopback_echo() && r.reachable {
+                "LOOPBACK"
+            } else if r.real_reachable() && r.name == self.best_primary {
                 "BEST #1"
-            } else if r.reachable && r.name == self.best_wartime && r.tier == "WARTIME" {
+            } else if r.real_reachable() && r.name == self.best_wartime && r.tier == "WARTIME" {
                 "SURVIVOR"
             } else {
                 r.verdict
             };
+            let _ = i;
             out.push_str(&format!(
                 "  {:<2} {:<24} {:<8} {:<6} {:<14} {:<7} {:<6} {:<8} {:<8} {:<8} {:<8} {:<12} {:>5.1} {}\n",
                 i + 1,
@@ -675,17 +722,47 @@ impl PairMatrixReport {
                 r.note
             ));
         }
-        let pass_dial = self.results.iter().filter(|r| r.reachable && r.dialable).count();
-        let tot_dial = self.results.iter().filter(|r| r.dialable).count();
-        let pass_war = self.results.iter().filter(|r| r.reachable && r.tier == "WARTIME").count();
-        let tot_war = self.results.iter().filter(|r| r.tier == "WARTIME").count();
+        let pass_dial = self.results.iter().filter(|r| r.real_reachable() && r.dialable).count();
+        let loopback_cnt = self.results.iter().filter(|r| r.reachable && r.is_loopback_echo()).count();
+        let tested_dial = self
+            .results
+            .iter()
+            .filter(|r| r.dialable && r.verdict != "NOT_TESTED")
+            .count();
+        let pass_war = self.results.iter().filter(|r| r.real_reachable() && r.tier == "WARTIME").count();
+        let tot_war = self
+            .results
+            .iter()
+            .filter(|r| r.tier == "WARTIME" && r.verdict != "NOT_TESTED")
+            .count();
+        let n_tested = self.results.iter().filter(|r| r.verdict != "NOT_TESTED").count();
+        let n_pass = self.results.iter().filter(|r| r.real_reachable()).count();
+        let n_blocked = self
+            .results
+            .iter()
+            .filter(|r| !r.reachable && r.verdict != "NOT_TESTED")
+            .count();
+        let n_untested = self.results.len() - n_tested;
+        let why = |name: &str| -> String {
+            match self.results.iter().find(|r| r.name == name && r.real_reachable()) {
+                Some(r) => format!(
+                    "score {:.1}, rtt {:.1}ms, loss {:.0}%, family {}",
+                    r.score, r.rtt_ms, r.loss_pct, r.family
+                ),
+                None => "no method passed this category".to_string(),
+            }
+        };
         out.push_str("--------------------------------------------------------------------------------------------------------\n");
         out.push_str(&format!("  [NETWORK ASSESSMENT]     {}\n", self.network_assessment));
-        out.push_str(&format!("  [TUNNEL SUMMARY]         {pass_dial}/{tot_dial} dialable tunnels PASSED  |  {pass_war}/{tot_war} wartime/DNS checks PASSED\n"));
-        out.push_str(&format!("  [WINNER #1 PRIMARY]      {}  (best everyday dialable tunnel)\n", self.best_primary));
-        out.push_str(&format!("  [WINNER #2 FAILOVER]     {}  (orthogonal transport family for Autopilot)\n", self.best_failover));
-        out.push_str(&format!("  [BEST HARSH / ANTI-DPI]  {}  (strongest under DPI / burst loss / guillotine)\n", self.best_harsh));
-        out.push_str(&format!("  [WARTIME / BLACKOUT]     {}  (use when normal internet is cut or whitelisted)\n", self.best_wartime));
+        out.push_str(&format!(
+            "  [COVERAGE]               {} methods listed: {n_tested} tested ({n_pass} passed on the real path, {loopback_cnt} loopback-only, {n_blocked} blocked), {n_untested} not tested (reason per row below)\n",
+            self.results.len()
+        ));
+        out.push_str(&format!("  [TUNNEL SUMMARY]         {pass_dial}/{tested_dial} tested dialable tunnels PASSED  |  {pass_war}/{tot_war} tested wartime/DNS checks PASSED\n"));
+        out.push_str(&format!("  [WINNER #1 PRIMARY]      {}  ({})\n", self.best_primary, why(&self.best_primary)));
+        out.push_str(&format!("  [WINNER #2 FAILOVER]     {}  ({})\n", self.best_failover, why(&self.best_failover)));
+        out.push_str(&format!("  [BEST HARSH / ANTI-DPI]  {}  ({})\n", self.best_harsh, why(&self.best_harsh)));
+        out.push_str(&format!("  [WARTIME / BLACKOUT]     {}  ({})\n", self.best_wartime, why(&self.best_wartime)));
         out.push_str(&format!(
             "  [AUTO-SETUP HINT]        MORPH={} | SBSX={} | AUTO_VANGUARD={} | BADSABA_DNS={}\n",
             self.recommended_morph,
@@ -696,16 +773,48 @@ impl PairMatrixReport {
         if self.pmtu_blackhole {
             out.push_str("  [PMTU WARNING]           Large packets (>1200B) dropped while small packets pass! Keep MTU <= 960B.\n");
         }
+        // Every rejected method with its reason, grouped: tested-and-blocked
+        // (filtering evidence) vs not-tested (missing setup, with the fix).
+        let blocked: Vec<&ProtoProbeResult> = self
+            .results
+            .iter()
+            .filter(|r| !r.reachable && r.verdict != "NOT_TESTED")
+            .collect();
+        if !blocked.is_empty() {
+            out.push_str("  [BLOCKED - tested, did not pass]\n");
+            for r in blocked {
+                out.push_str(&format!("    - {:<24} {}\n", r.name, r.note));
+            }
+        }
+        let untested: Vec<&ProtoProbeResult> = self
+            .results
+            .iter()
+            .filter(|r| r.verdict == "NOT_TESTED")
+            .collect();
+        if !untested.is_empty() {
+            out.push_str("  [NOT TESTED - not exercised in this run, and how to test]\n");
+            for r in untested {
+                out.push_str(&format!("    - {:<24} {}\n", r.name, r.note));
+            }
+        }
         out.push_str("========================================================================================================\n");
         out
     }
 
     pub fn to_env_text(&self) -> String {
         format!(
-            "PAIR_HOST={}\nPAIR_BASE_PORT={}\nPAIR_MODE={}\nBEST_PRIMARY_CARRIER={}\nBEST_FAILOVER_CARRIER={}\nBEST_HARSH_CARRIER={}\nBEST_WARTIME_CARRIER={}\nPMTU_BLACKHOLE={}\nRECOMMENDED_MORPH={}\nRECOMMENDED_SBSX_PROFILE={}\nRECOMMENDED_AUTO_VANGUARD={}\nRECOMMENDED_BADSABA_FALLBACK={}\nNETWORK_ASSESSMENT=\"{}\"\n",
+            "PAIR_HOST={}\nPAIR_BASE_PORT={}\nPAIR_MODE={}\nPAIR_METHODS_TOTAL={}\nPAIR_TESTED_COUNT={}\nPAIR_PASSED_COUNT={}\nPAIR_BLOCKED_COUNT={}\nPAIR_NOT_TESTED_COUNT={}\nBEST_PRIMARY_CARRIER={}\nBEST_FAILOVER_CARRIER={}\nBEST_HARSH_CARRIER={}\nBEST_WARTIME_CARRIER={}\nPMTU_BLACKHOLE={}\nRECOMMENDED_MORPH={}\nRECOMMENDED_SBSX_PROFILE={}\nRECOMMENDED_AUTO_VANGUARD={}\nRECOMMENDED_BADSABA_FALLBACK={}\nNETWORK_ASSESSMENT=\"{}\"\n",
             self.host,
             self.base_port,
             self.mode.as_str(),
+            self.results.len(),
+            self.results.iter().filter(|r| r.verdict != "NOT_TESTED").count(),
+            self.results.iter().filter(|r| r.real_reachable()).count(),
+            self.results
+                .iter()
+                .filter(|r| !r.reachable && r.verdict != "NOT_TESTED")
+                .count(),
+            self.results.iter().filter(|r| r.verdict == "NOT_TESTED").count(),
             self.best_primary,
             self.best_failover,
             self.best_harsh,
@@ -723,7 +832,11 @@ impl PairMatrixReport {
     pub fn seed_intelligence(&self) {
         let reg = TransportRegistry::global();
         for r in &self.results {
-            if !r.dialable {
+            // NOT_TESTED rows carry no measurement; seeding them as failures
+            // used to punish carriers (gost, relays, IPv6) that never ran.
+            // Loopback echoes carry no path information: seeding them recorded a
+            // 1.7 ms "win" for peygham/nafas/sadaf/tufan on every pair-test.
+            if !r.dialable || r.verdict == "NOT_TESTED" || r.is_loopback_echo() {
                 continue;
             }
             let loss_pm = (r.loss_pct * 10.0).round().clamp(0.0, 1000.0) as u16;
@@ -770,7 +883,9 @@ impl PairMatrixReport {
             ..Default::default()
         };
         for r in &self.results {
-            if !r.dialable {
+            // Loopback echoes carry no path information: seeding them recorded a
+            // 1.7 ms "win" for peygham/nafas/sadaf/tufan on every pair-test.
+            if !r.dialable || r.verdict == "NOT_TESTED" || r.is_loopback_echo() {
                 continue;
             }
             let key = match r.name.as_str() {
@@ -1322,6 +1437,8 @@ async fn resolve_target(host: &str, port: u16) -> Result<SocketAddr> {
 }
 
 
+/// A method that WAS probed and failed. Verdict is BLOCKED (not NOT_TESTED):
+/// conflating the two hid real filtering behind "not tested" rows.
 fn blocked_result(name: &str, family_key: &str, tier: &'static str, dialable: bool, note: String) -> ProtoProbeResult {
     ProtoProbeResult {
         name: name.into(),
@@ -1332,6 +1449,27 @@ fn blocked_result(name: &str, family_key: &str, tier: &'static str, dialable: bo
         sent: 1,
         received: 0,
         loss_pct: 100.0,
+        rtt_ms: 0.0,
+        jitter_ms: 0.0,
+        throughput_mbps: 0.0,
+        score: 0.0,
+        verdict: "BLOCKED",
+        note,
+    }
+}
+
+/// A method that could not be probed in this run at all (missing relay,
+/// IPv4-only link, local setup limit). `note` must say why and how to test it.
+fn not_tested_result(name: &str, family_key: &str, tier: &'static str, dialable: bool, note: String) -> ProtoProbeResult {
+    ProtoProbeResult {
+        name: name.into(),
+        family: transport_family(family_key),
+        tier,
+        dialable,
+        reachable: false,
+        sent: 0,
+        received: 0,
+        loss_pct: 0.0,
         rtt_ms: 0.0,
         jitter_ms: 0.0,
         throughput_mbps: 0.0,
@@ -1393,7 +1531,7 @@ where
     let loss = 100.0 * (1.0 - ok as f64 / ROUNDS as f64);
     let (rtt, jit) = rtt_stats(&rtts);
     let mbps = if ok > 0 { (ok * PAYLOAD_LEN * 2 * 8) as f64 / (elapsed * 1_000_000.0) } else { 0.0 };
-    let (score, verdict) = compute_proto_score(ok > 0, loss, rtt, jit, mbps, 0.0);
+    let (score, _verdict) = compute_proto_score(ok > 0, loss, rtt, jit, mbps, 0.0);
     ProtoProbeResult {
         name: name.into(),
         family: transport_family(family_key),
@@ -1407,19 +1545,25 @@ where
         jitter_ms: jit,
         throughput_mbps: mbps,
         score,
-        verdict,
-        note: if ok > 0 { note_ok.into() } else { "no full round trips; check listener + credentials".into() },
+        // This probe only ever talks to a listener on this host: label it LOOPBACK
+        // so it can never be crowned winner/failover on its ~1 ms echo RTT.
+        verdict: if ok > 0 { "LOOPBACK" } else { "BLOCKED" },
+        note: if ok > 0 {
+            format!("[loopback-only: local echo, NOT measured on the real path, never a winner] {note_ok}")
+        } else {
+            "no full round trips; check listener + credentials".into()
+        },
     }
 }
 
 async fn probe_sadaf() -> ProtoProbeResult {
     let name = "sadaf";
-    let Some(port) = free_tcp_port().await else { return blocked_result(name, name, "HARSH", true, "no local test port".into()); };
+    let Some(port) = free_tcp_port().await else { return not_tested_result(name, name, "HARSH", true, "could not allocate a local test port on this server; re-run the test".into()); };
     let addr = format!("127.0.0.1:{port}");
     let secret = b"peyvand-pair-sadaf-test".to_vec();
     let listener = match crate::sadaf::SadafCarrierListener::bind(&addr, secret.clone()).await {
         Ok(l) => l,
-        Err(e) => return blocked_result(name, name, "HARSH", true, format!("local listener: {e}")),
+        Err(e) => return not_tested_result(name, name, "HARSH", true, format!("local test listener failed on this server ({e}); method itself was not exercised")),
     };
     let server = tokio::spawn(async move {
         let Some((mut stream, _)) = listener.accept().await else { return; };
@@ -1442,9 +1586,9 @@ async fn probe_nafas() -> ProtoProbeResult {
     let name = "nafas";
     let listener = match crate::nafas::NafasCarrierListener::bind("127.0.0.1:0", b"peyvand-pair-nafas-test".to_vec()).await {
         Ok(l) => l,
-        Err(e) => return blocked_result(name, name, "HARSH", true, format!("local listener: {e}")),
+        Err(e) => return not_tested_result(name, name, "HARSH", true, format!("local test listener failed on this server ({e}); method itself was not exercised")),
     };
-    let addr = match listener.local_addr() { Ok(a) => a, Err(e) => return blocked_result(name, name, "HARSH", true, format!("local addr: {e}")) };
+    let addr = match listener.local_addr() { Ok(a) => a, Err(e) => return not_tested_result(name, name, "HARSH", true, format!("local test listener failed on this server ({e}); method itself was not exercised")) };
     let server = tokio::spawn(async move {
         let Some((mut stream, _)) = listener.accept().await else { return; };
         let mut buf = vec![0u8; 2048];
@@ -1467,7 +1611,7 @@ async fn probe_tufan() -> ProtoProbeResult {
     let secret = b"peyvand-pair-tufan-test".to_vec();
     let listener = match crate::tufan::TufanCarrierListener::bind("127.0.0.1:0", secret.clone()).await {
         Ok(l) => l,
-        Err(e) => return blocked_result(name, name, "HARSH", true, format!("local listener: {e}")),
+        Err(e) => return not_tested_result(name, name, "HARSH", true, format!("local test listener failed on this server ({e}); method itself was not exercised")),
     };
     let addr = listener.local_addr();
     let server = tokio::spawn(async move {
@@ -1490,12 +1634,12 @@ async fn probe_tufan() -> ProtoProbeResult {
 
 async fn probe_peygham() -> ProtoProbeResult {
     let name = "peygham";
-    let Some(port) = free_tcp_port().await else { return blocked_result(name, name, "WARTIME", true, "no local test port".into()); };
+    let Some(port) = free_tcp_port().await else { return not_tested_result(name, name, "WARTIME", true, "could not allocate a local test port on this server; re-run the test".into()); };
     let addr = format!("127.0.0.1:{port}");
     let secret = b"peyvand-pair-peygham-test".to_vec();
     let listener = match crate::peygham::PeyghamCarrierListener::bind(&addr, secret.clone()).await {
         Ok(l) => l,
-        Err(e) => return blocked_result(name, name, "WARTIME", true, format!("local listener: {e}")),
+        Err(e) => return not_tested_result(name, name, "WARTIME", true, format!("local test listener failed on this server ({e}); method itself was not exercised")),
     };
     let server = tokio::spawn(async move {
         let Some((mut stream, _)) = listener.accept().await else { return; };
@@ -1541,16 +1685,11 @@ async fn probe_spoof(addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
 
 async fn probe_gost(addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
     let name = "gost";
-    let family = transport_family(name);
-    let mut rtts = Vec::new();
-    let mut ok = 0usize;
-    let mut err_note = String::new();
     let relay = std::env::var("PEYVAND_GOST_TEST_RELAY").ok()
         .or_else(|| std::env::var("PEYVAND_GOST_RELAY_ADDRS").ok().and_then(|v| v.split(|c| c == ',' || c == ' ').find(|s| !s.is_empty()).map(|s| s.to_string())))
         .unwrap_or_default();
     if relay.is_empty() {
-        return blocked_result(name, name, "HARSH", true,
-            "no Gost relay configured for Connection Test; set PEYVAND_GOST_TEST_RELAY=gost://RELAY or PEYVAND_GOST_RELAY_ADDRS".into());
+        return not_tested_result(name, name, "HARSH", true, not_tested_reason("gost", true));
     }
     let target = std::env::var("PEYVAND_GOST_TEST_TARGET").unwrap_or_else(|_| addr.to_string());
     let uri = if relay.contains("://") {
@@ -1559,26 +1698,66 @@ async fn probe_gost(addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
     } else {
         format!("gost://{relay}?target={target}")
     };
-    let secret = token.to_vec();
-    let mut stream = match timeout(Duration::from_secs(8), crate::gost_transport::connect_gost(&uri, &secret, Duration::from_secs(5))).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return blocked_result(name, name, "HARSH", true, format!("gost connect: {e}")),
-        Err(_) => return blocked_result(name, name, "HARSH", true, "gost connect timeout".into()),
-    };
+    probe_gost_uri(name, &uri, token).await
+}
+
+/// Real relay probe: fresh relay connection per authenticated echo (the pair
+/// responder answers exactly one KTCP per connection, so reusing one stream
+/// for 3 echoes fabricated 67% loss on a healthy relay).
+async fn probe_gost_uri(name: &str, uri: &str, token: [u8; 16]) -> ProtoProbeResult {
+    let family = transport_family(name);
+    let mut rtts = Vec::new();
+    let mut ok = 0usize;
+    let mut err_note = String::new();
     for _ in 0..3 {
         let t0 = Instant::now();
+        let dial = async {
+            if uri.starts_with("gost://") {
+                crate::gost_transport::connect_gost(uri, &token, Duration::from_secs(5)).await
+            } else {
+                crate::gost_transport::connect(uri, &token, Duration::from_secs(5)).await
+            }
+        };
+        let mut stream = match timeout(Duration::from_secs(8), dial)
+        .await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                err_note = format!("gost connect: {e}");
+                break;
+            }
+            Err(_) => {
+                err_note = "gost connect timeout".into();
+                break;
+            }
+        };
         let nonce = rand_bytes::<16>();
         let tag = mac16(&token, b"tcp", &nonce);
         let mut req = Vec::with_capacity(36);
         req.extend_from_slice(b"KTCP");
         req.extend_from_slice(&nonce);
         req.extend_from_slice(&tag);
-        if timeout(TCP_TIMEOUT, stream.write_all(&req)).await.is_err() { err_note="write blocked".into(); break; }
+        if timeout(TCP_TIMEOUT, stream.write_all(&req)).await.is_err() {
+            err_note = "write blocked".into();
+            break;
+        }
         let mut rep = [0u8; 20];
         match timeout(TCP_TIMEOUT, stream.read_exact(&mut rep)).await {
-            Ok(Ok(_n)) if &rep[0..4] == b"KTOK" && ct_eq(&rep[4..20], &mac16(&token, b"tcp-ok", &nonce)) => { rtts.push(t0.elapsed().as_secs_f64() * 1000.0); ok += 1; }
-            _ => { err_note = "no authenticated echo through Gost relay".into(); break; }
+            Ok(Ok(_n))
+                if &rep[0..4] == b"KTOK"
+                    && ct_eq(&rep[4..20], &mac16(&token, b"tcp-ok", &nonce)) =>
+            {
+                rtts.push(t0.elapsed().as_secs_f64() * 1000.0);
+                ok += 1;
+            }
+            _ => {
+                err_note = "no authenticated echo through Gost relay".into();
+                break;
+            }
         }
+    }
+    if ok == 0 {
+        return blocked_result(name, name, "HARSH", true, err_note);
     }
     let loss = 100.0 * (1.0 - ok as f64 / 3.0);
     let (rtt, jit) = rtt_stats(&rtts);
@@ -1598,6 +1777,118 @@ async fn probe_gost(addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
         score,
         verdict,
         note: if ok > 0 { "Gost relay + target authenticated echo OK".into() } else if err_note.is_empty() { "Gost relay/target blocked".into() } else { err_note },
+    }
+}
+
+/// Finds a configured relay URI for `transport` in a space/comma separated env list.
+fn relay_uri_from_env(env_key: &str, transport: &str) -> Option<String> {
+    relay_uri_from_list(&std::env::var(env_key).ok()?, transport)
+}
+
+fn relay_uri_from_list(raw: &str, transport: &str) -> Option<String> {
+    let prefix = format!("{transport}://");
+    raw.split(|c| c == ',' || c == ' ')
+        .map(|x| x.trim())
+        .find(|x| x.starts_with(&prefix))
+        .map(|x| x.to_string())
+}
+
+/// Host:port part of a relay URI (`scheme://[v6]:port?query` -> `[v6]:port`).
+fn uri_host_port(uri: &str) -> Option<String> {
+    let rest = uri.split_once("://")?.1;
+    let host_port = rest.split(['/', '?']).next()?.trim();
+    if host_port.is_empty() {
+        None
+    } else {
+        Some(host_port.to_string())
+    }
+}
+
+/// Honest relay-method probe. Previously every Peyvand-Gost-relay and FRP row
+/// was a plain TCP echo to the pair responder relabelled as that relay method,
+/// so all 14 "passed" whenever TCP passed, deployed or not. Now: with a
+/// configured relay endpoint we probe that endpoint; without one the row is
+/// NOT_TESTED with the exact reason and how to enable it.
+async fn probe_relay_method(transport: &'static str, env_key: &str, addr: SocketAddr, token: [u8; 16]) -> ProtoProbeResult {
+    let Some(uri) = relay_uri_from_env(env_key, transport) else {
+        return not_tested_result(transport, transport, "HARSH", true, not_tested_reason(transport, true));
+    };
+    // Gost relays get a REAL probe through the relay to the pair responder
+    // (auth + data). A bare TCP connect to the endpoint is wrong for the
+    // UDP-based transports (kcp/quic: connection-refused on a healthy relay)
+    // and proves nothing about auth for the TCP ones.
+    if crate::gost_transport::scheme_of(&uri).is_some() {
+        let sep = if uri.contains('?') { '&' } else { '?' };
+        let full = if uri.contains("target=") {
+            uri.clone()
+        } else {
+            format!("{uri}{sep}target={addr}")
+        };
+        return probe_gost_uri(transport, &full, token).await;
+    }
+    let Some(host_port) = uri_host_port(&uri) else {
+        return not_tested_result(
+            transport,
+            transport,
+            "HARSH",
+            true,
+            format!("configured {env_key} entry for {transport} has no host:port: {uri}"),
+        );
+    };
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) => (h.trim_matches(['[', ']']).to_string(), p.parse::<u16>().unwrap_or(443)),
+        None => (host_port.clone(), 443),
+    };
+    let target = match resolve_target(&host, port).await {
+        Ok(a) => a,
+        Err(e) => {
+            return blocked_result(
+                transport,
+                transport,
+                "HARSH",
+                true,
+                format!("relay endpoint {host_port} does not resolve: {e}"),
+            )
+        }
+    };
+    let t0 = Instant::now();
+    match timeout(TCP_TIMEOUT, TcpStream::connect(target)).await {
+        Ok(Ok(_s)) => {
+            let rtt = t0.elapsed().as_secs_f64() * 1000.0;
+            let (score, verdict) = compute_proto_score(true, 0.0, rtt, 0.0, 0.0, 3.8);
+            ProtoProbeResult {
+                name: transport.into(),
+                family: transport_family(transport),
+                tier: "HARSH",
+                dialable: true,
+                reachable: true,
+                sent: 1,
+                received: 1,
+                loss_pct: 0.0,
+                rtt_ms: rtt,
+                jitter_ms: 0.0,
+                throughput_mbps: 0.0,
+                score,
+                verdict,
+                note: format!(
+                    "relay endpoint {host_port} accepts TCP; full relay auth/data path is exercised by Auto-Setup auto-probe"
+                ),
+            }
+        }
+        Ok(Err(e)) => blocked_result(
+            transport,
+            transport,
+            "HARSH",
+            true,
+            format!("relay endpoint {host_port} refused/unreachable: {e}"),
+        ),
+        Err(_) => blocked_result(
+            transport,
+            transport,
+            "HARSH",
+            true,
+            format!("relay endpoint {host_port} connect timeout (filtered or relay down)"),
+        ),
     }
 }
 
@@ -2108,15 +2399,15 @@ where
             tier,
             dialable,
             reachable: false,
-            sent: count,
+            sent: 0,
             received: 0,
-            loss_pct: 100.0,
+            loss_pct: 0.0,
             rtt_ms: 0.0,
             jitter_ms: 0.0,
             throughput_mbps: 0.0,
             score: 0.0,
-            verdict: "BLOCKED",
-            note: "local udp bind failed".into(),
+            verdict: "NOT_TESTED",
+            note: "local UDP socket bind failed on this server; method itself was not exercised".into(),
         };
     };
     let mut rtts = Vec::new();
@@ -2481,22 +2772,15 @@ pub async fn run_pair_client_with_opts(
         );
     }
 
-    // --- External Relay Carriers: Peyvand-Gost + Advanced FRP (every method tested) ---
+    // --- External Relay Carriers: Peyvand-Gost + Advanced FRP ---
+    // Each method is probed at its configured relay endpoint; methods with no
+    // deployed/configured relay are NOT_TESTED with the reason (never a plain
+    // TCP echo relabelled as the relay method).
     for t in crate::gost_engine::PEYVAND_GOST_RELAY_TRANSPORTS {
-        push_res(
-            probe_tcp_variant(
-                tcp_addr, tok, t, t, "HARSH", true,
-                "TCP echo through relay when relay server forwards here; rendered relay config tested when deployed",
-            ).await,
-        );
+        push_res(probe_relay_method(t, "PEYVAND_GOST_RELAY_ADDRS", tcp_addr, tok).await);
     }
     for t in crate::engines::FRP_ADVANCED {
-        push_res(
-            probe_tcp_variant(
-                tcp_addr, tok, t, t, "HARSH", true,
-                "TCP echo through FRP when FRP relay forwards here; rendered FRP config tested when deployed",
-            ).await,
-        );
+        push_res(probe_relay_method(t, "FRP_ADVANCED_ADDRS", tcp_addr, tok).await);
     }
 
     // --- WARTIME / BLACKOUT / DNS SURVIVAL FAMILY ---
@@ -2580,6 +2864,53 @@ pub async fn run_pair_client_with_opts(
         )
         .await,
     );
+
+    // --- IPv6 methods ---
+    // With an IPv6 pair link, tcp6/udp6 are probed for real against the
+    // responder; with an IPv4 link they are NOT_TESTED with instructions.
+    // g6 (GRE+FRP) is never created by pair-test, so it always explains itself.
+    if tcp_addr.is_ipv6() {
+        push_res(
+            probe_tcp_variant(
+                tcp_addr, tok, "tcp6", "tcp6", "DAILY", true,
+                "TCP over IPv6 authenticated echo OK (IPv6 path open)",
+            )
+            .await,
+        );
+        let v6_nonces: Vec<[u8; 10]> = (0..probes)
+            .map(|i| {
+                let mut n = [0u8; 10];
+                n[0..2].copy_from_slice(&(i as u16).to_be_bytes());
+                n[2..10].copy_from_slice(&rand_bytes::<8>());
+                n
+            })
+            .collect();
+        push_res(
+            probe_udp_burst(
+                "udp6", "udp6", "DAILY", true, u0, probes, speed, 1.0,
+                "UDP over IPv6 datagrams OK (IPv6 path open)",
+                |i| {
+                    let n = v6_nonces[i];
+                    let mut p = Vec::with_capacity(30);
+                    p.extend_from_slice(b"KUDP");
+                    p.extend_from_slice(&n);
+                    p.extend_from_slice(&mac16(&tok, b"KUDP", &n));
+                    p
+                },
+                |i, r| {
+                    r.len() == 30
+                        && &r[0..4] == b"KUDP"
+                        && &r[4..14] == &v6_nonces[i]
+                        && ct_eq(&r[14..30], &mac16(&tok, b"udp-ok", &v6_nonces[i]))
+                },
+            )
+            .await,
+        );
+    } else {
+        push_res(not_tested_result("tcp6", "tcp6", "DAILY", true, not_tested_reason("tcp6", true)));
+        push_res(not_tested_result("udp6", "udp6", "DAILY", true, not_tested_reason("udp6", true)));
+    }
+    push_res(not_tested_result("g6", "g6", "HARSH", true, not_tested_reason("g6", true)));
 
     // Real SSH reachability check (for ssh:// & sshfwd fallback)
     push_res(probe_ssh_banner(&link.host, opts.ssh_port).await);
@@ -2718,13 +3049,40 @@ fn auto_probe_bonus(carrier: &str) -> f64 {
     }
 }
 
+/// True when a candidate URI points at this host itself. Such a row measures the
+/// loopback interface, not the path to the Exit, and must never win auto-setup
+/// or enter the ranked Exit pool.
+pub fn uri_is_loopback(uri: &str) -> bool {
+    let rest = uri.split("://").nth(1).unwrap_or(uri);
+    let host = rest
+        .split(['/', '?', ';'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("");
+    let host = if let Some(h) = host.strip_prefix('[') {
+        h.split(']').next().unwrap_or("")
+    } else {
+        host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host)
+    };
+    host == "127.0.0.1" || host.starts_with("127.") || host == "::1" || host.eq_ignore_ascii_case("localhost")
+}
+
+impl AutoProbeEntry {
+    pub fn real_reachable(&self) -> bool {
+        self.reachable && !uri_is_loopback(&self.uri)
+    }
+}
+
 impl AutoProbeReport {
     pub fn build(mut entries: Vec<AutoProbeEntry>) -> Self {
         entries.sort_by(|a, b| {
             let a_last = a.carrier == "badsaba";
             let b_last = b.carrier == "badsaba";
-            b.reachable
-                .cmp(&a.reachable)
+            b.real_reachable()
+                .cmp(&a.real_reachable())
+                .then(b.reachable.cmp(&a.reachable))
                 .then(a_last.cmp(&b_last))
                 .then(b.score.total_cmp(&a.score))
                 .then(b.handshake_stability_pct.total_cmp(&a.handshake_stability_pct))
@@ -2735,8 +3093,8 @@ impl AutoProbeReport {
 
         let primary = entries
             .iter()
-            .find(|e| e.reachable && e.carrier != "badsaba")
-            .or_else(|| entries.iter().find(|e| e.reachable));
+            .find(|e| e.real_reachable() && e.carrier != "badsaba")
+            .or_else(|| entries.iter().find(|e| e.real_reachable()));
 
         let best_primary_uri = primary
             .map(|e| e.uri.clone())
@@ -2749,9 +3107,9 @@ impl AutoProbeReport {
 
         let failover = entries
             .iter()
-            .find(|e| e.reachable && e.uri != best_primary_uri && e.family != primary_fam && e.carrier != "badsaba")
-            .or_else(|| entries.iter().find(|e| e.reachable && e.uri != best_primary_uri && e.family != primary_fam))
-            .or_else(|| entries.iter().find(|e| e.reachable && e.uri != best_primary_uri));
+            .find(|e| e.real_reachable() && e.uri != best_primary_uri && e.family != primary_fam && e.carrier != "badsaba")
+            .or_else(|| entries.iter().find(|e| e.real_reachable() && e.uri != best_primary_uri && e.family != primary_fam))
+            .or_else(|| entries.iter().find(|e| e.real_reachable() && e.uri != best_primary_uri));
 
         let best_failover_uri = failover.map(|e| e.uri.clone()).unwrap_or_default();
         let best_failover_carrier = failover
@@ -2760,16 +3118,16 @@ impl AutoProbeReport {
 
         let best_harsh_uri = entries
             .iter()
-            .find(|e| e.reachable && e.tier == "HARSH")
+            .find(|e| e.real_reachable() && e.tier == "HARSH")
             .or(primary)
             .map(|e| e.uri.clone())
             .unwrap_or_default();
 
         let best_wartime_uri = entries
             .iter()
-            .find(|e| e.reachable && e.carrier == "badsaba")
-            .or_else(|| entries.iter().find(|e| e.reachable && e.tier == "WARTIME"))
-            .or_else(|| entries.iter().find(|e| e.reachable && matches!(e.carrier.as_str(), "sangar" | "shabnam" | "sarab" | "wss")))
+            .find(|e| e.real_reachable() && e.carrier == "badsaba")
+            .or_else(|| entries.iter().find(|e| e.real_reachable() && e.tier == "WARTIME"))
+            .or_else(|| entries.iter().find(|e| e.real_reachable() && matches!(e.carrier.as_str(), "sangar" | "shabnam" | "sarab" | "wss")))
             .or(primary)
             .map(|e| e.uri.clone())
             .unwrap_or_default();
@@ -2788,30 +3146,33 @@ impl AutoProbeReport {
         push_unique(&mut ranked_pool_uris, &best_harsh_uri);
         // Include EVERY passing carrier (no 5-carrier cap) ordered from strongest to slowest.
         for e in &entries {
-            if e.reachable && e.carrier != "badsaba" {
+            if e.real_reachable() && e.carrier != "badsaba" {
                 push_unique(&mut ranked_pool_uris, &e.uri);
             }
         }
         // Keep wartime DNS survival right after fast carriers.
         for e in &entries {
-            if e.carrier == "badsaba" {
+            if e.carrier == "badsaba" && !uri_is_loopback(&e.uri) {
                 push_unique(&mut ranked_pool_uris, &e.uri);
             }
         }
         // Append remaining currently-blocked carriers at the tail (already marked in `st.failed`)
         // so Autopilot + Hot-Spares + Canary continuously monitor ALL methods and learn when routes reopen.
+        // Loopback candidates never enter the Exit pool: they point at this host.
         for e in &entries {
-            push_unique(&mut ranked_pool_uris, &e.uri);
+            if !uri_is_loopback(&e.uri) {
+                push_unique(&mut ranked_pool_uris, &e.uri);
+            }
         }
 
-        let ok_cnt = entries.iter().filter(|e| e.reachable).count();
+        let ok_cnt = entries.iter().filter(|e| e.real_reachable()).count();
         let fast_udp_ok = entries
             .iter()
-            .any(|e| e.reachable && matches!(e.carrier.as_str(), "sbsx" | "zalzal" | "shabnam" | "sarab" | "udp" | "fnt"));
+            .any(|e| e.real_reachable() && matches!(e.carrier.as_str(), "sbsx" | "zalzal" | "shabnam" | "sarab" | "udp" | "fnt"));
         let tcp_ok = entries
             .iter()
-            .any(|e| e.reachable && matches!(e.carrier.as_str(), "tcp" | "sangar" | "wss" | "ws" | "ktunnel"));
-        let dns_ok = entries.iter().any(|e| e.reachable && e.carrier == "badsaba");
+            .any(|e| e.real_reachable() && matches!(e.carrier.as_str(), "tcp" | "sangar" | "wss" | "ws" | "ktunnel"));
+        let dns_ok = entries.iter().any(|e| e.real_reachable() && e.carrier == "badsaba");
         let blocked_cnt = entries.len().saturating_sub(ok_cnt);
 
         let network_assessment = if ok_cnt == 0 {
@@ -2837,7 +3198,7 @@ impl AutoProbeReport {
             "wisp"
         };
         let recommended_auto_vanguard = if entries.iter().any(|e| {
-            e.reachable && matches!(e.carrier.as_str(), "zalzal" | "shabnam" | "sarab" | "sangar")
+            e.real_reachable() && matches!(e.carrier.as_str(), "zalzal" | "shabnam" | "sarab" | "sangar")
         }) {
             "on"
         } else {
@@ -2869,6 +3230,9 @@ impl AutoProbeReport {
         }
         let reg = TransportRegistry::global();
         for e in &self.entries {
+            if uri_is_loopback(&e.uri) {
+                continue;
+            }
             let rtt = if e.reachable { e.rtt_ms } else { 999.0 };
             let loss_pm = (e.loss_pct * 10.0).round().clamp(0.0, 1000.0) as u16;
             if let Some(kind) = CarrierKind::from_str(&e.carrier) {
@@ -2895,6 +3259,9 @@ impl AutoProbeReport {
             ..Default::default()
         };
         for e in &self.entries {
+            if uri_is_loopback(&e.uri) {
+                continue;
+            }
             if e.reachable {
                 let ttr = Duration::from_millis(e.rtt_ms.round().max(1.0) as u64);
                 st.record_win(&e.carrier, ttr);
@@ -2942,9 +3309,11 @@ impl AutoProbeReport {
             let loss_s = format!("{:.0}%", e.loss_pct);
             let rtt_s = if e.reachable { format!("{:.1}ms", e.rtt_ms) } else { "-".into() };
             let jit_s = if e.reachable { format!("{:.1}ms", e.jitter_ms) } else { "-".into() };
-            let badge = if e.reachable && e.uri == self.best_primary_uri {
+            let badge = if e.reachable && uri_is_loopback(&e.uri) {
+                "LOOPBACK"
+            } else if e.real_reachable() && e.uri == self.best_primary_uri {
                 "BEST #1"
-            } else if e.reachable && e.carrier == "badsaba" {
+            } else if e.real_reachable() && e.carrier == "badsaba" {
                 "SURVIVOR"
             } else {
                 e.verdict
@@ -2955,12 +3324,12 @@ impl AutoProbeReport {
                 i + 1, e.carrier, e.tier, e.family, loss_s, rtt_s, jit_s, badge, e.score, e.uri, e.note
             ));
         }
-        let ok_cnt = self.entries.iter().filter(|e| e.reachable).count();
+        let ok_cnt = self.entries.iter().filter(|e| e.real_reachable()).count();
         out.push_str("--------------------------------------------------------------------------------------------------------
 ");
         out.push_str(&format!("  [NETWORK ASSESSMENT]     {}
 ", self.network_assessment));
-        out.push_str(&format!("  [PASSED CARRIERS]        {}/{} verified end-to-end with Noise_IK
+        out.push_str(&format!("  [PASSED CARRIERS]        {}/{} verified end-to-end with Noise_IK (loopback rows excluded)
 ", ok_cnt, self.entries.len()));
         out.push_str(&format!("  [AUTO-SELECTED #1]       {}  ({})
 ", self.best_primary_carrier, self.best_primary_uri));
@@ -2985,7 +3354,7 @@ impl AutoProbeReport {
     }
 
     pub fn to_env_text(&self) -> String {
-        let ok_cnt = self.entries.iter().filter(|e| e.reachable).count();
+        let ok_cnt = self.entries.iter().filter(|e| e.real_reachable()).count();
         format!(
             "AUTO_PROBE_OK_COUNT={}\nAUTO_PROBE_TOTAL={}\nBEST_PRIMARY_CARRIER={}\nBEST_PRIMARY_URI=\"{}\"\nBEST_FAILOVER_CARRIER={}\nBEST_FAILOVER_URI=\"{}\"\nBEST_HARSH_URI=\"{}\"\nBEST_WARTIME_URI=\"{}\"\nBEST_EXIT_POOL=\"{}\"\nRECOMMENDED_MORPH={}\nRECOMMENDED_SBSX_PROFILE={}\nRECOMMENDED_AUTO_VANGUARD={}\nNETWORK_ASSESSMENT=\"{}\"\n",
             ok_cnt,
@@ -3206,7 +3575,7 @@ pub async fn run_auto_probe(
         } else if last_err.is_empty() {
             "unreachable".into()
         } else {
-            last_err.chars().take(48).collect()
+            last_err.chars().take(140).collect()
         };
         if ok > 0 {
             if mg.measured {
@@ -3326,12 +3695,30 @@ mod tests {
         let report = run_pair_client_with_opts(&link, &opts, None, None).await.unwrap();
         println!("{}", report.format_table());
         assert!(report.results.len() >= 23, "full matrix must not shrink");
+        // gost, every relay/FRP method and the IPv6 methods must be listed.
+        for must in ["gost", "tcp6", "udp6", "g6"] {
+            assert!(
+                report.results.iter().any(|r| r.name == must),
+                "matrix must list {must}"
+            );
+        }
+        for t in crate::gost_engine::PEYVAND_GOST_RELAY_TRANSPORTS {
+            assert!(report.results.iter().any(|r| r.name == *t), "matrix must list {t}");
+        }
+        for t in crate::engines::FRP_ADVANCED {
+            assert!(report.results.iter().any(|r| r.name == *t), "matrix must list {t}");
+        }
         for r in &report.results {
+            // Every rejected row explains itself; NOT_TESTED sent nothing.
+            if !r.reachable {
+                assert!(!r.note.trim().is_empty(), "{} rejected without a reason", r.name);
+            }
+            if r.verdict == "NOT_TESTED" {
+                assert_eq!(r.sent, 0, "{} NOT_TESTED but claims probes sent", r.name);
+                continue; // not exercised here (no relay / IPv4 link): reason asserted above
+            }
             if r.name == "ssh" {
                 continue; // sshd may not run on port 22 in CI containers
-            }
-            if r.name == "gost" && crate::gost_transport::find_binary_for_test().is_none() {
-                continue; // peyvand-gost binary/relay may not be installed in CI containers
             }
             if !r.dialable {
                 continue;
@@ -3386,4 +3773,139 @@ mod tests {
         assert_eq!(rep.ranked_pool_uris.last().map(|s| s.as_str()), Some("1.2.3.4:443"));
         assert!(rep.to_env_text().contains("BEST_PRIMARY_CARRIER=zalzal"));
     }
+
+    #[test]
+    fn not_tested_reasons_are_specific_and_actionable() {
+        for (name, needle) in [
+            ("gost", "PEYVAND_GOST_TEST_RELAY"),
+            ("peyvand-gost-relay-quic", "PEYVAND_GOST_RELAY_ADDRS"),
+            ("frp-kcp-turbo", "FRP_ADVANCED_ADDRS"),
+            ("tcp6", "IPv6"),
+            ("udp6", "IPv6"),
+            ("g6", "g6 doctor"),
+            ("wireguard", "LTM"),
+        ] {
+            let reason = not_tested_reason(name, true);
+            assert!(reason.contains(needle), "{name} reason must mention {needle}: {reason}");
+            assert!(reason.len() > 40, "{name} reason too vague: {reason}");
+        }
+    }
+
+    #[test]
+    fn relay_uri_parsing_finds_configured_method_only() {
+        let list = "peyvand-gost-relay-tls://1.2.3.4:443, peyvand-gost-relay-quic://[2001:db8::1]:8443?x=1";
+        assert_eq!(
+            relay_uri_from_list(list, "peyvand-gost-relay-quic").as_deref(),
+            Some("peyvand-gost-relay-quic://[2001:db8::1]:8443?x=1")
+        );
+        assert!(relay_uri_from_list(list, "peyvand-gost-relay-wss").is_none());
+        assert_eq!(uri_host_port("frp-quic://1.2.3.4:7000/path").as_deref(), Some("1.2.3.4:7000"));
+        assert_eq!(
+            uri_host_port("frp-quic://[2001:db8::1]:7000?y=2").as_deref(),
+            Some("[2001:db8::1]:7000")
+        );
+        assert!(uri_host_port("no-scheme").is_none());
+    }
+
+    #[test]
+    fn report_separates_blocked_from_not_tested_with_reasons() {
+        let mk = |name: &str, reachable: bool, verdict: &'static str, note: &str| ProtoProbeResult {
+            name: name.into(),
+            family: transport_family(name),
+            tier: "DAILY",
+            dialable: true,
+            reachable,
+            sent: if verdict == "NOT_TESTED" { 0 } else { 3 },
+            received: if reachable { 3 } else { 0 },
+            loss_pct: if reachable { 0.0 } else { 100.0 },
+            rtt_ms: if reachable { 40.0 } else { 0.0 },
+            jitter_ms: 1.0,
+            throughput_mbps: 0.0,
+            score: if reachable { 90.0 } else { 0.0 },
+            verdict,
+            note: note.into(),
+        };
+        let rep = PairMatrixReport::build(
+            "1.2.3.4".into(),
+            29440,
+            vec![
+                mk("udp", true, "STRONG", "ok"),
+                mk("wss", false, "BLOCKED", "RST during TLS handshake"),
+            ],
+        );
+        let table = rep.format_table();
+        assert!(table.contains("[COVERAGE]"), "{table}");
+        assert!(table.contains("[BLOCKED - tested, did not pass]"));
+        assert!(table.contains("RST during TLS handshake"));
+        assert!(table.contains("[NOT TESTED - not exercised in this run"));
+        // Coverage filler (gost/relays/IPv6) is present, untested, explained.
+        for name in ["gost", "tcp6", "g6"] {
+            let row = rep.results.iter().find(|r| r.name == name).unwrap();
+            assert_eq!(row.verdict, "NOT_TESTED");
+            assert_eq!(row.sent, 0);
+            assert!(!row.note.is_empty());
+        }
+        let env = rep.to_env_text();
+        assert!(env.contains("PAIR_BLOCKED_COUNT=1"), "{env}");
+        assert!(env.contains("PAIR_PASSED_COUNT=1"), "{env}");
+        assert!(env.contains("PAIR_NOT_TESTED_COUNT="), "{env}");
+        // Winner line carries the numbers behind the choice.
+        assert!(table.contains("[WINNER #1 PRIMARY]      udp  (score 90.0"), "{table}");
+    }
+
+    fn probe_row(name: &str, verdict: &'static str, note: &str, rtt: f64, score: f64) -> ProtoProbeResult {
+        ProtoProbeResult {
+            name: name.into(), family: "tcp-stream", tier: "DAILY", dialable: true,
+            reachable: true, sent: 8, received: 8, loss_pct: 0.0, rtt_ms: rtt,
+            jitter_ms: 0.1, throughput_mbps: 1.0, score, verdict, note: note.into(),
+        }
+    }
+
+    #[test]
+    fn loopback_echo_row_never_wins_pair_test() {
+        // Live shape: peygham loopback echo at 1.7 ms with the top score.
+        let results = vec![
+            probe_row("peygham", "LOOPBACK", "[loopback-only] CDN/H2 loopback", 1.7, 99.0),
+            probe_row("zalzal", "STRONG", "remote echo OK", 88.0, 88.7),
+            probe_row("tcp", "STRONG", "remote echo OK", 92.0, 85.0),
+        ];
+        let rep = PairMatrixReport::build("203.0.113.5".into(), 443, results);
+        assert_ne!(rep.best_primary, "peygham");
+        assert_ne!(rep.best_failover, "peygham");
+        assert_ne!(rep.best_harsh, "peygham");
+        assert_ne!(rep.best_wartime, "peygham");
+        // Sorted below every real-path pass and labelled in the table.
+        let pos = rep.results.iter().position(|r| r.name == "peygham").unwrap();
+        assert!(pos >= 2, "loopback row sorted at {pos}");
+        let table = rep.format_table();
+        assert!(table.contains("LOOPBACK"), "{table}");
+        assert!(table.contains("1 loopback-only"), "{table}");
+        // Old-style rows (loopback only in the note) are caught too.
+        let old = probe_row("nafas", "STRONG", "QUIC loopback + FEC", 1.0, 99.0);
+        assert!(old.is_loopback_echo() && !old.real_reachable());
+    }
+
+    #[test]
+    fn loopback_candidate_never_wins_auto_probe() {
+        assert!(uri_is_loopback("peygham://127.0.0.1:2087"));
+        assert!(uri_is_loopback("127.0.0.1:443"));
+        assert!(uri_is_loopback("ws://[::1]:2052"));
+        assert!(uri_is_loopback("sbsx://localhost:443"));
+        assert!(!uri_is_loopback("sbsx://203.0.113.5:443"));
+        assert!(!uri_is_loopback("203.0.113.5:443"));
+        let entry = |uri: &str, carrier: &str, rtt: f64, score: f64| AutoProbeEntry {
+            uri: uri.into(), carrier: carrier.into(), family: "tcp-stream", tier: "DAILY",
+            reachable: true, sent: 2, received: 2, loss_pct: 0.0, rtt_ms: rtt,
+            jitter_ms: 0.1, score, verdict: "STRONG", note: "ok".into(),
+            throughput_mbps: 1.0, handshake_stability_pct: 100.0, mini_goodput_measured: true,
+        };
+        let rep = AutoProbeReport::build(vec![
+            entry("peygham://127.0.0.1:2087", "peygham", 1.7, 99.0),
+            entry("203.0.113.5:443", "tcp", 92.0, 85.0),
+        ]);
+        assert_eq!(rep.best_primary_carrier, "tcp");
+        assert!(!rep.ranked_pool_uris.iter().any(|u| u.contains("127.0.0.1")), "{:?}", rep.ranked_pool_uris);
+        assert!(rep.format_table().contains("LOOPBACK"));
+    }
 }
+

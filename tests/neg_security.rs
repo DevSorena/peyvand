@@ -738,13 +738,12 @@ async fn neg_20_ktunnel_multiflow_faketls_roundtrip_and_tamper_rejection() {
         got
     });
 
-    // Wrong key handshake must never trigger session acceptance
+    // Wrong key handshake must never trigger session acceptance. Connect
+    // itself now verifies the peer (a ktunnel server stays silent after the
+    // hello; a rejecting/wrong peer closes), so it must fail right here.
     let bad_key = b"wrong-ktunnel-secret-key-32bytes".to_vec();
-    let mut bad_cli = ktunnel::connect(&addr.to_string(), &bad_key, 2, Duration::from_secs(2))
-        .await
-        .unwrap();
-    bad_cli.write_all(b"unauthenticated").await.unwrap();
-    drop(bad_cli);
+    let bad = ktunnel::connect(&addr.to_string(), &bad_key, 2, Duration::from_secs(2)).await;
+    assert!(bad.is_err(), "wrong-key ktunnel connect must be rejected");
 
     // Valid 8-flow FakeTLS-Mux client succeeds cleanly
     let mut cli = ktunnel::connect(&addr.to_string(), &key, 8, Duration::from_secs(3))

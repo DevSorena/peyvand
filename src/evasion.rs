@@ -11,8 +11,7 @@ use crate::util::rand_range;
 use std::io;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// Upper bound on pieces so a fragmented hello still completes within ~50 ms.
 const MAX_PIECES: usize = 10;
@@ -73,8 +72,7 @@ pub fn plan_deep(len: usize) -> Vec<usize> {
 
 /// Writes `data` as separate TCP segments of the given sizes (`TCP_NODELAY` + 1..=8 ms gaps).
 /// `sizes` must sum to `data.len()`.
-pub async fn write_planned(tcp: &mut TcpStream, data: &[u8], sizes: Vec<usize>) -> io::Result<()> {
-    let _ = tcp.set_nodelay(true);
+pub async fn write_planned<S: AsyncWrite + Unpin>(tcp: &mut S, data: &[u8], sizes: Vec<usize>) -> io::Result<()> {
     let last = sizes.len().saturating_sub(1);
     let mut off = 0usize;
     for (i, n) in sizes.into_iter().enumerate() {
@@ -94,7 +92,7 @@ pub async fn write_planned(tcp: &mut TcpStream, data: &[u8], sizes: Vec<usize>) 
 }
 
 /// Writes `data` as separate TCP segments (`TCP_NODELAY` + 1..=8 ms gaps between them).
-pub async fn write_fragmented(tcp: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+pub async fn write_fragmented<S: AsyncWrite + Unpin>(tcp: &mut S, data: &[u8]) -> io::Result<()> {
     let sizes = plan(data.len());
     write_planned(tcp, data, sizes).await
 }

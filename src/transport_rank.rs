@@ -5,7 +5,12 @@
 //! This module keeps a small in-memory table per `(exit address, carrier kind)`:
 //!
 //! * an EWMA of the success rate (fast-start: the first samples weigh more),
-//! * an EWMA of the connect RTT of successful dials,
+//! * an EWMA of the connect RTT of successful dials and of its jitter (mean absolute
+//!   deviation), so a fast-but-erratic carrier ranks below a steady one,
+//! * a consecutive-failure streak (each extra failure in a row costs more, so a carrier
+//!   that just died sinks immediately instead of after several dials),
+//! * post-handshake freeze strikes (`record_freeze`): a carrier that connects and then
+//!   stops moving data is penalised harder than one that merely fails to connect,
 //! * the time of the last failure.
 //!
 //! `order()` sorts the carriers by score. Nothing is ever excluded - the caller still tries every
@@ -50,6 +55,21 @@ impl Kind {
             Kind::Badsaba => "badsaba",
         }
     }
+
+    /// Transport family for diverse failover: carriers in one family tend to be
+    /// blocked by the same filter rule, so the fallback after a failure should
+    /// come from a different family when scores are close.
+    pub fn family(self) -> &'static str {
+        match self {
+            Kind::Udp | Kind::Ktunnel => "dgram",
+            Kind::Sbsx => "radio",
+            Kind::Zalzal => "entangled-rlnc",
+            Kind::Shabnam | Kind::Sarab => "asymmetric",
+            Kind::Sangar => "baton-tls",
+            Kind::Wss | Kind::Tcp => "tcp-stream",
+            Kind::Badsaba => "dns-covert",
+        }
+    }
 }
 
 /// Success-rate belief for a carrier we have no data about (score 70 of 100).
@@ -59,12 +79,28 @@ const FAIL_HALF_LIFE_SECS: f64 = 120.0;
 /// The success estimate drifts back to `PRIOR_OK` with a 5 minute half-life.
 const OK_HALF_LIFE_SECS: f64 = 300.0;
 const MAX_ENTRIES: usize = 512;
+/// Extra score penalty per consecutive failure beyond the first (capped).
+const STREAK_PENALTY: f64 = 8.0;
+const STREAK_PENALTY_CAP: u32 = 4;
+/// A freeze strike costs this much, halving every 10 minutes; strikes stack to 3.
+const FREEZE_PENALTY: f64 = 18.0;
+const FREEZE_HALF_LIFE_SECS: f64 = 600.0;
+/// Score points subtracted for each already-picked carrier of the same family
+/// when building a diverse failover order.
+const FAMILY_DIVERSITY_PENALTY: f64 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Stat {
     ok: f64,
     rtt_ms: f64,
+    /// EWMA of |rtt - rtt_ms| on successful dials (connect jitter).
+    jitter_ms: f64,
     last_fail: Option<Instant>,
+    /// Consecutive failures since the last success.
+    fail_streak: u32,
+    /// Post-handshake freezes seen (decays via `last_freeze` age, capped at 3).
+    freeze_strikes: u32,
+    last_freeze: Option<Instant>,
     updated: Instant,
     n: u32,
 }
@@ -95,9 +131,27 @@ impl Ranker {
             None => 100.0 * PRIOR_OK,
             Some(s) => {
                 let mut v = 100.0 * Self::effective_ok(s, now);
-                v -= (s.rtt_ms / 50.0).min(20.0);
+                // RTT/jitter beliefs age too (10 min half-life): a carrier that
+                // was slow an hour ago must not carry the penalty forever
+                // without a fresh sample.
+                let age_f = half_life(now.saturating_duration_since(s.updated), 600.0);
+                v -= ((s.rtt_ms * age_f) / 50.0).min(20.0);
+                // Erratic connect times predict mid-session stalls; cap so jitter
+                // alone never buries an otherwise proven carrier.
+                v -= ((s.jitter_ms * age_f) / 25.0).min(12.0);
                 if let Some(f) = s.last_fail {
-                    v -= 40.0 * half_life(now.saturating_duration_since(f), FAIL_HALF_LIFE_SECS);
+                    let decay = half_life(now.saturating_duration_since(f), FAIL_HALF_LIFE_SECS);
+                    v -= 40.0 * decay;
+                    // Repeated failures in a row escalate: the 2nd..5th consecutive
+                    // failure each sink the carrier further (same decay clock).
+                    let extra = s.fail_streak.saturating_sub(1).min(STREAK_PENALTY_CAP);
+                    v -= STREAK_PENALTY * extra as f64 * decay;
+                }
+                if let Some(f) = s.last_freeze {
+                    let strikes = s.freeze_strikes.min(3) as f64;
+                    v -= FREEZE_PENALTY
+                        * strikes
+                        * half_life(now.saturating_duration_since(f), FREEZE_HALF_LIFE_SECS);
                 }
                 v
             }
@@ -132,7 +186,11 @@ impl Ranker {
         let e = self.map.entry(key).or_insert(Stat {
             ok: PRIOR_OK,
             rtt_ms: 0.0,
+            jitter_ms: 0.0,
             last_fail: None,
+            fail_streak: 0,
+            freeze_strikes: 0,
+            last_freeze: None,
             updated: now,
             n: 0,
         });
@@ -142,9 +200,24 @@ impl Ranker {
         e.ok = cur + a * ((if ok { 1.0 } else { 0.0 }) - cur);
         if ok {
             let ms = rtt.as_secs_f64() * 1000.0;
-            e.rtt_ms = if e.rtt_ms <= 0.0 { ms } else { e.rtt_ms + alpha * (ms - e.rtt_ms) };
+            if e.rtt_ms <= 0.0 {
+                e.rtt_ms = ms;
+            } else {
+                let dev = (ms - e.rtt_ms).abs();
+                e.jitter_ms += alpha * (dev - e.jitter_ms);
+                e.rtt_ms += alpha * (ms - e.rtt_ms);
+            }
+            e.fail_streak = 0;
+            // A real success rehabilitates one freeze strike; without this the
+            // strike count stayed at max forever and the next freeze months
+            // later instantly cost the full stacked penalty.
+            e.freeze_strikes = e.freeze_strikes.saturating_sub(1);
+            if e.freeze_strikes == 0 {
+                e.last_freeze = None;
+            }
         } else {
             e.last_fail = Some(now);
+            e.fail_streak = e.fail_streak.saturating_add(1);
         }
         e.updated = now;
         e.n = e.n.saturating_add(1);
@@ -156,15 +229,23 @@ impl Ranker {
     where
         F: Fn(Kind) -> f64,
     {
+        // One pass over the table for this address instead of allocating a
+        // `(String, Kind)` lookup key per carrier on every dial.
         let mut v: Vec<(usize, Kind, f64)> = default
             .iter()
             .enumerate()
-            .map(|(i, &k)| {
-                let base = Self::score(self.map.get(&(addr.to_string(), k)), now);
-                let total = ((base + boost(k)) * 2.0).round() / 2.0;
-                (i, k, total)
-            })
+            .map(|(i, &k)| (i, k, 100.0 * PRIOR_OK + boost(k)))
             .collect();
+        for ((a, k), st) in &self.map {
+            if a == addr {
+                for slot in v.iter_mut().filter(|(_, kk, _)| kk == k) {
+                    slot.2 = Self::score(Some(st), now) + boost(*k);
+                }
+            }
+        }
+        for slot in &mut v {
+            slot.2 = (slot.2 * 2.0).round() / 2.0;
+        }
         v.sort_by(|a, b| {
             b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0))
         });
@@ -173,6 +254,67 @@ impl Ranker {
 
     pub fn order_at(&self, addr: &str, default: &[Kind], now: Instant) -> Vec<Kind> {
         self.order_at_with_boost(addr, default, now, |_| 0.0)
+    }
+
+    /// Records a post-handshake freeze (connected, then data stopped) for a carrier.
+    /// Worse than a plain connect failure: the dial "succeeded", so without this the
+    /// ranker would keep promoting a carrier the filter lets through only to strangle.
+    pub fn record_freeze_at(&mut self, addr: &str, kind: Kind, now: Instant) {
+        // A freeze is also a failure for streak purposes.
+        self.record_at(addr, kind, false, Duration::ZERO, now);
+        if let Some(e) = self.map.get_mut(&(addr.to_string(), kind)) {
+            e.freeze_strikes = e.freeze_strikes.saturating_add(1).min(3);
+            e.last_freeze = Some(now);
+        }
+    }
+
+    /// Like `order_at_with_boost`, but greedy family-diverse: after each pick, the
+    /// remaining carriers of the same family take a score penalty, so the failover
+    /// tried second is usually from a different family than the one that just failed
+    /// (same-family carriers tend to share the filter rule that blocked the first).
+    /// The first pick is always the plain best score; nothing is ever excluded.
+    pub fn order_diverse_at_with_boost<F>(
+        &self,
+        addr: &str,
+        default: &[Kind],
+        now: Instant,
+        boost: F,
+    ) -> Vec<Kind>
+    where
+        F: Fn(Kind) -> f64,
+    {
+        // One pass over the table for this address: no per-kind key allocation.
+        let mut scored: Vec<(usize, Kind, f64)> = default
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| (i, k, 100.0 * PRIOR_OK + boost(k)))
+            .collect();
+        for ((a, k), st) in &self.map {
+            if a == addr {
+                for slot in scored.iter_mut().filter(|(_, kk, _)| kk == k) {
+                    slot.2 = Self::score(Some(st), now) + boost(*k);
+                }
+            }
+        }
+        for slot in &mut scored {
+            slot.2 = (slot.2 * 2.0).round() / 2.0;
+        }
+        let mut picked: Vec<Kind> = Vec::with_capacity(scored.len());
+        while !scored.is_empty() {
+            let mut best = 0usize;
+            let mut best_eff = f64::NEG_INFINITY;
+            for (idx, (_, k, sc)) in scored.iter().enumerate() {
+                let same_family = picked.iter().filter(|p| p.family() == k.family()).count();
+                let eff = sc - FAMILY_DIVERSITY_PENALTY * same_family as f64;
+                // Strictly greater wins, so ties keep the default order.
+                if eff > best_eff {
+                    best_eff = eff;
+                    best = idx;
+                }
+            }
+            picked.push(scored.remove(best).1);
+        }
+        picked
     }
 
     /// Exports aggregate per-carrier score and success rate to `stats.rs` (Prometheus/Grafana).
@@ -238,18 +380,33 @@ pub fn record(addr: &str, kind: Kind, ok: bool, rtt: Duration) {
     g.export_metrics_at(now);
 }
 
+/// Records a post-handshake freeze against a carrier (see `Ranker::record_freeze_at`).
+pub fn record_freeze(addr: &str, kind: Kind) {
+    if !enabled() {
+        return;
+    }
+    let now = Instant::now();
+    let mut g = global().lock().unwrap_or_else(|e| e.into_inner());
+    g.record_freeze_at(addr, kind, now);
+    g.export_metrics_at(now);
+}
+
 /// Order in which to try `default` carriers for `addr` right now (incorporating `predict`
-/// outage-survivor boost when an outage-prone window is active).
+/// outage-survivor boost when an outage-prone window is active). Family-diverse: the
+/// failover after the best carrier usually comes from a different transport family.
 pub fn order(addr: &str, default: &[Kind]) -> Vec<Kind> {
     if !enabled() {
         return default.to_vec();
     }
     // Read lock-free censor regime + vanguard blackout flag before taking the ranker lock.
-    let blackout = stats::CENSOR_REGIME.load(std::sync::atomic::Ordering::Relaxed) == 1
+    let regime = crate::censor::CensorRegime::from_code(
+        stats::CENSOR_REGIME.load(std::sync::atomic::Ordering::Relaxed).clamp(0, 8) as u8,
+    );
+    let blackout = regime == crate::censor::CensorRegime::InternationalBlackout
         || crate::brain::with_vanguard(|v| v.is_blackout_frozen());
     let learned: Vec<(Kind, f64)> = default.iter().map(|&k| (k, learned_boost(k.as_str()))).collect();
     let g = global().lock().unwrap_or_else(|e| e.into_inner());
-    g.order_at_with_boost(addr, default, Instant::now(), |k| {
+    g.order_diverse_at_with_boost(addr, default, Instant::now(), |k| {
         let l = learned.iter().find(|(lk, _)| *lk == k).map(|(_, b)| *b).unwrap_or(0.0);
         let dns_tier = if k == Kind::Badsaba {
             if blackout { 36.0 } else { -35.0 }
@@ -257,6 +414,7 @@ pub fn order(addr: &str, default: &[Kind]) -> Vec<Kind> {
             0.0
         };
         predict::survivor_boost(k.as_str()) + l + dns_tier
+            + crate::autopilot::regime_family_bonus(k.as_str(), regime) as f64 / 50.0
     })
 }
 
@@ -386,5 +544,117 @@ mod tests {
         assert_eq!(boosted[0], Kind::Sbsx);
         r.export_metrics_at(t0);
         assert!(stats::RANK_SCORE_SBSX.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn consecutive_failures_sink_faster_than_spread_out_ones() {
+        let t0 = Instant::now();
+        let mut streaky = Ranker::new(20);
+        let mut spread = Ranker::new(20);
+        // Same failure count for udp; in `spread` a success breaks the streak.
+        for _ in 0..4 {
+            streaky.record_at("x:1", Kind::Udp, false, Duration::ZERO, t0);
+        }
+        for _ in 0..3 {
+            spread.record_at("x:1", Kind::Udp, false, Duration::ZERO, t0);
+        }
+        spread.record_at("x:1", Kind::Udp, true, Duration::from_millis(50), t0);
+        spread.record_at("x:1", Kind::Udp, false, Duration::ZERO, t0);
+        let s_streak = Ranker::score(streaky.map.get(&("x:1".to_string(), Kind::Udp)), t0);
+        let s_spread = Ranker::score(spread.map.get(&("x:1".to_string(), Kind::Udp)), t0);
+        assert!(s_streak < s_spread, "streak {s_streak} must sink below spread {s_spread}");
+        // And a success resets the streak penalty entirely.
+        streaky.record_at("x:1", Kind::Udp, true, Duration::from_millis(50), t0);
+        assert_eq!(streaky.map[&("x:1".to_string(), Kind::Udp)].fail_streak, 0);
+    }
+
+    #[test]
+    fn freeze_strikes_penalise_more_than_plain_failure_and_decay() {
+        let t0 = Instant::now();
+        let mut plain = Ranker::new(20);
+        let mut frozen = Ranker::new(20);
+        for r in [&mut plain, &mut frozen] {
+            r.record_at("x:1", Kind::Wss, true, Duration::from_millis(80), t0);
+        }
+        plain.record_at("x:1", Kind::Wss, false, Duration::ZERO, t0);
+        frozen.record_freeze_at("x:1", Kind::Wss, t0);
+        let key = ("x:1".to_string(), Kind::Wss);
+        let s_plain = Ranker::score(plain.map.get(&key), t0);
+        let s_frozen = Ranker::score(frozen.map.get(&key), t0);
+        assert!(s_frozen < s_plain - 10.0, "freeze {s_frozen} vs plain fail {s_plain}");
+        // An hour later the freeze penalty has decayed away (10 min half-life).
+        let later = t0 + Duration::from_secs(3600);
+        let s_later = Ranker::score(frozen.map.get(&key), later);
+        assert!(s_later > s_frozen + 15.0, "freeze penalty must decay: {s_frozen} -> {s_later}");
+    }
+
+    #[test]
+    fn jittery_carrier_ranks_below_steady_one_with_same_mean_rtt() {
+        let t0 = Instant::now();
+        let mut r = Ranker::new(20);
+        for _ in 0..12 {
+            r.record_at("x:1", Kind::Udp, true, Duration::from_millis(100), t0);
+        }
+        for i in 0..12 {
+            let ms = if i % 2 == 0 { 20 } else { 180 };
+            r.record_at("x:1", Kind::Ktunnel, true, Duration::from_millis(ms), t0);
+        }
+        let o = r.order_at("x:1", &[Kind::Ktunnel, Kind::Udp], t0);
+        assert_eq!(o[0], Kind::Udp, "steady carrier must win over jittery one");
+    }
+
+    #[test]
+    fn diverse_order_picks_cross_family_failover() {
+        let t0 = Instant::now();
+        let mut r = Ranker::new(20);
+        // udp and ktunnel (same dgram family) both proven; wss slightly worse.
+        for _ in 0..6 {
+            r.record_at("x:1", Kind::Udp, true, Duration::from_millis(40), t0);
+            r.record_at("x:1", Kind::Ktunnel, true, Duration::from_millis(45), t0);
+            r.record_at("x:1", Kind::Wss, true, Duration::from_millis(120), t0);
+        }
+        let def = [Kind::Udp, Kind::Ktunnel, Kind::Wss, Kind::Tcp];
+        // Plain order: same-family ktunnel is the failover.
+        assert_eq!(r.order_at("x:1", &def, t0)[1], Kind::Ktunnel);
+        // Diverse order: first pick unchanged, failover crosses family to wss.
+        let d = r.order_diverse_at_with_boost("x:1", &def, t0, |_| 0.0);
+        assert_eq!(d[0], Kind::Udp);
+        assert_eq!(d[1], Kind::Wss, "failover must cross family, got {d:?}");
+        assert_eq!(d.len(), def.len(), "nothing is ever excluded");
+    }
+
+    #[test]
+    fn diverse_order_keeps_default_order_when_unseen() {
+        let r = Ranker::new(20);
+        let d = r.order_diverse_at_with_boost("x:1", &DEF, Instant::now(), |_| 0.0);
+        // All unseen (equal score): diversity may reorder same-family ktunnel
+        // after wss/tcp, but udp stays first and every carrier is present.
+        assert_eq!(d[0], Kind::Udp);
+        assert_ne!(d[1].family(), Kind::Udp.family());
+        assert_eq!(d.len(), DEF.len());
+    }
+    #[test]
+    fn stale_rtt_penalty_decays_and_success_clears_freeze_strike() {
+        let mut r = Ranker::new(20);
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            r.record_at("x:1", Kind::Udp, true, Duration::from_millis(900), t0);
+        }
+        let fresh = Ranker::score(r.map.get(&("x:1".to_string(), Kind::Udp)), t0);
+        let aged = Ranker::score(
+            r.map.get(&("x:1".to_string(), Kind::Udp)),
+            t0 + Duration::from_secs(3600),
+        );
+        // Both beliefs age: the RTT penalty decays away, but so does the
+        // success evidence, so after an hour with no sample the carrier
+        // sits back at the unseen prior (70) instead of keeping either
+        // the fresh bonus or the stale penalty forever.
+        assert!(fresh > 70.0, "fresh proven-but-slow beats prior: {fresh}");
+        assert!((aged - 70.0).abs() <= 2.0, "fresh {fresh} aged {aged}");
+        r.record_freeze_at("x:1", Kind::Udp, t0);
+        r.record_freeze_at("x:1", Kind::Udp, t0);
+        assert_eq!(r.map[&("x:1".to_string(), Kind::Udp)].freeze_strikes, 2);
+        r.record_at("x:1", Kind::Udp, true, Duration::from_millis(80), t0);
+        assert_eq!(r.map[&("x:1".to_string(), Kind::Udp)].freeze_strikes, 1);
     }
 }

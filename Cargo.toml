@@ -1,8 +1,8 @@
 [package]
 name = "peyvand"
-version = "0.49.0"
+version = "0.50.0"
 edition = "2021"
-description = "Peyvand Tunnel v0.49.0 (IPv6 GRE+FRP in-binary, freeze probe, ECH/frag diagnostics, port hopping) — high-performance, pure-Rust censorship-circumvention tunnel (Entry ↔ Bridge ↔ Exit) with Noise_IK, ZALZAL (GF256 multi-lane RLNC), SHABNAM (0-RTT stateless asymmetric cloak), SARAB (rotating-cover split-path carrier), BADSABA (DNS-shaped last-resort carrier), SANGAR (anti-guillotine TCP-443 Markov baton relay), Vanguard Regime FSM + 6D contextual learner, Adaptive Omega, Sentinel Wave, session resume, adaptive FEC and cluster mesh."
+description = "Peyvand Tunnel v0.50.0 (smarter Autopilot: freeze/jitter/streak penalties, cross-family failover, decaying bandit memory, full diagnostics menu, one-question Smart Auto-Setup) — high-performance, pure-Rust censorship-circumvention tunnel (Entry ↔ Bridge ↔ Exit) with Noise_IK, ZALZAL (GF256 multi-lane RLNC), SHABNAM (0-RTT stateless asymmetric cloak), SARAB (rotating-cover split-path carrier), BADSABA (DNS-shaped last-resort carrier), SANGAR (anti-guillotine TCP-443 Markov baton relay), Vanguard Regime FSM + 6D contextual learner, Adaptive Omega, Sentinel Wave, session resume, adaptive FEC and cluster mesh."
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/DevSorena/peyvand"

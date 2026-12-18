@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.49.0"
+VERSION_MGR="0.50.0"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"
@@ -23,6 +23,7 @@ err(){ echo "${c_r}[x]${c_0} $*" >&2; LAST_RESULT="[x] $*"; }
 pause(){ [ -t 0 ] && read -rp "Press Enter..." _ ; }
 trim(){ local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; echo "${v%"${v##*[![:space:]]}"}"; }
 ask(){ local p="$1" d="${2:-}" v; read -rp "$p${d:+ [$d]}: " v; v=$(trim "$v"); echo "${v:-$d}"; }
+ask_secret(){ local p="$1" v; read -rsp "$p: " v; echo >&2; trim "$v"; }
 lc(){ tr '[:upper:]' '[:lower:]' <<<"$1"; }
 need_root(){ [ "$(id -u)" = 0 ] || { err "run as root"; exit 1; }; }
 has_role(){ [ -f "$ETC/$1.conf" ]; }
@@ -138,7 +139,7 @@ ensure_clock(){ # called by every setup
 write_unit(){ (
   local role=$1 args="" mp
   conf_valid "$ETC/$role.conf" || { err "$ETC/$role.conf has invalid lines"; return 1; }
-  unset LISTEN SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL
+  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL
   # shellcheck disable=SC1090
   set -f; set -a; . "$ETC/$role.conf"; set +a
   mp=$(metrics_port "$role"); [ -n "${METRICS:-}" ] && mp=${METRICS##*:}
@@ -150,6 +151,7 @@ write_unit(){ (
   case $role in
     exit)
       args="exit --listen ${LISTEN:-0.0.0.0:443}"
+      [ -n "${LISTEN6:-}" ] && args+=" --listen6 ${LISTEN6}"
       [ -n "${SBSX_LISTEN:-}" ] && args+=" --sbsx-listen ${SBSX_LISTEN}"
       [ -n "${ZALZAL_LISTEN:-}" ] && args+=" --zalzal-listen ${ZALZAL_LISTEN}"
       [ -n "${SHABNAM_LISTEN:-}" ] && args+=" --shabnam-listen ${SHABNAM_LISTEN}"
@@ -175,7 +177,11 @@ write_unit(){ (
       [ -n "${REVERSE_ENTRY:-}" ] && { args+=" --reverse-entry ${REVERSE_ENTRY}"; [ -n "${REVERSE_POOL:-}" ] && args+=" --reverse-pool ${REVERSE_POOL}"; }
       [ -n "${TUN_IF:-}" ] && { args+=" --tun ${TUN_IF}"; [ -n "${TUN_CIDR:-}" ] && args+=" --tun-cidr ${TUN_CIDR}"; } ;;
     entry)
-      args="entry --exit-pub ${EXIT_PUB:-} --socks ${SOCKS:-127.0.0.1:1080} --pool ${POOL:-$POOL_DEFAULT} --pool-max ${POOL_MAX:-128}"
+      # EXIT_PUB may hold several keys (space/comma separated, one per --exit in the
+      # same order) for multi-Exit pools whose Exits have different keypairs.
+      args="entry"
+      for k in ${EXIT_PUB//,/ }; do args+=" --exit-pub $k"; done
+      args+=" --socks ${SOCKS:-127.0.0.1:1080} --pool ${POOL:-$POOL_DEFAULT} --pool-max ${POOL_MAX:-256}"
       args+=" --max-age ${MAX_AGE:-120} --mux-carriers ${MUX_CARRIERS:-4}"
       [ "$(lc "${MUX:-on}")" = off ] && args+=" --no-mux"
       [ "$(lc "${SESSION_RESUME:-on}")" = off ] && args+=" --no-session-resume"
@@ -206,9 +212,29 @@ write_unit(){ (
       [ -n "${POOL_MODE:-}" ] && args+=" --pool-mode ${POOL_MODE}"
       [ -n "${FAILBACK:-}" ] && args+=" --failback ${FAILBACK}"
       [ -n "${EGRESS_BRIDGE:-}" ] && args+=" --egress-bridge ${EGRESS_BRIDGE}"
-      [ -n "${ALERT_TELEGRAM:-}" ] && args+=" --alert-telegram ${ALERT_TELEGRAM}"
-      [ -n "${ALERT_WEBHOOK:-}" ] && args+=" --alert-webhook ${ALERT_WEBHOOK}"
-      [ -n "${ALERT_PROXY:-}" ] && args+=" --alert-proxy ${ALERT_PROXY}"
+      # Alert secrets go to the 0600 env file (EnvironmentFile), never into
+      # the unit ExecStart (world-readable, visible in ps). Binary reads
+      # PEYVAND_ALERT_TELEGRAM / _WEBHOOK / _PROXY from the environment.
+      if [ "$(lc "${ALERT_EVENTS:-on}")" = off ]; then
+        env_unset "$(envf entry)" PEYVAND_ALERT_TELEGRAM
+        env_unset "$(envf entry)" PEYVAND_ALERT_WEBHOOK
+        env_unset "$(envf entry)" PEYVAND_ALERT_PROXY
+      else
+        [ -n "${ALERT_TELEGRAM:-}" ] && env_set "$(envf entry)" PEYVAND_ALERT_TELEGRAM "$ALERT_TELEGRAM" || env_unset "$(envf entry)" PEYVAND_ALERT_TELEGRAM
+        [ -n "${ALERT_WEBHOOK:-}" ] && env_set "$(envf entry)" PEYVAND_ALERT_WEBHOOK "$ALERT_WEBHOOK" || env_unset "$(envf entry)" PEYVAND_ALERT_WEBHOOK
+        [ -n "${ALERT_PROXY:-}" ] && env_set "$(envf entry)" PEYVAND_ALERT_PROXY "$ALERT_PROXY" || env_unset "$(envf entry)" PEYVAND_ALERT_PROXY
+      fi
+      [ -n "${ALERT_MAX_PER_HOUR:-}" ] && env_set "$(envf entry)" PEYVAND_ALERT_MAX_PER_HOUR "$ALERT_MAX_PER_HOUR" || env_unset "$(envf entry)" PEYVAND_ALERT_MAX_PER_HOUR
+      if [ -n "${ALERT_SUMMARY_HOURS:-}" ]; then
+        env_set "$(envf entry)" PEYVAND_ALERT_SUMMARY_SECS "$((ALERT_SUMMARY_HOURS * 3600))"
+      else
+        env_unset "$(envf entry)" PEYVAND_ALERT_SUMMARY_SECS
+      fi
+      if [ -n "${INTEL_CYCLE_MIN:-}" ]; then
+        env_set "$(envf entry)" PEYVAND_INTEL_CYCLE_SECS "$((INTEL_CYCLE_MIN * 60))"
+      else
+        env_unset "$(envf entry)" PEYVAND_INTEL_CYCLE_SECS
+      fi
       if [ -n "${DIAL_MODE:-}" ] && [ -n "${DIAL_GRE_ADDR:-}" ] && [ -n "${DIAL_PUBLIC_ADDR:-}" ]; then
         args+=" --dial-mode ${DIAL_MODE} --dial-gre-addr ${DIAL_GRE_ADDR} --dial-public-addr ${DIAL_PUBLIC_ADDR}"
       fi ;;
@@ -291,16 +317,61 @@ path_ok(){ local okc=0; for _ in 1 2 3; do timeout 4 bash -c "echo > /dev/tcp/$1
 # ---------- Telegram Notification Helper ----------
 send_tg_note(){
   local msg="$1" tg px tok cid
+  [ "$(lc "$(conf_get entry ALERT_EVENTS)")" = off ] && return 0
   tg=$(conf_get entry ALERT_TELEGRAM)
   [ -n "$tg" ] || return 0
   tok="${tg%:*}"; cid="${tg##*:}"
   [ -n "$tok" ] && [ -n "$cid" ] || return 0
   px=$(conf_get entry ALERT_PROXY)
-  local url="https://api.telegram.org/bot${tok}/sendMessage"
-  if [ -n "$px" ]; then
-    curl -fsS -m 10 --proxy "$px" -d "chat_id=$cid" --data-urlencode "text=$msg" "$url" >/dev/null 2>&1 && return 0
+  # Token via curl config on stdin: never on argv (ps) or in logs.
+  {
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$tok"
+    [ -n "$px" ] && printf 'proxy = "%s"\n' "$px"
+    printf 'data-urlencode = "chat_id=%s"\n' "$cid"
+    printf 'data-urlencode = "text=%s"\n' "$(printf '%s' "$msg" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  } | curl -fsS -m 10 -K - >/dev/null 2>&1 || true
+}
+
+# ---------- peyvand-gost binary (needed on BOTH sides for gost:// + relay-*) ----------
+# The installer used to skip it silently when Go or the local checkout was missing,
+# so gost failed at runtime with "binary not found". Ensure it here, at the moment
+# a gost method is enabled: release asset first, source build second, clear error last.
+ensure_peyvand_gost(){
+  command -v peyvand-gost >/dev/null 2>&1 && return 0
+  [ -x /usr/local/bin/peyvand-gost ] && return 0
+  local arch asset base tmp
+  case "$(uname -m)" in x86_64|amd64) arch=amd64;; aarch64|arm64) arch=arm64;; *) arch="";; esac
+  if [ -n "$arch" ] && command -v curl >/dev/null 2>&1; then
+    asset="peyvand-gost-linux-$arch.tar.gz"
+    base="https://github.com/$REPO/releases/latest/download"
+    tmp=$(mktemp -d)
+    say "peyvand-gost not installed; downloading $asset from the Peyvand release..."
+    if curl -fsSL --retry 3 --connect-timeout 15 -o "$tmp/$asset" "$base/$asset" 2>/dev/null; then
+      # Verify against the published checksum when present; a mismatch is fatal.
+      if curl -fsSL --max-time 15 -o "$tmp/$asset.sha256" "$base/$asset.sha256" 2>/dev/null; then
+        if ! (cd "$tmp" && sha256sum -c "$asset.sha256" >/dev/null 2>&1); then
+          err "peyvand-gost checksum mismatch; refusing to install it"; rm -rf "$tmp"; return 1
+        fi
+      fi
+      if tar -xzf "$tmp/$asset" -C "$tmp" peyvand-gost 2>/dev/null && install -m 0755 "$tmp/peyvand-gost" /usr/local/bin/peyvand-gost; then
+        rm -rf "$tmp"; ok "peyvand-gost installed from release"; return 0
+      fi
+    fi
+    rm -rf "$tmp"
   fi
-  curl -fsS -m 8 -d "chat_id=$cid" --data-urlencode "text=$msg" "$url" >/dev/null 2>&1 || true
+  # Source build fallback (checkout + Go toolchain).
+  local d
+  for d in "$(dirname "$BIN")/../share/peyvand" /opt/peyvand "$PWD"; do
+    if [ -f "$d/scripts/peyvand-gost-install.sh" ] && command -v go >/dev/null 2>&1; then
+      say "building peyvand-gost from source in $d..."
+      BIN_DIR=/usr/local/bin PEYVAND_GOST_REPO_DIR="$d/integrations/peyvand-gost" bash "$d/scripts/peyvand-gost-install.sh" install && return 0
+    fi
+  done
+  err "peyvand-gost binary is missing and could not be installed automatically."
+  err "gost:// and peyvand-gost-relay-* need it on BOTH servers. Install Go and run:"
+  err "  scripts/peyvand-gost-install.sh install   (from a Peyvand checkout)"
+  err "or re-run install.sh (it installs peyvand-gost from the release), then retry."
+  return 1
 }
 
 # ---------- 1. EXIT (abroad - ALL 11 Listeners for Iran Full Auto-Setup) ----------
@@ -330,6 +401,9 @@ setup_exit(){
   : >"$ETC/exit.conf"
   if [ -n "$fnt_p" ]; then env_set "$ETC/exit.env" PEYVAND_FNT_LISTEN "0.0.0.0:$fnt_p"; fi
   conf_set exit LISTEN "0.0.0.0:$port"; conf_set exit FALLBACK "$fb"; conf_set exit CAMO "$camo"
+  # Dual-stack: the binary upgrades 0.0.0.0 listens to [::] itself; when this host
+  # has a global IPv6 address, also record an explicit --listen6 for clarity.
+  if [ -n "$(detect_ipv6)" ]; then conf_set exit LISTEN6 "[::]:$port"; ok "IPv6 detected: Exit will listen dual-stack ([::]:$port + IPv4)"; else conf_set exit LISTEN6 ""; fi
   [ -n "$sbsx_port" ] && conf_set exit SBSX_LISTEN "0.0.0.0:$sbsx_port"
   [ -n "$zal_p" ] && conf_set exit ZALZAL_LISTEN "0.0.0.0:$zal_p"
   [ -n "$shb_p" ] && conf_set exit SHABNAM_LISTEN "0.0.0.0:$shb_p"
@@ -390,10 +464,10 @@ setup_exit(){
   [ -n "$gost_p" ] && open_port "$gost_p/tcp"
   [ -n "$bs_p" ] && open_port "$bs_p/udp"
   if [ -n "$gost_p" ]; then
-    if command -v peyvand-gost >/dev/null 2>&1; then
-      "$BIN" peyvand-gost-relay peyvand-gost-relay-tls --listen "0.0.0.0:$gost_p" --username peyvand --password "$gost_token" --apply || warn "Gost relay render/apply failed; native tunnels unaffected"
+    if ensure_peyvand_gost; then
+      "$BIN" peyvand-gost-relay peyvand-gost-relay-tls --listen "[::]:$gost_p" --username peyvand --password "$gost_token" --apply || warn "Gost relay render/apply failed; native tunnels unaffected"
     else
-      warn "Gost relay listener prepared in join code, but peyvand-gost binary is not installed; run scripts/peyvand-gost-install.sh install or use Gost + Peyvand-Gost Relay"
+      warn "Gost relay NOT started (peyvand-gost missing, see error above); join code still carries the gost port for later"
     fi
   fi
   opt_kern=$(lc "$(ask "Apply kernel BBR/FQ optimization now? [y/n]" "y")")
@@ -467,7 +541,12 @@ setup_entry(){ # $1 = join code (optional), $2 = mode (optional)
     [ -n "$peygham_p" ] && cand_args+=(--candidate "peygham://$host:$peygham_p")
     [ -n "$fnt_p" ] && cand_args+=(--candidate "fnt://$host:$fnt_p")
     [ -n "$spoof_p" ] && cand_args+=(--candidate "spoof://$host:$spoof_p")
-    [ -n "$gost_p" ] && cand_args+=(--candidate "gost://$host:$gost_p?target=$host:$main_p")
+    if [ -n "$gost_p" ]; then
+      # Entry dials gost:// through a local peyvand-gost process: install it now or
+      # the gost row can only fail with "binary not found".
+      ensure_peyvand_gost || warn "continuing without peyvand-gost: the gost method will fail its test"
+      cand_args+=(--candidate "gost://$host:$gost_p?target=$host:$main_p")
+    fi
 
     # Optional Peyvand-Gost relay + advanced FRP relays already deployed on the remote host:
     # PEYVAND_GOST_RELAY_ADDRS="peyvand-gost-relay-tls://HOST:443 peyvand-gost-relay-quic://HOST:443 ..."
@@ -1211,12 +1290,16 @@ render_main_menu(){
       "$(printf " %sall%s   transports + pool + autopilot + relays + config" "${c_d}" "${c_0}")"
     box_split_row "$lw" "$rw" "" ""
     box_split_row "$lw" "$rw" \
+      "$(m_row 13 'Path Diagnostics' 'freeze, ECH, frag, hop, tools')" \
+      "$(printf " %sdiag%s  freeze-probe + ech-check + frag-test" "${c_d}" "${c_0}")"
+    box_split_row "$lw" "$rw" "" ""
+    box_split_row "$lw" "$rw" \
       "$(m_row 0 'Exit' '')" \
       "$(printf " %stg%s    %s%s%s" "${c_d}" "${c_0}" "${c_w}" "$TG_CHAN" "${c_0}")"
     box_split_row "$lw" "$rw" "" ""
 
     box_split_to_full "$lw" "$rw"
-    box_row "$full" "$(printf " %skeys:%s e=exit  i=iran  l=ltm  s=sbsx  f=filter  a=intel  g=ipv6  c=catalog  t=tui     %sgithub.com/%s%s" "${c_w}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
+    box_row "$full" "$(printf " %skeys:%s e=exit  i=iran  l=ltm  s=sbsx  f=filter  a=intel  g=ipv6  d=diag  c=catalog  t=tui     %sgithub.com/%s%s" "${c_w}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
     box_bot "$full"
   else
     # ===== COMPACT SINGLE-PANEL AIRY LAYOUT (76 inner cols = 78 total) =====
@@ -1236,12 +1319,13 @@ render_main_menu(){
     item 10 "Service, Keys & Ports" "start/stop, logs, keys, port forwards"
     item 11 "Optimize & Backup"     "BBR/fq, clock, backup, update, wipe"
     item 12 "Complete Feature Console" "every carrier, engine, knob, CLI"
+    item 13 "Path Diagnostics"       "freeze, ECH, frag, hop + all tools"
     item 0 "Exit"                   ""
     box_row "$SUB_W" ""
     box_row "$SUB_W" "$(printf " %stunnel%s %s" "${c_d}" "${c_0}" "${ex_s:0:60}")"
     box_row "$SUB_W" "$(printf " %sresult%s %s" "${c_d}" "${c_0}" "${result_s:0:56}")"
     box_mid "$SUB_W"
-    box_row "$SUB_W" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx g=ipv6 f=filter c=catalog t=tui   %st.me/nullroutedev%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
+    box_row "$SUB_W" "$(printf " %skeys:%s e=exit i=iran l=ltm s=sbsx g=ipv6 d=diag f=filter c=catalog t=tui   %st.me/nullroutedev%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
     footer
   fi
 }
@@ -1360,9 +1444,17 @@ PAIR_TXT="/tmp/peyvand-pair-last.txt"
 conntest_start_server(){
   header "2-Server Connection Test -- Start Responder"
   footer
-  local pub_ip port role
-  pub_ip=$(ask "This server PUBLIC IP (Kharej or Reverse Iran)" "$(myip)")
+  local pub_ip port role v6 bind_ip="0.0.0.0"
+  v6=$(detect_ipv6)
+  if [ -n "$v6" ]; then
+    ok "Public IPv6 detected: $v6 (use it to also test tcp6/udp6 and the IPv6 route)"
+    pub_ip=$(ask "This server PUBLIC IP (Kharej or Reverse Iran; IPv4 or IPv6)" "$(myip)")
+  else
+    warn "No public IPv6 on this server: tcp6/udp6/g6 will show NOT_TESTED with the reason"
+    pub_ip=$(ask "This server PUBLIC IP (Kharej or Reverse Iran)" "$(myip)")
+  fi
   [ -n "$pub_ip" ] || { warn "Public IP required"; return 1; }
+  case "$pub_ip" in *:*) bind_ip="::" ;; esac
   port=$(ask "Base test port (uses TCP PORT + UDP PORT+1..+4)" "29440")
   [[ "$port" =~ ^[0-9]+$ ]] || port=29440
   role=$(lc "$(ask "Role of this server [exit|entry]" "exit")")
@@ -1370,17 +1462,19 @@ conntest_start_server(){
   open_port "$port/tcp" >/dev/null 2>&1 || true
   for off in 1 2 3 4; do open_port "$((port + off))/udp" >/dev/null 2>&1 || true; done
   ok "Opened TCP $port and UDP $((port+1))..$((port+4)). Starting responder..."
-  "$BIN" pair-test server --ip "$pub_ip" --port "$port" --role "$role" --wait 600
+  "$BIN" pair-test server --bind "$bind_ip" --ip "$pub_ip" --port "$port" --role "$role" --wait 600
 }
 
 conntest_apply_best(){
   [ -f "$PAIR_ENV" ] || { warn "No paired test result found at $PAIR_ENV. Run Connection Test first."; return 1; }
   local PAIR_HOST="" PAIR_BASE_PORT="" BEST_PRIMARY_CARRIER="" BEST_FAILOVER_CARRIER="" BEST_HARSH_CARRIER="" BEST_WARTIME_CARRIER=""
+  local PAIR_METHODS_TOTAL="" PAIR_TESTED_COUNT="" PAIR_PASSED_COUNT="" PAIR_BLOCKED_COUNT="" PAIR_NOT_TESTED_COUNT=""
   local RECOMMENDED_MORPH="off" RECOMMENDED_SBSX_PROFILE="wisp" RECOMMENDED_AUTO_VANGUARD="on" RECOMMENDED_BADSABA_FALLBACK="on" NETWORK_ASSESSMENT=""
   # shellcheck disable=SC1090
   . "$PAIR_ENV"
   echo
   ok "Assessment:             ${NETWORK_ASSESSMENT:-tested}"
+  [ -n "$PAIR_METHODS_TOTAL" ] && ok "Coverage:               $PAIR_TESTED_COUNT/$PAIR_METHODS_TOTAL tested ($PAIR_PASSED_COUNT passed, $PAIR_BLOCKED_COUNT blocked, $PAIR_NOT_TESTED_COUNT not tested - reasons in scoreboard)"
   ok "Best Daily Primary:     $BEST_PRIMARY_CARRIER"
   ok "Best Failover (ortho):  $BEST_FAILOVER_CARRIER"
   ok "Best Anti-DPI / Harsh:  ${BEST_HARSH_CARRIER:-sangar}"
@@ -1486,6 +1580,17 @@ conntest_join_peer(){
   local uri
   uri=$(printf '%s\n' "$raw" | tr -d "\"'" | grep -oE 'peyvand-pair://[^[:space:]]+' | head -n1 || true)
   [ -n "$uri" ] || uri="$raw"
+  # So the gost method is really tested (not NOT_TESTED): take the relay URI
+  # and token from the configured Entry pool when present.
+  if [ -z "${PEYVAND_GOST_TEST_RELAY:-}" ] && has_role entry; then
+    local pool gost_uri gtok
+    pool=$(conf_get entry EXIT)
+    gost_uri=$(printf '%s' "$pool" | tr ',' '\n' | grep -m1 '^gost://' || true)
+    [ -n "$gost_uri" ] && export PEYVAND_GOST_TEST_RELAY="$gost_uri"
+    gtok=$(conf_get entry GOST_TOKEN)
+    [ -n "$gtok" ] && [ -z "${PEYVAND_GOST_TOKEN:-}" ] && export PEYVAND_GOST_TOKEN="$gtok"
+    [ -n "$gost_uri" ] && ok "Gost relay from Entry pool will be tested: $gost_uri"
+  fi
   "$BIN" pair-test client "$uri" --mode "$mode" --out-env "$PAIR_ENV" --out-txt "$PAIR_TXT" || return 1
   echo
   local yn; yn=$(lc "$(ask "Run 1-Click Smart Auto-Setup with the winning protocols? [y/n]" "y")")
@@ -1533,6 +1638,145 @@ menu_conntest(){ while true; do header "2-Server Full-Matrix Connection Test (Al
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
+# ---------- Smart Auto-Setup + Path Diagnostics (v0.50) ----------
+# First global IPv6 address of this host, or empty. Never fails the caller.
+detect_ipv6(){
+  local v=""
+  if command -v ip >/dev/null 2>&1; then
+    v=$(ip -6 -o addr show scope global up 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -vE '^(fe80|f[cd])' | head -1)
+  fi
+  if [ -z "$v" ]; then
+    v=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep ':' | grep -vE '^(fe80|f[cd])' | head -1)
+  fi
+  printf '%s' "$v"
+}
+
+# One-question setup: paste a join code (this server becomes the Entry/Iran
+# side, best path auto-tested) or press Enter (this server becomes the
+# Exit/Kharej side and prints the join command). IPv6 is auto-detected and
+# the g6 route is offered when present, instead of making the user find it.
+smart_setup(){
+  local v6 code
+  v6=$(detect_ipv6)
+  echo
+  echo "${c_b}=== Smart Auto-Setup ===${c_0}"
+  if [ -n "$v6" ]; then
+    ok "IPv6 detected on this server: $v6"
+    echo "  If IPv4 to the other side is filtered but IPv6 passes, the IPv6 GRE"
+    echo "  route (menu: g) is usually the fastest fix."
+  else
+    warn "No global IPv6 address found on this server (IPv6 GRE route unavailable here)"
+  fi
+  echo
+  echo "  Paste the join code from the Exit server  ->  this server = Entry (Iran)"
+  echo "  Press Enter with no code                  ->  this server = Exit (Kharej)"
+  code=$(ask "Join code (blank = Exit)" "")
+  if [ -n "$code" ]; then
+    setup_entry "$code"
+  else
+    setup_exit
+    if [ -n "$v6" ]; then
+      echo
+      echo "  Tip: this Exit has IPv6 ($v6). If the Iran side cannot reach it over"
+      echo "  IPv4, open the IPv6 GRE menu (key: g) on both servers."
+    fi
+  fi
+}
+
+# Every diagnostic / one-shot binary command, reachable without memorizing
+# flags. freeze/ech/frag/hop are the v0.49 path diagnostics; the rest are
+# commands that previously only existed behind the CLI runner.
+menu_diag(){ while true; do header "Path Diagnostics & Tools"
+  section "PATH DIAGNOSTICS (v0.49)"
+  item 1  "Freeze Probe"       "does data stop after handshake? (64KiB echo)"
+  item 2  "Freeze Serve"       "echo server for freeze-probe (Ctrl+C stops)"
+  item 3  "ECH Check"          "ECH config in HTTPS DNS record of a domain?"
+  item 4  "Frag Test"          "TLS ClientHello fragmentation vs SNI filter"
+  item 5  "Hop Plan"           "deterministic UDP port-hopping schedule"
+  section "LIVE STATE & BRAIN"
+  item 6  "Live Brief"         "intelligence + autopilot + paths, right now"
+  item 7  "Flight Report"      "autopilot blackbox: why it switched"
+  item 8  "Chrono Slot"        "current chrono-hop port/SNI/profile slot"
+  item 9  "Ghost Plan"         "ghost-TCP post-handshake desync plan"
+  item 10 "Pulse Test"         "verify covert-pulse control frame"
+  item 11 "Spectral Shape"     "traffic mimicry profile status / set"
+  item 12 "Playbook"           "arbitrator status / force / clear tabu"
+  section "KEYS, CODES & DISCOVERY"
+  item 13 "Entropy Check"      "lint a first flight (hex or file)"
+  item 14 "Check Code"         "fingerprint + check code of a public key"
+  item 15 "Parse Join Code"    "decode a peyvand://v1 join code"
+  item 16 "Bootstrap Fetch"    "day-zero exit discovery (dns/http/file)"
+  item 17 "Node Probe / Fleet" "probe one node or the fleet registry"
+  section "LAB & VERIFY"
+  item 18 "Intelligence Lab"   "offline packet/queue digital twin"
+  item 19 "Verify Config"      "signed config HMAC + anti-rollback check"
+  item 20 "NLP Calibrate"      "calibrate-risk / promote-nlp-candidate"
+  item 0  "Back"               ""
+  footer
+  local a b c d
+  case $(choice "[0-20]") in
+    1) a=$(ask "Target HOST:PORT (run Freeze Serve there first)" "")
+       b=$(ask "Payload bytes" "65536")
+       [ -n "$a" ] && "$BIN" freeze-probe "$a" --bytes "$b" || warn "no target given";;
+    2) a=$(ask "Listen ADDR" "0.0.0.0:29450")
+       warn "echo server running on $a - Ctrl+C to stop"
+       "$BIN" freeze-serve "$a" || true;;
+    3) a=$(ask "Domain" "www.cloudflare.com")
+       "$BIN" ech-check "$a" || true;;
+    4) a=$(ask "Target HOST:PORT" ""); b=$(ask "SNI name" "www.microsoft.com")
+       [ -n "$a" ] && "$BIN" frag-test "$a" --sni "$b" || warn "no target given";;
+    5) a=$(ask "Shared secret hex (blank = generate one to share)" "")
+       [ -z "$a" ] && { a=$("$BIN" secret | tail -1); echo "  generated secret (share with the peer): $a"; }
+       b=$(ask "Base port" "20000"); c=$(ask "Port count" "1000"); d=$(ask "Window secs" "30")
+       "$BIN" hop-plan --secret "$a" --base "$b" --count "$c" --window "$d" | head -20 || true;;
+    6) "$BIN" brief || warn "no running Entry control socket";;
+    7) a=$(ask "How many events" "40"); "$BIN" flight-report --limit "$a" || true;;
+    8) "$BIN" chrono-slot || true;;
+    9) a=$(ask "Range label" "default"); "$BIN" ghost-plan "$a" || true;;
+    10) a=$(ask "Op" "heartbeat"); b=$(ask "Text" "peyvand")
+        "$BIN" pulse-test "$a" "$b" || true;;
+    11) a=$(lc "$(ask "Action [status|set]" "status")")
+        if [ "$a" = set ]; then
+          b=$(ask "Profile [web_h2|hls_video|webrtc_voice|api_telemetry]" "web_h2")
+          "$BIN" spectral set "$b" || true
+        else "$BIN" spectral status || true; fi;;
+    12) a=$(lc "$(ask "Action [status|force|clear-tabu]" "status")")
+        case "$a" in
+          force) b=$(ask "Playbook [balanced|dpi_stealth|mirage|media|chrono|siphon|fnt]" "balanced")
+                 "$BIN" playbook force "$b" || true;;
+          clear-tabu) "$BIN" playbook clear-tabu || true;;
+          *) "$BIN" playbook status || true;;
+        esac;;
+    13) a=$(ask "Hex flight (blank = read a file instead)" "")
+        if [ -n "$a" ]; then "$BIN" entropy-check --hex "$a" || true
+        else b=$(ask "File path" ""); [ -n "$b" ] && "$BIN" entropy-check --file "$b" || warn "nothing given"; fi;;
+    14) a=$(ask "Hex public key" ""); [ -n "$a" ] && "$BIN" check-code "$a" || warn "no key given";;
+    15) a=$(ask "Join code" ""); [ -n "$a" ] && "$BIN" parse-join "$a" || warn "no code given";;
+    16) a=$(ask "Bootstrap public key hex" "")
+        b=$(ask "Channels (dns:NAME,http://H/P,file:/F)" "")
+        if [ -n "$a" ] && [ -n "$b" ]; then "$BIN" bootstrap-fetch --pubkey "$a" --channels "$b" || true
+        else warn "need both key and channels"; fi;;
+    17) a=$(lc "$(ask "Action [probe|fleet]" "probe")")
+        if [ "$a" = fleet ]; then "$BIN" node fleet || true
+        else b=$(ask "Node HOST:PORT" ""); [ -n "$b" ] && "$BIN" node probe --addr "$b" || warn "no address given"; fi;;
+    18) a=$(ask "Scenario" "all"); b=$(ask "Steps" "1000")
+        "$BIN" intelligence-lab --scenario "$a" --steps "$b" || true;;
+    19) a=$(ask "Signed config file" ""); b=$(ask "Hex key" "")
+        if [ -n "$a" ] && [ -n "$b" ]; then "$BIN" verify-config "$a" "$b" || true
+        else warn "need file and key"; fi;;
+    20) a=$(lc "$(ask "Action [calibrate|promote]" "calibrate")")
+        if [ "$a" = promote ]; then
+          b=$(ask "Holdout TSV path" "")
+          [ -n "$b" ] && "$BIN" promote-nlp-candidate "$b" || warn "no path given"
+        else
+          b=$(ask "Train TSV path" ""); c=$(ask "Holdout TSV path" ""); d=$(ask "Output model path" "")
+          if [ -n "$b" ] && [ -n "$c" ] && [ -n "$d" ]; then
+            "$BIN" calibrate-risk "$b" "$c" "$d" || true
+          else warn "need train, holdout and output paths"; fi
+        fi;;
+    0|b|"") return;; *) warn "unknown choice";;
+  esac; pause; done; }
+
 menu_setup(){ while true; do header "Setup Wizard"
   section "INSTALL A ROLE ON THIS SERVER"
   item 1 "Auto-Setup Exit"     "Kharej: ALL multi-carrier listeners + join code"
@@ -1541,10 +1785,13 @@ menu_setup(){ while true; do header "Setup Wizard"
   item 4 "Setup Bridge"        "Iran relay with international access"
   item 5 "Show Join Code"      "print one-line Iran install command"
   item 6 "Push to Iran (SSH)"  "copy binary + scripts over SSH"
+  item 7 "Smart Auto-Setup"    "1 question + auto IPv6 detect (recommended)"
+  item 8 "Path Diagnostics"    "freeze / ECH / frag / hop + all tools"
   item 0 "Back"                ""
   footer
-  case $(choice "[0-6]") in
+  case $(choice "[0-8]") in
     1) setup_exit;; 2) setup_entry;; 3) auto_optimize_entry;; 4) setup_bridge;; 5) show_join;; 6) push_to "";;
+    7) smart_setup;; 8) menu_diag; continue;;
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
@@ -1675,24 +1922,63 @@ menu_forensics(){ while true; do header "Forensics & Telegram Alerts"
   section "NETWORK FILTERING DETECTION"
   item 1 "Live Forensics Report"    "censor.status + sbsx.status (no socat)"
   item 2 "Open Forensics TUI"       "live visual panel & transport rank bars"
-  section "TELEGRAM ALERTS & BOT"
-  item 3 "Configure Instant Alerts" "BOT_TOKEN:CHAT_ID + optional SOCKS5 proxy"
+  section "TELEGRAM TUNNEL EVENTS (switch/down/recovered/regime/path-test)"
+  local tg_state="not configured"
+  [ -n "$(conf_get entry ALERT_TELEGRAM)" ] && tg_state="configured"
+  [ "$(lc "$(conf_get entry ALERT_EVENTS)")" = off ] && tg_state="$tg_state, OFF"
+  item 3 "Configure Event Bot"      "bot token + chat id, hidden input ($tg_state)"
   item 4 "Setup Telegram Bot"       "interactive /censor /intel /sbsx /pool"
-  item 5 "Alert Cooldown (secs)"    "anti-spam window (default 300s)"
+  item 5 "Test Event Message"       "send a test event to the chat now"
+  item 6 "Toggle Event Reports"     "on/off (keeps the saved token)"
+  item 7 "Anti-Spam Limits"         "max msgs/hour + summary period (default 20/h, daily)"
+  item 8 "Censor Cooldown (secs)"   "regime alert window (default 300s)"
   item 0 "Back"                     ""
   footer
-  case $(choice "[0-5]") in
+  case $(choice "[0-8]") in
     1) show_censor_live ;;
     2) if command -v peyvand-tui >/dev/null; then peyvand-tui --tab forensics; else warn "peyvand-tui not installed"; fi ;;
-    3) has_role entry || { warn "instant alerts live on Entry role"; pause; continue; }
-       local tg px def_px="socks5h://$(conf_get entry SOCKS)"
-       tg=$(ask "Telegram BOT_TOKEN:CHAT_ID (blank=disable)" "$(conf_get entry ALERT_TELEGRAM)")
-       px=$(ask "Alert proxy URL (blank=direct)" "${def_px}")
-       conf_set entry ALERT_TELEGRAM "$tg"
+    3) has_role entry || { warn "event reports live on Entry role"; pause; continue; }
+       local tok cid px def_px="socks5h://$(conf_get entry SOCKS)" cur_chat=""
+       echo "  1) Create a bot with @BotFather (/newbot) and copy its token."
+       echo "  2) Message your bot once, then get your chat id from @userinfobot."
+       echo "  Leave the token blank to keep the currently saved one (never shown)."
+       tok=$(ask_secret "Bot token (hidden)")
+       if [ -z "$tok" ]; then
+         local cur; cur=$(conf_get entry ALERT_TELEGRAM); tok="${cur%:*}"; cur_chat="${cur##*:}"
+         [ -n "$tok" ] && [ "$tok" != "$cur" ] || { warn "no saved token; enter one"; pause; continue; }
+       fi
+       [[ "$tok" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { warn "token format looks wrong (expected 123456:ABC...)"; pause; continue; }
+       cid=$(ask "Chat id (your user id, or negative group/channel id)" "$cur_chat")
+       [[ "$cid" =~ ^-?[0-9]+$ ]] || { warn "chat id must be a number"; pause; continue; }
+       px=$(ask "Alert proxy URL (blank=direct, recommended: via tunnel)" "${def_px}")
+       conf_set entry ALERT_TELEGRAM "$tok:$cid"
        conf_set entry ALERT_PROXY "$px"
-       apply_role entry ;;
+       conf_set entry ALERT_EVENTS "on"
+       apply_role entry
+       echo "  Sending a test event..."
+       PEYVAND_ALERT_TELEGRAM="$tok:$cid" PEYVAND_ALERT_PROXY="$px" "$BIN" alert-test || warn "test send failed (check token/chat/proxy); settings are saved" ;;
     4) menu_tgbot ;;
-    5) local r cd; r=$(role_pick) || { pause; continue; }
+    5) has_role entry || { warn "event reports live on Entry role"; pause; continue; }
+       local tg px; tg=$(conf_get entry ALERT_TELEGRAM); px=$(conf_get entry ALERT_PROXY)
+       [ -n "$tg" ] || { warn "not configured yet: use item 3 first"; pause; continue; }
+       PEYVAND_ALERT_TELEGRAM="$tg" PEYVAND_ALERT_PROXY="$px" "$BIN" alert-test || warn "test send failed (check token/chat/proxy)" ;;
+    6) has_role entry || { warn "event reports live on Entry role"; pause; continue; }
+       if [ "$(lc "$(conf_get entry ALERT_EVENTS)")" = off ]; then
+         conf_set entry ALERT_EVENTS "on"; ok "event reports ON"
+       else
+         conf_set entry ALERT_EVENTS "off"; ok "event reports OFF (token kept)"
+       fi
+       apply_role entry ;;
+    7) has_role entry || { warn "event reports live on Entry role"; pause; continue; }
+       local mx sh
+       mx=$(ask "Max event messages per hour (0=no cap)" "$(conf_get entry ALERT_MAX_PER_HOUR)")
+       sh=$(ask "Summary period in hours (0=off, 24=daily)" "$(conf_get entry ALERT_SUMMARY_HOURS)")
+       if [[ "${mx:-20}" =~ ^[0-9]+$ ]] && [[ "${sh:-24}" =~ ^[0-9]+$ ]]; then
+         conf_set entry ALERT_MAX_PER_HOUR "${mx:-20}"
+         conf_set entry ALERT_SUMMARY_HOURS "${sh:-24}"
+         apply_role entry
+       else warn "must be integers"; fi ;;
+    8) local r cd; r=$(role_pick) || { pause; continue; }
        cd=$(ask "Censor alert cooldown seconds (30..3600)" "$(conf_get "$r" CENSOR_COOLDOWN)")
        [[ "${cd:-300}" =~ ^[0-9]+$ ]] && { conf_set "$r" CENSOR_COOLDOWN "${cd:-300}"; apply_role "$r"; } || warn "must be integer" ;;
     0|b|"") return;; *) warn "unknown choice";;
@@ -1716,9 +2002,10 @@ menu_intel(){ while true; do header "Intelligence, Stealth & Bootstrap"
   item 11 "Vanguard / Omega Live" "6-regime FSM, 6D contextual learner, Sentinel"
   item 12 "Toggle Brownout/Rotate" "opt-in voluntary failover on throttle/burn"
   item 13 "Wartime DNS Survival"  "configure BADSABA DNS + Autopilot blackout"
+  item 14 "Intelligence Cycle"     "full probe/learn/re-rank/decide cycle, minutes (default 15, 0=off)"
   item 0 "Back"                   ""
   footer
-  case $(choice "[0-13]") in
+  case $(choice "[0-14]") in
     1) has_role entry || { warn "Entry role required"; pause; continue; }
        local cur; cur=$(conf_get entry AUTOPILOT)
        [ "$(lc "${cur:-off}")" = on ] && conf_set entry AUTOPILOT "off" || conf_set entry AUTOPILOT "on"
@@ -1773,6 +2060,13 @@ menu_intel(){ while true; do header "Intelligence, Stealth & Bootstrap"
           conf_set entry BADSABA_TARGET ""
         fi
         apply_role entry ;;
+    14) has_role entry || { warn "Entry role required"; pause; continue; }
+        local cm; cm=$(ask "Intelligence cycle minutes (1..1440, 0=off)" "$(conf_get entry INTEL_CYCLE_MIN)")
+        if [[ "${cm:-15}" =~ ^[0-9]+$ ]]; then
+          conf_set entry INTEL_CYCLE_MIN "${cm:-15}"
+          ok "intelligence cycle every ${cm:-15} min (probe all paths, learn, re-rank, decide)"
+          apply_role entry
+        else warn "must be an integer"; fi ;;
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
@@ -2583,6 +2877,7 @@ menu_gost(){
   if [ "$render_only" = y ] || [ "$render_only" = yes ]; then
     "$BIN" peyvand-gost-relay peyvand-gost-relay-tls --listen "$listen" --username "$username" --password "$password" --render || return 1
   else
+    ensure_peyvand_gost || return 1
     "$BIN" peyvand-gost-relay peyvand-gost-relay-tls --listen "$listen" --username "$username" --password "$password" --apply || return 1
     r=$(role_pick 2>/dev/null || true); [ -n "$r" ] && env_set "$(envf "$r")" PEYVAND_GOST_TOKEN "$password" || true
     # relay server uses shared token; rendered client uses PEYVAND_GOST_TOKEN on Entry
@@ -2613,6 +2908,7 @@ menu_peyvand_gost_relay(){
   if [ "$render_only" = y ] || [ "$render_only" = yes ]; then
     "$BIN" peyvand-gost-relay "$t" --listen "$listen" --username "$username" ${password:+--password "$password"} --render || return 1
   else
+    ensure_peyvand_gost || return 1
     "$BIN" peyvand-gost-relay "$t" --listen "$listen" --username "$username" ${password:+--password "$password"} --apply || return 1
   fi
   echo
@@ -2675,9 +2971,10 @@ menu_advanced(){ while true; do header "Complete Feature Console - no manual edi
   item 12 "Role Configuration Editor"   "view/set/unset every key + runtime env + restart"
   item 13 "CLI Command Runner"         "every peyvand subcommand + flags, no shell needed"
   item 14 "Backup / Update / Doctor"   "backup, restore, update, cleanup, ops, verify"
+  item 15 "Path Diagnostics & Tools"   "freeze, ECH, frag, hop, brief, lab, verify"
   item 0  "Back"                       ""
   footer
-  case $(choice "[0-14]") in
+  case $(choice "[0-15]") in
     1) "$BIN" transports || true; pause;;
     2) menu_choose_tunnel;;
     3) menu_candidate_pool;;
@@ -2709,6 +3006,7 @@ menu_advanced(){ while true; do header "Complete Feature Console - no manual edi
     12) menu_role_config;;
     13) menu_cli_runner;;
     14) menu_optimize;;
+    15) menu_diag;;
     0|b|q|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
@@ -2720,7 +3018,7 @@ cli_help(){ cat <<EOF
     peyvand-manager peyvand-gost-relay <transport> [--listen ADDR] [--apply]
     peyvand-manager frp-advanced <frp-quic|frp-wss-cdn|frp-kcp-turbo|frp-tcpmux-sni|frp-xtcp|frp-sudp|frp-stealth-tls>
     peyvand-manager catalog | censor | sbsx | intel | ltm
-    peyvand-manager suite | g6 | logs | fix-clock | tune | backup | restore FILE
+    peyvand-manager suite | g6 | diag | smart-setup | logs | fix-clock | tune | backup | restore FILE
     peyvand-manager update | update-manager | cleanup | version
 EOF
 }
@@ -2728,7 +3026,7 @@ EOF
 menu(){
   while true; do
     render_main_menu
-    case $(choice "[0-12]") in
+    case $(choice "[0-13]") in
       1) menu_setup; continue;;
       2|t) if command -v peyvand-tui >/dev/null; then peyvand-tui; continue; else warn "peyvand-tui not installed"; fi;;
       3|ct) menu_conntest; continue;;
@@ -2742,6 +3040,7 @@ menu(){
       10) menu_manage; continue;;
       11) menu_optimize; continue;;
       12) menu_advanced; continue;;
+      13|d|diag) menu_diag; continue;;
       0|q|quit|exit) exit 0;;
       e) setup_exit;; i) setup_entry;; j) show_join;; p) push_to "";; k) manage_keys;; h|"?") cli_help;;
       "") continue;; *) warn "unknown choice";;
@@ -2774,9 +3073,11 @@ case "$(lc "${1:-menu}")" in
   tune) tune;; tune-revert) tune_revert;; tune-status) sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc;;
   suite|ts) menu_tunnel_suite;;
   g6) menu_g6;;
+  diag|diagnostics) menu_diag;;
+  smart-setup|smart) smart_setup;;
   sbsx) menu_sbsx;;
   ltm|tunnels) menu_ltm;;
   intel) menu_intel;;
   cleanup) cleanup;; version) echo "peyvand-manager $VERSION_MGR";;
-  *) echo "usage: peyvand-manager [menu|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|tune|backup|update]"; exit 2;;
+  *) echo "usage: peyvand-manager [menu|smart-setup|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|diag|tune|backup|update]"; exit 2;;
 esac

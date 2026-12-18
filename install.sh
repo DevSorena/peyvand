@@ -181,6 +181,11 @@ install_from_dir() {
     rollback_existing
     die "Failed to install peyvand binary."
   fi
+  # peyvand-gost ships inside the release archive: gost:// and the relay-*
+  # transports need it on BOTH servers, so it is not optional decoration.
+  if [ -f "$dir/peyvand-gost" ]; then
+    install -m 0755 "$dir/peyvand-gost" "$PREFIX/peyvand-gost" && HELPERS_DONE="$HELPERS_DONE peyvand-gost "
+  fi
   for f in peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
     if [ -f "$dir/$f" ]; then
       if ! install -m 0755 "$dir/$f" "$PREFIX/$f"; then
@@ -219,6 +224,11 @@ build_from_source() {
   ( cd "$TMP/src" && { [ -f Cargo.lock ] || cargo generate-lockfile; } && cargo build --release --locked --features full )
   mkdir -p "$TMP/out"
   cp "$TMP/src/target/release/peyvand" "$TMP/out/"
+  if need go && [ -d "$TMP/src/integrations/peyvand-gost" ]; then
+    say "Building peyvand-gost from source..."
+    ( cd "$TMP/src/integrations/peyvand-gost" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/out/peyvand-gost" ./cmd/peyvand-gost ) \
+      || say "[!] peyvand-gost source build failed; gost methods will be unavailable until it is installed"
+  fi
   for f in peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
     [ ! -f "$TMP/src/scripts/$f" ] || cp "$TMP/src/scripts/$f" "$TMP/out/"
   done
@@ -331,24 +341,45 @@ echo "  Live dashboard       : peyvand-tui"
 echo "  Help / all commands  : peyvand --help"
 echo "  systemd unit samples : https://github.com/$REPO/tree/main/deploy/systemd"
 # ---------- Peyvand-Gost (rebranded go-gost/gost v3, MIT; peyvand-gost-relay-* transports) ----------
+# gost:// and every peyvand-gost-relay-* method need the peyvand-gost binary on BOTH
+# servers. It used to be skipped silently (no Go / no local checkout on a curl|bash
+# install), so gost only failed later at runtime. Now: archive copy -> release asset
+# (checksum-verified) -> source build -> loud, explicit warning with the fix.
 if [ "${PEYVAND_WITH_GOST:-1}" = 1 ]; then
-  PEYVAND_INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
-  PEYVAND_GOST_INSTALLER=""
-  if [ -f "$PEYVAND_INSTALL_DIR/peyvand-gost-install.sh" ]; then
-    PEYVAND_GOST_INSTALLER="$PEYVAND_INSTALL_DIR/peyvand-gost-install.sh"
-  elif [ -f "$PEYVAND_INSTALL_DIR/scripts/peyvand-gost-install.sh" ]; then
-    PEYVAND_GOST_INSTALLER="$PEYVAND_INSTALL_DIR/scripts/peyvand-gost-install.sh"
-  fi
   if [ -x "$PREFIX/peyvand-gost" ]; then
-    "$PREFIX/peyvand-gost" -V 2>/dev/null || true
-  elif [ -n "$PEYVAND_GOST_INSTALLER" ] && command -v go >/dev/null 2>&1; then
-    if BIN_DIR="$PREFIX" PEYVAND_GOST_REPO_DIR="$PEYVAND_INSTALL_DIR/integrations/peyvand-gost" bash "$PEYVAND_GOST_INSTALLER" install; then
-      ok "peyvand-gost installed"
-    else
-      echo "[!] peyvand-gost install skipped (see logs); Peyvand native transports unaffected"
+    ok "peyvand-gost installed: $("$PREFIX/peyvand-gost" -V 2>/dev/null | head -1 || echo present)"
+  else
+    GOST_ASSET="peyvand-gost-linux-$ARCH.tar.gz"
+    if [ -n "$MIRROR" ]; then GOST_BASE="$MIRROR"
+    elif [ "$VERSION" = latest ]; then GOST_BASE="https://github.com/$REPO/releases/latest/download"
+    else GOST_BASE="https://github.com/$REPO/releases/download/$VERSION"; fi
+    say "Installing peyvand-gost ($GOST_ASSET)..."
+    if fetch "$GOST_BASE/$GOST_ASSET" "$TMP/$GOST_ASSET" 2>/dev/null; then
+      rc=0; verify_archive "$TMP/$GOST_ASSET" "$GOST_ASSET" "$GOST_BASE/$GOST_ASSET" || rc=$?
+      case "$rc" in
+        0) ;;
+        1) die "peyvand-gost checksum mismatch - aborting." ;;
+        *) say "[!] No checksum published for $GOST_ASSET (older release?); installing unverified. sha256: $(sha256sum "$TMP/$GOST_ASSET" | awk '{print $1}')" ;;
+      esac
+      mkdir -p "$TMP/gost" && tar -xzf "$TMP/$GOST_ASSET" -C "$TMP/gost" peyvand-gost 2>/dev/null \
+        && install -m 0755 "$TMP/gost/peyvand-gost" "$PREFIX/peyvand-gost" \
+        && ok "peyvand-gost installed from release"
     fi
-  elif [ -n "$PEYVAND_GOST_INSTALLER" ]; then
-    echo "[!] peyvand-gost not installed: Go toolchain missing; run scripts/peyvand-gost-install.sh install when available"
+    if [ ! -x "$PREFIX/peyvand-gost" ]; then
+      PEYVAND_INSTALL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+      if [ -f "$PEYVAND_INSTALL_DIR/scripts/peyvand-gost-install.sh" ] && command -v go >/dev/null 2>&1; then
+        BIN_DIR="$PREFIX" PEYVAND_GOST_REPO_DIR="$PEYVAND_INSTALL_DIR/integrations/peyvand-gost" \
+          bash "$PEYVAND_INSTALL_DIR/scripts/peyvand-gost-install.sh" install \
+          && ok "peyvand-gost installed (source build)" || true
+      fi
+    fi
+    if [ ! -x "$PREFIX/peyvand-gost" ]; then
+      echo "[!] WARNING: peyvand-gost is NOT installed. Native Peyvand transports work,"
+      echo "    but gost:// and peyvand-gost-relay-* will fail on this server."
+      echo "    Fix: install Go and run scripts/peyvand-gost-install.sh install from a"
+      echo "    Peyvand checkout, or re-run install.sh once the release asset is reachable."
+      echo "    (Set PEYVAND_WITH_GOST=0 to silence this if you never use gost.)"
+    fi
   fi
 fi
 

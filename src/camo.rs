@@ -22,7 +22,7 @@ use std::net::IpAddr;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{duplex, split, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{duplex, split, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
@@ -391,7 +391,7 @@ impl Replay {
     }
 }
 
-async fn read_record(tcp: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
+async fn read_record<S: AsyncRead + Unpin>(tcp: &mut S) -> Result<(u8, Vec<u8>)> {
     let mut h = [0u8; 5];
     tcp.read_exact(&mut h).await?;
     let len = u16::from_be_bytes([h[3], h[4]]) as usize;
@@ -541,11 +541,23 @@ pub async fn server(
     Ok(Some(spawn_pumps(tcp, cfg.pad_max)))
 }
 
-pub async fn client(mut tcp: TcpStream, cfg: &CamoCfg) -> Result<BoxRw> {
+pub async fn client(tcp: TcpStream, cfg: &CamoCfg) -> Result<BoxRw> {
+    let peer = tcp.peer_addr().ok();
+    client_over(tcp, cfg, peer).await
+}
+
+/// Camo handshake over any already-connected stream (e.g. a gost/frp relay
+/// stream whose target is the Exit's camo main listener: the relay forwards
+/// raw TCP, so without this wrap the plain link hello hits the camo server,
+/// gets handed to the decoy fallback, and the dial dies as `early eof` /
+/// garbage frame). `peer` is only used for range/fragmentation telemetry.
+pub async fn client_over<S>(mut tcp: S, cfg: &CamoCfg, peer: Option<std::net::SocketAddr>) -> Result<BoxRw>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let sni_used = pick_sni(&cfg.sni).to_string();
     let hello = build_client_hello_for(cfg, now_unix(), &sni_used);
     let sid_arr: [u8; 32] = parse_hello(&hello).map(|(_, s)| s).unwrap_or([0u8; 32]);
-    let peer = tcp.peer_addr().ok();
     let peer_range = peer.map(|a| crate::cartographer::range_label(a.ip())).unwrap_or_else(|| "-".to_string());
     let peer_port = peer.map(|a| a.port()).unwrap_or(443);
     // Prism: fragmentation is chosen per destination range from what actually worked
@@ -700,11 +712,14 @@ fn chaff_body_len(mode: Padding) -> usize {
     }
 }
 
-fn spawn_pumps(tcp: TcpStream, pad_max: usize) -> BoxRw {
+fn spawn_pumps<S>(tcp: S, pad_max: usize) -> BoxRw
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mode = padding_mode();
     let pad_max = if mode == Padding::Heavy { pad_max.max(128) } else { pad_max };
     let (user, inner) = duplex(128 * 1024);
-    let (mut tr, mut tw) = tcp.into_split();
+    let (mut tr, mut tw) = split(tcp);
     let (mut br, mut bw) = split(inner);
 
     tokio::spawn(async move {

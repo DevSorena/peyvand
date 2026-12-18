@@ -166,6 +166,7 @@ async fn connect_exit(
             if let Some((score, obs)) = adaptive.path_score(&addr) { exits.update_path_intel(&addr, score, obs); }
         }
     }
+    exits.release_pick(&addr);
     let stream = res.with_context(|| format!("exit {addr}"))?;
     Ok((addr, stream))
 }

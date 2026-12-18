@@ -41,6 +41,10 @@ const DNS_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct ExitCfg {
     pub listen: String,
+    /// Optional explicit second (IPv6) listener, e.g. `[::]:443`. When unset, a
+    /// wildcard IPv4 `--listen 0.0.0.0:PORT` is upgraded to dual-stack `[::]:PORT`
+    /// automatically (falling back to IPv4-only when IPv6 is unavailable).
+    pub listen6: Option<String>,
     pub udp_listen: Option<String>,
     pub sbsx_listen: Option<String>,
     pub zalzal_listen: Option<String>,
@@ -111,8 +115,84 @@ impl PeerQuota {
     }
 }
 
-pub async fn run(cfg: ExitCfg) -> Result<()> {
-    let l = TcpListener::bind(&cfg.listen).await?;
+/// Dual-stack upgrade for a wildcard listen address: `0.0.0.0:PORT` -> `[::]:PORT`
+/// (one socket accepting IPv6 and IPv4-mapped peers). Anything else (specific IP,
+/// hostname, already-IPv6) is returned unchanged. Live-test bug: the Exit bound
+/// 0.0.0.0 only by default, so every IPv6 carrier was refused until a second
+/// hand-configured service was added.
+pub fn dual_stack_addr(listen: &str) -> String {
+    match listen.strip_prefix("0.0.0.0:") {
+        Some(port) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("[::]:{port}")
+        }
+        _ => listen.to_string(),
+    }
+}
+
+/// Bind the main Exit listener, preferring dual-stack for wildcard IPv4 addresses.
+/// IPv4 keeps working either way: `[::]` accepts v4-mapped peers on Linux, and if
+/// the IPv6 bind fails (no IPv6 on the host) we fall back to the requested address.
+async fn bind_main_listener(listen: &str) -> Result<TcpListener> {
+    let dual = dual_stack_addr(listen);
+    if dual != listen {
+        match TcpListener::bind(&dual).await {
+            Ok(l) => {
+                eprintln!("[exit] dual-stack listen {dual} (IPv6 + IPv4; requested {listen})");
+                return Ok(l);
+            }
+            Err(e) => {
+                eprintln!("[exit] dual-stack bind {dual} failed ({e}); falling back to {listen}");
+            }
+        }
+    }
+    Ok(TcpListener::bind(listen).await?)
+}
+
+pub async fn run(mut cfg: ExitCfg) -> Result<()> {
+    // Upgrade every wildcard carrier listen to dual-stack too (udp/sbsx/ws/... were
+    // IPv4-only by default, refusing IPv6 carriers), but only when this host can
+    // actually bind IPv6 — otherwise keep the requested IPv4 addresses untouched.
+    if TcpListener::bind("[::]:0").await.is_ok() {
+        for addr in [
+            &mut cfg.udp_listen,
+            &mut cfg.sbsx_listen,
+            &mut cfg.zalzal_listen,
+            &mut cfg.shabnam_listen,
+            &mut cfg.sarab_listen,
+            &mut cfg.badsaba_listen,
+            &mut cfg.sangar_listen,
+            &mut cfg.sadaf_listen,
+            &mut cfg.nafas_listen,
+            &mut cfg.tufan_listen,
+            &mut cfg.peygham_listen,
+            &mut cfg.ktunnel_listen,
+            &mut cfg.ws_listen,
+            &mut cfg.wss_listen,
+        ] {
+            if let Some(a) = addr.as_mut() {
+                *a = dual_stack_addr(a);
+            }
+        }
+    }
+    let l = bind_main_listener(&cfg.listen).await?;
+    // Explicit --listen6: second listener feeding the same accept handling. A bind
+    // failure here is fatal (the operator asked for it by name), unlike the
+    // best-effort dual-stack upgrade above.
+    let l6 = match &cfg.listen6 {
+        // Manager may set --listen6 [::]:PORT next to --listen 0.0.0.0:PORT, which
+        // the dual-stack upgrade already bound: that is the same socket, not an error.
+        Some(addr) if *addr == dual_stack_addr(&cfg.listen) || *addr == cfg.listen => {
+            eprintln!("[exit] --listen6 {addr} already covered by the main listener; skipping");
+            None
+        }
+        Some(addr) => Some(TcpListener::bind(addr).await.map_err(|e| {
+            anyhow::anyhow!("--listen6 {addr}: {e}")
+        })?),
+        None => None,
+    };
+    if let Some(addr) = &cfg.listen6 {
+        eprintln!("[exit] also listening on {addr} (--listen6)");
+    }
     let transport_name = match (cfg.camo.is_some(), cfg.udp_listen.is_some()) {
         (true, true) => "tcp+camo/udp",
         (true, false) => "tcp+camo",
@@ -740,6 +820,53 @@ pub async fn run(cfg: ExitCfg) -> Result<()> {
         }
     }
 
+    if let Some(l6) = l6 {
+        let (cfg6, replay6, fb6, conn6, pq6, sr6, ctl6, pre6) = (
+            cfg.clone(),
+            replay.clone(),
+            fb_limiter.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            session_reg.clone(),
+            ctl.clone(),
+            preauth_sem.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = ctl6.drain_notify.notified() => break,
+                    res = l6.accept() => {
+                        let (s, peer) = match res {
+                            Ok(v) => v,
+                            Err(e) => {
+                                crate::util::accept_error_pause(&e).await;
+                                continue;
+                            }
+                        };
+                        let Ok(pre_permit) = pre6.clone().try_acquire_owned() else {
+                            drop(s);
+                            continue;
+                        };
+                        let (cfg, replay, fb_limiter, conn_sem, peer_quota, sreg) = (
+                            cfg6.clone(),
+                            replay6.clone(),
+                            fb6.clone(),
+                            conn6.clone(),
+                            pq6.clone(),
+                            sr6.clone(),
+                        );
+                        tokio::spawn(async move {
+                            let _pre_permit = pre_permit;
+                            if let Err(e) = handle(s, peer.ip(), &cfg, &replay, &fb_limiter, &conn_sem, &peer_quota, &sreg).await {
+                                stats::log_err_rl(&format!("[exit] {peer}: {e}"));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+
     loop {
         tokio::select! {
             _ = ctl.drain_notify.notified() => {
@@ -939,4 +1066,36 @@ async fn connect(addr: &[u8], allow_private: bool) -> Result<TcpStream> {
         }
     }
     Err(last.unwrap_or_else(|| anyhow::anyhow!("no addresses reachable")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dual_stack_upgrade_only_for_wildcard_ipv4() {
+        assert_eq!(dual_stack_addr("0.0.0.0:443"), "[::]:443");
+        assert_eq!(dual_stack_addr("0.0.0.0:8443"), "[::]:8443");
+        // Specific addresses and already-IPv6 listens are operator intent: untouched.
+        assert_eq!(dual_stack_addr("203.0.113.5:443"), "203.0.113.5:443");
+        assert_eq!(dual_stack_addr("[::]:443"), "[::]:443");
+        assert_eq!(dual_stack_addr("[2001:db8::1]:443"), "[2001:db8::1]:443");
+        assert_eq!(dual_stack_addr("127.0.0.1:443"), "127.0.0.1:443");
+        assert_eq!(dual_stack_addr("0.0.0.0:"), "0.0.0.0:");
+        assert_eq!(dual_stack_addr("0.0.0.0:https"), "0.0.0.0:https");
+    }
+
+    #[tokio::test]
+    async fn dual_stack_listener_accepts_ipv4_peers() {
+        // Bind via the upgrade path on an ephemeral port; an IPv4 connect must land
+        // (v4-mapped) so existing IPv4 Entries keep working after the upgrade.
+        let l = bind_main_listener("0.0.0.0:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let client = tokio::spawn(async move {
+            tokio::net::TcpStream::connect(("127.0.0.1", port)).await
+        });
+        let accepted = tokio::time::timeout(Duration::from_secs(5), l.accept()).await;
+        assert!(accepted.is_ok(), "IPv4 peer must be accepted on the dual-stack socket");
+        let _ = client.await;
+    }
 }

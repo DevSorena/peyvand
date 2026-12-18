@@ -24,7 +24,7 @@ pub enum Verdict {
 }
 
 pub fn classify(moved: usize, total: usize, elapsed: Duration) -> Verdict {
-    if moved == 0 {
+    if total == 0 || moved == 0 {
         return Verdict::Unreachable;
     }
     if moved < total {
@@ -79,7 +79,17 @@ pub fn serve(addr: &str) -> Result<()> {
 /// mid-stream freeze is reported with the exact byte count.
 pub fn probe(addr: &str, total: usize, timeout: Duration) -> Result<ProbeReport> {
     let start = Instant::now();
-    let mut stream = match TcpStream::connect(addr) {
+    // connect_timeout: plain connect() to a blackholed address hangs for the
+    // OS TCP timeout (minutes), far beyond the probe timeout.
+    let sock_addr = match addr.parse::<std::net::SocketAddr>() {
+        Ok(a) => Some(a),
+        Err(_) => std::net::ToSocketAddrs::to_socket_addrs(&addr).ok().and_then(|mut i| i.next()),
+    };
+    let connect_res = match sock_addr {
+        Some(a) => TcpStream::connect_timeout(&a, timeout),
+        None => TcpStream::connect(addr),
+    };
+    let mut stream = match connect_res {
         Ok(s) => s,
         Err(_) => {
             return Ok(ProbeReport {
@@ -133,6 +143,7 @@ pub fn report_json(addr: &str, r: &ProbeReport) -> String {
         }
         Verdict::Unreachable => ("unreachable", String::new()),
     };
+    let addr = addr.replace('\\', "\\\\").replace('"', "\\\"");
     format!(
         "{{\"addr\":\"{addr}\",\"sent\":{},\"received\":{},\"total\":{},\"elapsed_ms\":{},\"verdict\":\"{verdict}\"{detail}}}",
         r.sent,
@@ -206,5 +217,10 @@ mod tests {
         });
         let r = probe(&addr, DEFAULT_BYTES, Duration::from_millis(800)).unwrap();
         assert_eq!(r.verdict, Verdict::Frozen { moved: 16384 });
+    }
+    #[test]
+    fn classify_zero_total_is_unreachable() {
+        assert_eq!(classify(0, 0, Duration::from_secs(1)), Verdict::Unreachable);
+        assert_eq!(classify(10, 0, Duration::from_secs(1)), Verdict::Unreachable);
     }
 }

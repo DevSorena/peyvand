@@ -60,6 +60,13 @@ impl History {
         }
         onsets.sort_unstable();
         onsets.dedup();
+        if onsets.len() > MAX_ONSETS {
+            onsets.drain(..onsets.len() - MAX_ONSETS);
+        }
+        survivors.retain(|c, n| !c.is_empty() && c.len() <= 32 && *n > 0);
+        for n in survivors.values_mut() {
+            *n = (*n).min(1000);
+        }
         Self { onsets, survivors }
     }
 
@@ -83,6 +90,14 @@ impl History {
         }
         let e = self.survivors.entry(carrier.to_string()).or_insert(0);
         *e = e.saturating_add(1).min(1000);
+        // Decay: survivor counts only ever grew, so a carrier that survived
+        // last year's outages kept its boost forever.
+        if self.survivors.values().copied().sum::<u32>() > 256 {
+            self.survivors.retain(|_, c| {
+                *c /= 2;
+                *c > 0
+            });
+        }
     }
 
     pub fn survivor_count(&self, carrier: &str) -> u32 {
@@ -226,7 +241,9 @@ pub fn should_prewarm(h: &History, now: u64, lead: u64, threshold: f64, min_days
 
 /// Called by `netwatch` after an outage of at least 20 s; `onset` is when it started.
 pub fn record_outage(onset: u64) {
-    LAST_OUTAGE_ONSET.store(onset.max(now_unix()), Relaxed);
+    // Window starts when we learn of the outage; a future/clock-skewed onset
+    // used to keep the learning window open indefinitely.
+    LAST_OUTAGE_ONSET.store(now_unix(), Relaxed);
     if !enabled() {
         return;
     }
@@ -248,7 +265,8 @@ pub fn spawn() {
         eprintln!("[predict] loaded {} outage onset(s) from history", loaded.len());
         *hist().lock().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
-    let threshold = env_f64("PEYVAND_PREDICT_THRESHOLD", 0.5).clamp(0.1, 1.0);
+    let threshold_raw = env_f64("PEYVAND_PREDICT_THRESHOLD", 0.5);
+    let threshold = if threshold_raw.is_finite() { threshold_raw.clamp(0.1, 1.0) } else { 0.5 };
     let lead = env_u64("PEYVAND_PREDICT_LEAD_SECS", 300).min(3600);
     let min_days = env_u64("PEYVAND_PREDICT_MIN_DAYS", 14).max(14);
     tokio::spawn(async move {
@@ -338,5 +356,14 @@ mod tests {
         let reloaded = History::parse(&h.to_text());
         assert_eq!(reloaded.survivor_count("sbsx"), 4);
         assert_eq!(reloaded.survivor_count("tcp"), 1);
+    }
+    #[test]
+    fn survivor_counts_decay_instead_of_growing_forever() {
+        let mut h = History::default();
+        for _ in 0..300 {
+            h.record_survivor("sbsx");
+        }
+        assert!(h.survivor_count("sbsx") <= 200, "{}", h.survivor_count("sbsx"));
+        assert!(h.survivor_boost("sbsx", true) > 0.0);
     }
 }

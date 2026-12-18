@@ -586,16 +586,22 @@ pub fn parse_utc_offset_min(s: &str) -> Option<i64> {
 /// then the server clock (`date +%z`), then 210 (the historical default) so
 /// existing deployments behave the same when detection is impossible.
 pub fn detect_tz_offset_min() -> i64 {
-    if let Some(v) = std::env::var("PEYVAND_TZ_OFFSET_MIN").ok().and_then(|v| v.trim().parse::<i64>().ok()) {
-        return v.clamp(-14 * 60, 14 * 60);
-    }
-    std::process::Command::new("date")
-        .arg("+%z")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| parse_utc_offset_min(&String::from_utf8_lossy(&o.stdout)))
-        .unwrap_or(210)
+    // Cached: this is on hot paths (hourly learning per dial outcome) and the
+    // fallback spawns `date`. The offset cannot change during a process run
+    // in any way that matters for hour-of-day learning.
+    static CACHED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        if let Some(v) = std::env::var("PEYVAND_TZ_OFFSET_MIN").ok().and_then(|v| v.trim().parse::<i64>().ok()) {
+            return v.clamp(-14 * 60, 14 * 60);
+        }
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| parse_utc_offset_min(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(210)
+    })
 }
 
 #[cfg(test)]

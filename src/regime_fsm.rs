@@ -114,6 +114,8 @@ pub struct TelemetrySnapshot {
     pub fast_rst_on_flight1: bool,
     pub burn_safe_secs: Option<u64>,
     pub rtt_inflation: f64,
+    /// Handshake passes but data stops (post-handshake freeze).
+    pub frozen_after_handshake: bool,
 }
 
 impl Default for TelemetrySnapshot {
@@ -128,6 +130,7 @@ impl Default for TelemetrySnapshot {
             fast_rst_on_flight1: false,
             burn_safe_secs: None,
             rtt_inflation: 1.0,
+            frozen_after_handshake: false,
         }
     }
 }
@@ -144,6 +147,9 @@ pub fn classify_raw(t: &TelemetrySnapshot) -> VanguardRegime {
     }
     if t.fast_rst_on_flight1 {
         return VanguardRegime::EntropyOrProbeWall;
+    }
+    if t.frozen_after_handshake {
+        return VanguardRegime::FlowGuillotine;
     }
     if udp < 0.25 && tcp >= 0.60 {
         return VanguardRegime::UdpThrottle;
@@ -426,8 +432,8 @@ impl VanguardCore {
                         name,
                         ContextualArm {
                             weights: w,
-                            visits: visits.max(1.0),
-                            discounted_reward: reward.max(0.0),
+                            visits: visits.clamp(1.0, 10_000.0),
+                            discounted_reward: reward.clamp(0.0, 10_000.0),
                             gamma: DEFAULT_GAMMA,
                             last_ts,
                         },
@@ -518,5 +524,15 @@ mod tests {
         let parsed = VanguardCore::from_text(&core.to_text());
         assert_eq!(parsed.regime(), VanguardRegime::FlowGuillotine);
         assert_eq!(parsed.arms.len(), 1);
+    }
+    #[test]
+    fn frozen_after_handshake_classifies_as_flow_guillotine() {
+        let snap = TelemetrySnapshot { frozen_after_handshake: true, ..Default::default() };
+        assert_eq!(classify_raw(&snap), VanguardRegime::FlowGuillotine);
+        let mut core = VanguardCore::new();
+        core.observe_tick(&snap, 100);
+        core.observe_tick(&snap, 110);
+        assert_eq!(core.regime(), VanguardRegime::FlowGuillotine);
+        assert!(core.carrier_bonus("sangar") > core.carrier_bonus("udp"));
     }
 }

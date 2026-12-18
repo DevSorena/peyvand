@@ -1689,9 +1689,9 @@ pub fn host_best_ewma(snap: &[crate::health::Snap], host: &str) -> Option<f64> {
 /// 300 ms was diluted by the healthy Exit and never confirmed severe;
 /// `current_addr` had also already moved to the healthy host, so steering
 /// quarantined the wrong Exit. This watches each host's own best-member
-/// EWMA against its learned baseline: a host whose best member is at
-/// least +250 ms and 1.8x its baseline while another Exit's best is at
-/// least 200 ms better, for 2 consecutive ticks (1 tick when catastrophic:
+/// EWMA against its learned baseline: a host whose median member is at
+/// least +200 ms and 1.7x its baseline while another Exit's median is at
+/// least 150 ms better, for 2 consecutive ticks (1 tick when catastrophic:
 /// +500 ms and 3x), is quarantined. Baselines only adapt while healthy,
 /// so a degraded host cannot teach itself that collapse is normal.
 #[derive(Default)]
@@ -1699,11 +1699,6 @@ pub struct HostDegrade {
     baseline: std::collections::HashMap<String, f64>,
     streak: std::collections::HashMap<String, u8>,
     quarantined_until: std::collections::HashMap<String, u64>,
-    /// Best EWMA seen when the host was quarantined. Quarantined members
-    /// get no dials, so their EWMA freezes at the degraded value; without
-    /// probation the detector re-quarantined forever on stale numbers
-    /// (live finding) and the Exit never got a chance to prove recovery.
-    quarantine_best: std::collections::HashMap<String, f64>,
     probation_until: std::collections::HashMap<String, u64>,
     ticks: u64,
 }
@@ -1716,18 +1711,71 @@ pub enum HostEvent {
 }
 
 impl HostDegrade {
-    pub fn observe(&mut self, snap: &[crate::health::Snap], now: u64) -> Vec<HostEvent> {
-        self.ticks += 1;
-        // host -> (best ewma, best addr by composite)
-        let mut hosts: std::collections::HashMap<String, (f64, String)> =
+    /// Hosts whose median EWMA is already suspicious but not yet
+    /// confirmed. EWMA only refreshes on dials, and a full link pool
+    /// dials rarely, so confirmation can take ~90 s; the runner actively
+    /// probes suspect hosts to refresh readings within one tick.
+    pub fn suspect_hosts(&self, snap: &[crate::health::Snap], now: u64) -> Vec<String> {
+        let mut by_host: std::collections::HashMap<String, Vec<f64>> =
             std::collections::HashMap::new();
         for s in snap.iter().filter(|s| s.up && s.ewma_ms > 0.0) {
-            let h = host_of(&s.addr).to_string();
-            let e = hosts.entry(h).or_insert((f64::MAX, s.addr.clone()));
-            if s.ewma_ms < e.0 {
-                e.0 = s.ewma_ms;
-                e.1 = s.addr.clone();
-            }
+            by_host
+                .entry(host_of(&s.addr).to_string())
+                .or_default()
+                .push(s.ewma_ms);
+        }
+        if by_host.len() < 2 {
+            return Vec::new();
+        }
+        by_host
+            .into_iter()
+            .filter(|(host, ewmas)| {
+                let Some(base) = self.baseline.get(host) else {
+                    return false;
+                };
+                if self
+                    .quarantined_until
+                    .get(host)
+                    .is_some_and(|until| *until > now)
+                    || self
+                        .probation_until
+                        .get(host)
+                        .is_some_and(|until| *until > now)
+                {
+                    return false;
+                }
+                let mut ewmas = ewmas.clone();
+                ewmas.sort_by(|a, b| a.total_cmp(b));
+                let median = ewmas[ewmas.len() / 2];
+                median >= base + 100.0 && median >= base * 1.4
+            })
+            .map(|(host, _)| host)
+            .collect()
+    }
+
+    pub fn observe(&mut self, snap: &[crate::health::Snap], now: u64) -> Vec<HostEvent> {
+        self.ticks += 1;
+        // host -> (median member ewma, best member addr). Median, not
+        // best: the least-dialed member keeps a stale low EWMA longest
+        // and delayed detection (92 s live vs 32 s); host-wide collapse
+        // moves the median quickly. Single-member hosts: median = best.
+        let mut by_host: std::collections::HashMap<String, Vec<&crate::health::Snap>> =
+            std::collections::HashMap::new();
+        for s in snap.iter().filter(|s| s.up && s.ewma_ms > 0.0) {
+            by_host.entry(host_of(&s.addr).to_string()).or_default().push(s);
+        }
+        let mut hosts: std::collections::HashMap<String, (f64, String)> =
+            std::collections::HashMap::new();
+        for (h, members) in by_host {
+            let mut ewmas: Vec<f64> = members.iter().map(|m| m.ewma_ms).collect();
+            ewmas.sort_by(|a, b| a.total_cmp(b));
+            let median = ewmas[ewmas.len() / 2];
+            let best_addr = members
+                .iter()
+                .min_by(|a, b| a.ewma_ms.total_cmp(&b.ewma_ms))
+                .map(|m| m.addr.clone())
+                .unwrap_or_default();
+            hosts.insert(h, (median, best_addr));
         }
         if hosts.len() < 2 {
             return Vec::new();
@@ -1755,7 +1803,6 @@ impl HostDegrade {
                 let alpha = if best < base { 0.2 } else { 0.05 };
                 self.baseline
                     .insert(host.clone(), base * (1.0 - alpha) + best * alpha);
-                self.quarantine_best.remove(host);
                 self.probation_until.remove(host);
                 if self.quarantined_until.remove(host).is_some() {
                     events.push(HostEvent::Recovered { host: host.clone() });
@@ -1768,21 +1815,17 @@ impl HostDegrade {
                 .map(|(_, (b, _))| *b)
                 .min_by(|a, b| a.total_cmp(b))
                 .unwrap_or(f64::MAX);
-            // Probation after quarantine expiry on a frozen EWMA: let
-            // dials resume for a minute so the EWMA refreshes; only a
-            // fresh (changed) degraded reading can re-quarantine.
+            // Probation after every quarantine expiry: quarantined
+            // members get (almost) no dials, so their EWMA stays at the
+            // degraded value and recovery can never be observed. Let
+            // dials resume for a minute so readings refresh; a still-
+            // degraded host re-quarantines on the fresh reading.
             let quarantine_expired = self
                 .quarantined_until
                 .get(host)
                 .is_some_and(|until| *until <= now);
-            if quarantine_expired
-                && self
-                    .quarantine_best
-                    .get(host)
-                    .is_some_and(|qb| (best - qb).abs() < 1.0)
-            {
+            if quarantine_expired {
                 self.quarantined_until.remove(host);
-                self.quarantine_best.remove(host);
                 self.streak.insert(host.clone(), 0);
                 self.probation_until.insert(host.clone(), now + 60);
                 events.push(HostEvent::Recovered { host: host.clone() });
@@ -1795,7 +1838,7 @@ impl HostDegrade {
             {
                 continue;
             }
-            let candidate = best >= base + 250.0 && best >= base * 1.8 && other_best <= best - 200.0;
+            let candidate = best >= base + 200.0 && best >= base * 1.7 && other_best <= best - 150.0;
             if !candidate {
                 if best < base + 150.0 {
                     self.streak.insert(host.clone(), 0);
@@ -1819,7 +1862,6 @@ impl HostDegrade {
                     .unwrap_or_default();
                 self.quarantined_until
                     .insert(host.clone(), now + DEGRADED_QUARANTINE_SECS);
-                self.quarantine_best.insert(host.clone(), best);
                 events.push(HostEvent::Quarantine {
                     host: host.clone(),
                     target,
@@ -2125,6 +2167,7 @@ where
     let mut steered_from: Option<String> = None;
     let mut quality_drop = QualityDropDetector::new();
     let mut host_degrade = HostDegrade::default();
+    let mut next_suspect_probe_at = 0u64;
     let mut next_dns_upgrade_at = 0u64;
     let mut dns_upgrade_hits: HashMap<String, u8> = HashMap::new();
     let mut last_traffic_up = traffic_up_total();
@@ -2175,6 +2218,35 @@ where
                             exits.clear_degraded(&s.addr);
                         }
                         eprintln!("[autopilot] host-degrade: exit {host} recovered, quarantine cleared");
+                    }
+                }
+            }
+            // Suspect host: actively probe its members (at most every
+            // 20 s) so EWMA readings refresh and confirmation does not
+            // wait for pool-refill dials.
+            let suspects = host_degrade.suspect_hosts(&snap, now_unix());
+            if !suspects.is_empty() && now_unix() >= next_suspect_probe_at {
+                next_suspect_probe_at = now_unix() + 20;
+                let mut hs = Vec::new();
+                for s in snap
+                    .iter()
+                    .filter(|s| s.up && suspects.iter().any(|h| h == host_of(&s.addr)))
+                {
+                    let (p, a2) = (probe.clone(), s.addr.clone());
+                    hs.push((
+                        s.addr.clone(),
+                        tokio::spawn(async move {
+                            tokio::time::timeout(Duration::from_secs(10), p(a2)).await
+                        }),
+                    ));
+                }
+                for (a, h) in hs {
+                    match h.await {
+                        Ok(Ok(Ok(d))) => {
+                            exits.ok(&a, d);
+                            crate::brain::observe_probe(&a, true);
+                        }
+                        _ => crate::brain::observe_probe(&a, false),
                     }
                 }
             }

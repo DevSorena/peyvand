@@ -13,6 +13,7 @@ use crate::link::{self, Link};
 use crate::mux;
 use crate::sangar::SangarCarrierListener;
 use crate::sarab::SarabCarrierListener;
+use crate::sarab_asym::{AsymCarrierListener, AsymExitConfig};
 use crate::sbsx::SbsxCarrierListener;
 use crate::session_resume::{SessionRegistry, DEFAULT_SESSION_DETACH_TTL};
 use crate::shabnam::ShabnamCarrierListener;
@@ -60,6 +61,11 @@ pub struct ExitCfg {
     pub zalzal_listen: Option<String>,
     pub shabnam_listen: Option<String>,
     pub sarab_listen: Option<String>,
+    /// SARAB-ASYM asymmetric spoofed-downlink listener (opt-in; bulk download leaves this
+    /// Exit directly with the Iran source forged, needs CAP_NET_RAW for the spoof path).
+    pub sarab_asym_listen: Option<String>,
+    /// Pin the forged source IP the Exit will emit for SARAB-ASYM (recommended).
+    pub sarab_asym_spoof_src: Option<String>,
     pub badsaba_listen: Option<String>,
     pub badsaba_zone: Option<String>,
     pub sangar_listen: Option<String>,
@@ -173,6 +179,7 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
             &mut cfg.zalzal_listen,
             &mut cfg.shabnam_listen,
             &mut cfg.sarab_listen,
+            &mut cfg.sarab_asym_listen,
             &mut cfg.badsaba_listen,
             &mut cfg.sangar_listen,
             &mut cfg.sadaf_listen,
@@ -772,6 +779,52 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
                             let _permit = permit;
                             if let Err(e) = handle_stream(stream, &cfg_c, &pq_c, &sr_c).await {
                                 stats::log_err_rl(&format!("[exit] sarab {peer}: {e}"));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    if let Some(asym_addr) = cfg.sarab_asym_listen.clone() {
+        let asym_key = cfg
+            .camo
+            .as_ref()
+            .map(|c| c.secret.clone())
+            .ok_or_else(|| anyhow::anyhow!("--sarab-asym-listen requires --camo-secret"))?;
+        let pinned_spoof_ip = match cfg.sarab_asym_spoof_src.as_deref() {
+            Some(s) => Some(s.trim().parse::<std::net::Ipv4Addr>().map_err(|_| {
+                anyhow::anyhow!("--sarab-asym-spoof-src {s} is not an IPv4 address")
+            })?),
+            None => {
+                eprintln!("[exit] WARNING: SARAB-ASYM without --sarab-asym-spoof-src: any holder of the carrier secret can request forged-source bulk traffic; pin the Iran IP");
+                None
+            }
+        };
+        let mut asyml =
+            AsymCarrierListener::bind(&asym_addr, asym_key, AsymExitConfig { pinned_spoof_ip })
+                .await?;
+        eprintln!("[exit] SARAB-ASYM asymmetric spoofed-downlink carrier listening on {asym_addr} (spoof path needs CAP_NET_RAW; probe decides, fallback keeps sessions alive)");
+        let (cfg_as, conn_sem_as, peer_quota_as, ctl_as, sreg_as) = (
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
+        );
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = ctl_as.drain_notify.notified() => break,
+                    res = asyml.accept() => {
+                        let Some((stream, peer)) = res else { break };
+                        let Ok(permit) = conn_sem_as.clone().try_acquire_owned() else { continue };
+                        let (cfg_c, pq_c, sr_c) = (cfg_as.clone(), peer_quota_as.clone(), sreg_as.clone());
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            if let Err(e) = handle_stream(stream, &cfg_c, &pq_c, &sr_c).await {
+                                stats::log_err_rl(&format!("[exit] sarab-asym {peer}: {e}"));
                             }
                         });
                     }

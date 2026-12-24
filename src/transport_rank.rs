@@ -36,6 +36,7 @@ pub enum Kind {
     Zalzal,
     Shabnam,
     Sarab,
+    SarabAsym,
     Sangar,
     Badsaba,
 }
@@ -51,6 +52,7 @@ impl Kind {
             Kind::Zalzal => "zalzal",
             Kind::Shabnam => "shabnam",
             Kind::Sarab => "sarab",
+            Kind::SarabAsym => "sarab-asym",
             Kind::Sangar => "sangar",
             Kind::Badsaba => "badsaba",
         }
@@ -64,7 +66,7 @@ impl Kind {
             Kind::Udp | Kind::Ktunnel => "dgram",
             Kind::Sbsx => "radio",
             Kind::Zalzal => "entangled-rlnc",
-            Kind::Shabnam | Kind::Sarab => "asymmetric",
+            Kind::Shabnam | Kind::Sarab | Kind::SarabAsym => "asymmetric",
             Kind::Sangar => "baton-tls",
             Kind::Wss | Kind::Tcp => "tcp-stream",
             Kind::Badsaba => "dns-covert",

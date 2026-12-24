@@ -109,6 +109,7 @@ pub mod sack;
 pub mod sadaf;
 pub mod sangar;
 pub mod sarab;
+pub mod sarab_asym;
 pub mod sbsx;
 pub mod session_resume;
 pub mod setup_bundle;

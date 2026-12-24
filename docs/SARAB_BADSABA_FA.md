@@ -57,7 +57,7 @@ DNS-tunnel به‌طور کلی ایدهٔ جدیدی نیست (iodine، dnstt �
 کلید-epoch، یکپارچگی با Autopilot/Regime-FSM و رفتار NXDOMAIN است. «هیچ‌جا وجود ندارد» را نمی‌توانم ادعا کنم؛
 چیزی که می‌گویم: این قالب‌ها در این پروژه طراحی و پیاده‌سازی شده‌اند، نه کپی از ابزار دیگر.
 
-## ۳) SARAB-ASYM — مود جدا (طرح، هنوز پیاده‌سازی نشده)
+## ۳) SARAB-ASYM — مود جدا (کد آماده، تست زنده در انتظار)
 
 تصمیم مالک (2026-12-24): به‌عنوان **مود جدا** به طرح اضافه شود، نه بخشی از SARAB معمولی.
 
@@ -78,5 +78,15 @@ DNS-tunnel به‌طور کلی ایدهٔ جدیدی نیست (iodine، dnstt �
 مسیر رفت و برگشت یکی نیست. اگر spoof یا uRPF جواب نداد، fallback به SARAB
 معمولی/کریرهای دیگر، بدون شکستن سشن.
 
-**وضعیت:** فقط طرح است؛ کد، تست زنده و ادعای کارکرد ندارد تا وقتی تست spoof
-روی سرور خروجی که مالک می‌دهد انجام شود.
+**وضعیت:** کد پیاده‌سازی شده (`src/sarab_asym.rs`): URI به شکل
+`sarab-asym://EXIT:PORT?spoof=IRAN_IP[:PORT][&down=IP:PORT][&probe=on|off][&fallback=on|off]`،
+لیسنر خروج با `--sarab-asym-listen ADDR --sarab-asym-spoof-src IRAN_IP`
+(مسیر spoof به root/CAP_NET_RAW روی خروج نیاز دارد)، و پروب قابلیت spoof با
+`peyvand sarab-asym-probe "sarab-asym://EXIT:PORT?spoof=IRAN_IP" --camo-secret HEX`
+که نتیجه را از هم تفکیک می‌کند: capable / partial / filtered (BCP38 یا uRPF) /
+source-rewritten / raw-unavailable / inconclusive. اگر مسیر جعلی کار نکند،
+دانلود حجیم خودکار روی مسیر کنترل می‌افتد (مگر `fallback=off`) و وسط سشن هم
+اگر DATA روی مسیر جعلی بی‌پاسخ بماند همین اتفاق می‌افتد. تست‌های واحد و
+دیتاپلین (in-process و loopback fallback) سبزند؛ **تست زنده هنوز انجام نشده**
+و ادعای کارکرد روی شبکهٔ واقعی ندارد تا وقتی پروب spoof و تست ایران↔خروج
+روی سروری که مالک می‌دهد انجام شود.

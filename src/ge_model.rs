@@ -188,14 +188,24 @@ pub struct FecPlan {
 /// for SBS-X). Returns the best effort (lowest residual) when nothing meets the target.
 pub fn plan_fec(g: &Gilbert, target: f64, max_m: usize, max_depth: usize) -> FecPlan {
     const KS: [usize; 6] = [4, 6, 8, 10, 12, 15];
-    let depths: Vec<usize> = [1usize, 2, 4, 8, 16].iter().copied().filter(|d| *d <= max_depth.max(1)).collect();
+    let depths: Vec<usize> = [1usize, 2, 4, 8, 16]
+        .iter()
+        .copied()
+        .filter(|d| *d <= max_depth.max(1))
+        .collect();
     let mut best_ok: Option<FecPlan> = None;
     let mut best_effort: Option<FecPlan> = None;
     for &d in &depths {
         for &k in &KS {
             for m in 0..=max_m.min(15) {
                 let res = g.block_failure(k + m, m, d);
-                let plan = FecPlan { data_k: k, parity_m: m, depth: d, overhead: m as f64 / k as f64, residual: res };
+                let plan = FecPlan {
+                    data_k: k,
+                    parity_m: m,
+                    depth: d,
+                    overhead: m as f64 / k as f64,
+                    residual: res,
+                };
                 if res <= target {
                     let better = match &best_ok {
                         None => true,
@@ -203,7 +213,8 @@ pub fn plan_fec(g: &Gilbert, target: f64, max_m: usize, max_depth: usize) -> Fec
                             let key = (plan.overhead, plan.depth, plan.data_k);
                             let bkey = (b.overhead, b.depth, b.data_k);
                             key.0 < bkey.0 - 1e-9
-                                || ((key.0 - bkey.0).abs() <= 1e-9 && (key.1, key.2) < (bkey.1, bkey.2))
+                                || ((key.0 - bkey.0).abs() <= 1e-9
+                                    && (key.1, key.2) < (bkey.1, bkey.2))
                         }
                     };
                     if better {
@@ -217,7 +228,13 @@ pub fn plan_fec(g: &Gilbert, target: f64, max_m: usize, max_depth: usize) -> Fec
             }
         }
     }
-    best_ok.or(best_effort).unwrap_or(FecPlan { data_k: 4, parity_m: max_m.min(15), depth: 1, overhead: 1.0, residual: 1.0 })
+    best_ok.or(best_effort).unwrap_or(FecPlan {
+        data_k: 4,
+        parity_m: max_m.min(15),
+        depth: 1,
+        overhead: 1.0,
+        residual: 1.0,
+    })
 }
 
 #[cfg(test)]
@@ -301,7 +318,10 @@ mod tests {
             }
             let mc = fails as f64 / blocks as f64;
             let dp = g.block_failure(n, m, depth);
-            assert!((mc - dp).abs() < 0.15 * dp + 0.002, "depth {depth}: mc {mc} dp {dp}");
+            assert!(
+                (mc - dp).abs() < 0.15 * dp + 0.002,
+                "depth {depth}: mc {mc} dp {dp}"
+            );
         }
     }
 
@@ -323,13 +343,19 @@ mod tests {
         let target = 1e-3;
         let iid = plan_fec(&Gilbert::iid(0.10), target, 15, 16);
         assert!(iid.residual <= target, "{iid:?}");
-        assert_eq!(iid.depth, 1, "memoryless loss gains nothing from interleaving: {iid:?}");
+        assert_eq!(
+            iid.depth, 1,
+            "memoryless loss gains nothing from interleaving: {iid:?}"
+        );
 
         let bursty = Gilbert { p: 0.005, r: 0.1 };
         let with_il = plan_fec(&bursty, target, 15, 16);
         let without = plan_fec(&bursty, target, 15, 1);
         assert!(with_il.residual <= target, "{with_il:?}");
-        assert!(with_il.overhead < without.overhead / 2.0, "{with_il:?} vs {without:?}");
+        assert!(
+            with_il.overhead < without.overhead / 2.0,
+            "{with_il:?} vs {without:?}"
+        );
         assert!(with_il.depth > 1, "{with_il:?}");
     }
 

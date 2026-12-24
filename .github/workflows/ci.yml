@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.85.0
+        uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: clippy, rustfmt
 
@@ -31,8 +31,22 @@ jobs:
             cargo generate-lockfile
           fi
 
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (correctness denied, full features)
+        run: cargo clippy --locked --features full --all-targets -- -D clippy::correctness
+
       - name: Unit tests (lib)
         run: cargo test --locked --lib
+
+      # Full-feature code (cluster/spoof/xray/ssh/l3/nlp/autopilot/fountain/experimental)
+      # must compile and pass tests in CI, not only in the release build.
+      - name: Unit tests (full features)
+        run: cargo test --locked --features full --lib
+
+      - name: Release build (full features)
+        run: cargo build --locked --release --features full
 
       - name: v0.15.1 regression tests (NLP guard, revert, artifacts, model fixes)
         run: cargo test --locked --lib v0151_ -- --nocapture
@@ -87,5 +101,8 @@ jobs:
         run: python3 -m py_compile scripts/*.py tests/*.py
       - name: Test tooling (stress generator, impairment proxy, A/B gates) - no binary needed
         run: bash tests/scripts_selftest.sh
+      - name: Hot-path panic ratchet (panic=abort; count may only shrink)
+        run: python3 scripts/audit_hot_paths.py --top 10 --max-panic-sites 91
+
       - name: Validate Grafana JSON
         run: python3 -c "import json; json.load(open('deploy/grafana/peyvand-dashboard.json'))"

@@ -10,8 +10,8 @@
 //!   * Hard-capped fail-closed Replay cache (65536 entries; only authenticated nonces are stored).
 
 use crate::fallback::{mirror_bidirectional, FallbackLimiter};
-use crate::shaper::TrafficShaper;
 use crate::link;
+use crate::shaper::TrafficShaper;
 use crate::stats;
 use crate::util::*;
 use anyhow::{bail, Result};
@@ -143,7 +143,10 @@ fn shuffle_exts(exts: &mut [(u16, Vec<u8>)]) {
 /// SNI then only breaks a fraction of connections. Each hello picks one entry at random; the
 /// server never inspects the client's SNI, so no server-side change is needed.
 pub fn sni_list(spec: &str) -> Vec<&str> {
-    spec.split(',').map(str::trim).filter(|s| !s.is_empty()).collect()
+    spec.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// First entry of the SNI pool (stable value for places that need exactly one: Host header,
@@ -188,7 +191,7 @@ pub fn build_client_hello_for(cfg: &CamoCfg, ts: u64, sni: &str) -> Vec<u8> {
     exts.push((0x0000, sn));
 
     exts.push((0x0017, Vec::new())); // extended_master_secret
-    exts.push((0xff01, vec![0]));    // renegotiation_info
+    exts.push((0xff01, vec![0])); // renegotiation_info
 
     let mut sg = Vec::with_capacity(12);
     put_u16(&mut sg, 10);
@@ -214,7 +217,9 @@ pub fn build_client_hello_for(cfg: &CamoCfg, ts: u64, sni: &str) -> Vec<u8> {
 
     let mut sa = Vec::with_capacity(18);
     put_u16(&mut sa, 16);
-    for a in [0x0403u16, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601] {
+    for a in [
+        0x0403u16, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
+    ] {
         put_u16(&mut sa, a);
     }
     exts.push((0x000d, sa)); // signature_algorithms
@@ -252,8 +257,8 @@ pub fn build_client_hello_for(cfg: &CamoCfg, ts: u64, sni: &str) -> Vec<u8> {
 
     let mut cs = Vec::new();
     for c in [
-        g_cs, 0x1301u16, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014,
-        0x009c, 0x009d, 0x002f, 0x0035,
+        g_cs, 0x1301u16, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013,
+        0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
     ] {
         put_u16(&mut cs, c);
     }
@@ -373,7 +378,9 @@ impl Replay {
     }
 
     pub fn check_and_insert(&self, nonce: &[u8]) -> bool {
-        let Ok(key) = <[u8; 16]>::try_from(nonce) else { return false };
+        let Ok(key) = <[u8; 16]>::try_from(nonce) else {
+            return false;
+        };
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if m.contains_key(&key) {
             return false;
@@ -523,7 +530,15 @@ pub async fn server(
     };
     // Chameleon: for a client that announced support, relay the real site's own flight; any
     // problem (disabled, no fallback site, budget, site unreachable) falls back to the synthetic one.
-    let flight = match crate::chameleon::server_flight(cfg.fallback.as_deref(), &rec, &cfg.secret, &rand32, &sid).await {
+    let flight = match crate::chameleon::server_flight(
+        cfg.fallback.as_deref(),
+        &rec,
+        &cfg.secret,
+        &rand32,
+        &sid,
+    )
+    .await
+    {
         Some(f) => f,
         None => build_server_flight(&sid, sni_seed),
     };
@@ -551,14 +566,20 @@ pub async fn client(tcp: TcpStream, cfg: &CamoCfg) -> Result<BoxRw> {
 /// raw TCP, so without this wrap the plain link hello hits the camo server,
 /// gets handed to the decoy fallback, and the dial dies as `early eof` /
 /// garbage frame). `peer` is only used for range/fragmentation telemetry.
-pub async fn client_over<S>(mut tcp: S, cfg: &CamoCfg, peer: Option<std::net::SocketAddr>) -> Result<BoxRw>
+pub async fn client_over<S>(
+    mut tcp: S,
+    cfg: &CamoCfg,
+    peer: Option<std::net::SocketAddr>,
+) -> Result<BoxRw>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let sni_used = pick_sni(&cfg.sni).to_string();
     let hello = build_client_hello_for(cfg, now_unix(), &sni_used);
     let sid_arr: [u8; 32] = parse_hello(&hello).map(|(_, s)| s).unwrap_or([0u8; 32]);
-    let peer_range = peer.map(|a| crate::cartographer::range_label(a.ip())).unwrap_or_else(|| "-".to_string());
+    let peer_range = peer
+        .map(|a| crate::cartographer::range_label(a.ip()))
+        .unwrap_or_else(|| "-".to_string());
     let peer_port = peer.map(|a| a.port()).unwrap_or(443);
     // Prism: fragmentation is chosen per destination range from what actually worked
     let arm = if crate::evasion::enabled() {
@@ -580,7 +601,14 @@ where
             bail!("camo: unexpected server hello (not a peyvand server?)");
         }
         if crate::chameleon::enabled() {
-            return crate::chameleon::client_finish_flight(&mut tcp, &cfg.secret, &sid_arr, FLIGHT_APPDATA, TLS13_FINISHED_LEN).await;
+            return crate::chameleon::client_finish_flight(
+                &mut tcp,
+                &cfg.secret,
+                &sid_arr,
+                FLIGHT_APPDATA,
+                TLS13_FINISHED_LEN,
+            )
+            .await;
         }
         let (t, _) = read_record(&mut tcp).await?;
         if t != 0x14 {
@@ -631,7 +659,12 @@ pub enum Padding {
 pub fn padding_mode() -> Padding {
     static M: std::sync::OnceLock<Padding> = std::sync::OnceLock::new();
     *M.get_or_init(|| {
-        match std::env::var("PEYVAND_PADDING").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        match std::env::var("PEYVAND_PADDING")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "light" | "on" | "1" => Padding::Light,
             "heavy" => Padding::Heavy,
             _ => Padding::Off,
@@ -680,7 +713,11 @@ pub fn chaff_gap_with_cap(mode: Padding, sent_while_idle: u32, cap: u32) -> Opti
         _ => mean_ms,
     };
     let mult = exp_jitter_multiplier();
-    let max_ms = if mode == Padding::Heavy { 6000.0 } else { 10_000.0 };
+    let max_ms = if mode == Padding::Heavy {
+        6000.0
+    } else {
+        10_000.0
+    };
     let ms = (base * mult).round().clamp(50.0, max_ms) as u64;
     Some(Duration::from_millis(ms))
 }
@@ -717,7 +754,11 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mode = padding_mode();
-    let pad_max = if mode == Padding::Heavy { pad_max.max(128) } else { pad_max };
+    let pad_max = if mode == Padding::Heavy {
+        pad_max.max(128)
+    } else {
+        pad_max
+    };
     let (user, inner) = duplex(128 * 1024);
     let (mut tr, mut tw) = split(tcp);
     let (mut br, mut bw) = split(inner);
@@ -820,7 +861,10 @@ mod tests {
         assert_eq!(check_auth(secret, &r_ok, &s_ok, now), AuthCheck::Ok);
 
         let (r_skew, s_skew) = make_auth(secret, now.saturating_sub(300));
-        assert!(matches!(check_auth(secret, &r_skew, &s_skew, now), AuthCheck::ClockSkew(_)));
+        assert!(matches!(
+            check_auth(secret, &r_skew, &s_skew, now),
+            AuthCheck::ClockSkew(_)
+        ));
 
         let mut r_bad = r_ok;
         r_bad[20] ^= 0xff;
@@ -840,7 +884,10 @@ mod tests {
             assert!((3..=10).contains(&c), "unexpected cap {c}");
             caps.insert(c);
         }
-        assert!(caps.len() >= 3, "chaff cap must be randomized, got {caps:?}");
+        assert!(
+            caps.len() >= 3,
+            "chaff cap must be randomized, got {caps:?}"
+        );
 
         // Non-uniform gaps must stay bounded and cover wide range
         let mut min_ms = u64::MAX;
@@ -852,7 +899,10 @@ mod tests {
             min_ms = min_ms.min(ms);
             max_ms = max_ms.max(ms);
         }
-        assert!(max_ms > min_ms + 1500, "gaps should be heavy-tailed: min={min_ms}, max={max_ms}");
+        assert!(
+            max_ms > min_ms + 1500,
+            "gaps should be heavy-tailed: min={min_ms}, max={max_ms}"
+        );
 
         for _ in 0..200 {
             let n = chaff_body_len(Padding::Heavy);
@@ -866,7 +916,11 @@ mod tests {
         let sid = [7u8; 32];
         let f1 = build_server_flight(&sid, "example.com");
         let f2 = build_server_flight(&sid, "example.com");
-        assert_eq!(f1.len(), f2.len(), "server flight length must stay deterministic per SNI");
+        assert_eq!(
+            f1.len(),
+            f2.len(),
+            "server flight length must stay deterministic per SNI"
+        );
         // Final record must be exact 53-byte Finished
         let last_len = u16::from_be_bytes([f1[f1.len() - 55], f1[f1.len() - 54]]) as usize;
         assert_eq!(last_len, TLS13_FINISHED_LEN);

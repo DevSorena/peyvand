@@ -34,7 +34,12 @@ pub struct EdgeEndpoint {
 
 pub fn parse_edge_uri(uri: &str) -> Option<EdgeEndpoint> {
     let (kind, rest, default_port, default_tail) = if let Some(r) = uri.strip_prefix("masque://") {
-        (EdgeCarrierKind::Masque, r, 443u16, "/.well-known/masque/udp/")
+        (
+            EdgeCarrierKind::Masque,
+            r,
+            443u16,
+            "/.well-known/masque/udp/",
+        )
     } else if let Some(r) = uri.strip_prefix("media://") {
         (EdgeCarrierKind::Media, r, 3478u16, "opus")
     } else {
@@ -221,17 +226,34 @@ pub struct MediaPacer {
 
 impl MediaPacer {
     pub fn opus(ssrc: u32) -> Self {
-        Self { ssrc, payload_type: PT_OPUS, seq: 1, timestamp: 960, frame_ms: 20, jitter_ms: 3 }
+        Self {
+            ssrc,
+            payload_type: PT_OPUS,
+            seq: 1,
+            timestamp: 960,
+            frame_ms: 20,
+            jitter_ms: 3,
+        }
     }
 
     pub fn vp8(ssrc: u32) -> Self {
-        Self { ssrc, payload_type: PT_VP8, seq: 1, timestamp: 1800, frame_ms: 20, jitter_ms: 5 }
+        Self {
+            ssrc,
+            payload_type: PT_VP8,
+            seq: 1,
+            timestamp: 1800,
+            frame_ms: 20,
+            jitter_ms: 5,
+        }
     }
 
     pub fn next_interval_ms(&self, r: u8) -> u64 {
         let span = self.jitter_ms.saturating_mul(2).saturating_add(1);
         let offset = (r as u64) % span;
-        self.frame_ms.saturating_sub(self.jitter_ms).saturating_add(offset).max(5)
+        self.frame_ms
+            .saturating_sub(self.jitter_ms)
+            .saturating_add(offset)
+            .max(5)
     }
 
     pub fn next_frame(&mut self, payload: Vec<u8>) -> MediaSrtpFrame {
@@ -243,12 +265,15 @@ impl MediaPacer {
             payload,
         };
         self.seq = self.seq.wrapping_add(1);
-        let ts_step = if self.payload_type == PT_OPUS { 960 } else { 1800 };
+        let ts_step = if self.payload_type == PT_OPUS {
+            960
+        } else {
+            1800
+        };
         self.timestamp = self.timestamp.wrapping_add(ts_step);
         f
     }
 }
-
 
 /// Persistent registry of Allowlist-resistant Mirage-Edge endpoints (`masque://` and `media://`).
 #[derive(Clone, Debug, Default)]
@@ -299,9 +324,23 @@ impl MirageRegistry {
     }
 
     pub fn status(&self) -> String {
-        let masque_n = self.endpoints.iter().filter(|e| e.kind == EdgeCarrierKind::Masque).count();
-        let media_n = self.endpoints.iter().filter(|e| e.kind == EdgeCarrierKind::Media).count();
-        format!("mirage_edge: total={} (masque={} media={}) picks={}", self.endpoints.len(), masque_n, media_n, self.hits)
+        let masque_n = self
+            .endpoints
+            .iter()
+            .filter(|e| e.kind == EdgeCarrierKind::Masque)
+            .count();
+        let media_n = self
+            .endpoints
+            .iter()
+            .filter(|e| e.kind == EdgeCarrierKind::Media)
+            .count();
+        format!(
+            "mirage_edge: total={} (masque={} media={}) picks={}",
+            self.endpoints.len(),
+            masque_n,
+            media_n,
+            self.hits
+        )
     }
 
     pub fn to_text(&self) -> String {
@@ -312,7 +351,10 @@ impl MirageRegistry {
                 EdgeCarrierKind::Media => "media",
             };
             let tail = ep.path_or_codec.trim_start_matches('/');
-            out.push_str(&format!("ep|{}://{}:{}/{}\n", scheme, ep.host, ep.port, tail));
+            out.push_str(&format!(
+                "ep|{}://{}:{}/{}\n",
+                scheme, ep.host, ep.port, tail
+            ));
         }
         out
     }
@@ -336,7 +378,17 @@ mod tests {
 
     #[test]
     fn quic_varint_roundtrips_all_widths() {
-        for &v in &[0u64, 1, 63, 64, 16383, 16384, 1_073_741_823, 1_073_741_824, (1 << 60) + 7] {
+        for &v in &[
+            0u64,
+            1,
+            63,
+            64,
+            16383,
+            16384,
+            1_073_741_823,
+            1_073_741_824,
+            (1 << 60) + 7,
+        ] {
             let mut b = Vec::new();
             assert!(encode_varint(v, &mut b));
             let (dec, used) = decode_varint(&b).unwrap();

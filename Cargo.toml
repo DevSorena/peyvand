@@ -1,8 +1,8 @@
 [package]
 name = "peyvand"
-version = "0.52.0"
+version = "0.53.0"
 edition = "2021"
-description = "Peyvand Tunnel v0.52.0 (advanced FRP variants fixed and really deployable: TLS control with pinned cert-in-bundle, xtcp/sudp visitors, tcpmux CONNECT port, websocket+TLS, PPv2 off by default, manager two-side deploy) — high-performance, pure-Rust censorship-circumvention tunnel (Entry ↔ Bridge ↔ Exit) with Noise_IK, ZALZAL (GF256 multi-lane RLNC), SHABNAM (0-RTT stateless asymmetric cloak), SARAB (rotating-cover split-path carrier), BADSABA (DNS-shaped last-resort carrier), SANGAR (anti-guillotine TCP-443 Markov baton relay), Vanguard Regime FSM + 6D contextual learner, Adaptive Omega, Sentinel Wave, session resume, adaptive FEC and cluster mesh."
+description = "Peyvand Tunnel v0.53.0 (quality/CI hardening release: full-feature CI with clippy correctness + fmt gates, weekly stress gate fixed with failure alarm, carrier scheme fail-loud, hot-path panic ratchet, Rust 1.88, dependency refresh) — high-performance, pure-Rust censorship-circumvention tunnel (Entry ↔ Bridge ↔ Exit) with Noise_IK, ZALZAL (GF256 multi-lane RLNC), SHABNAM (0-RTT stateless asymmetric cloak), SARAB (rotating-cover split-path carrier), BADSABA (DNS-shaped last-resort carrier), SANGAR (anti-guillotine TCP-443 Markov baton relay), Vanguard Regime FSM + 6D contextual learner, Adaptive Omega, Sentinel Wave, session resume, adaptive FEC and cluster mesh."
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/DevSorena/peyvand"
@@ -10,7 +10,7 @@ homepage = "https://github.com/DevSorena/peyvand"
 keywords = ["tunnel", "proxy", "censorship", "noise", "vpn", "iran"]
 categories = ["network-programming", "command-line-utilities"]
 authors = ["DevSorena"]
-rust-version = "1.85"
+rust-version = "1.88"
 
 [features]
 default = ["core"]

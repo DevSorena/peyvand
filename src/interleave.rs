@@ -61,7 +61,10 @@ pub struct Interleaver<T: Clone> {
 
 impl<T: Clone> Interleaver<T> {
     pub fn new(depth: usize) -> Self {
-        Self { depth: depth.max(1), held: Vec::new() }
+        Self {
+            depth: depth.max(1),
+            held: Vec::new(),
+        }
     }
 
     pub fn set_depth(&mut self, depth: usize) {
@@ -123,7 +126,10 @@ mod tests {
         for depth in 1..=8usize {
             for run in 0..=30usize {
                 let worst = worst_case_loss_per_burst(depth, 8, run);
-                assert!(worst <= run.div_ceil(depth), "depth {depth} run {run}: {worst}");
+                assert!(
+                    worst <= run.div_ceil(depth),
+                    "depth {depth} run {run}: {worst}"
+                );
             }
         }
     }
@@ -137,7 +143,10 @@ mod tests {
             assert!(worst <= m, "fade {fade} depth {d} worst {worst}");
             // and it is minimal: one less would break (unless already 1)
             if d > 1 {
-                assert!(worst_case_loss_per_burst(d - 1, k + m, fade) > m, "fade {fade} depth {d} not minimal");
+                assert!(
+                    worst_case_loss_per_burst(d - 1, k + m, fade) > m,
+                    "fade {fade} depth {d} not minimal"
+                );
             }
         }
         assert_eq!(depth_for_fade(0, 2, 8), 1);

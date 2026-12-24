@@ -121,7 +121,11 @@ impl PmtuProber {
         self.lo = self.floor;
         self.outstanding = None;
         self.fails_at_probe = 0;
-        self.settled_at_ms = if self.is_settled() { Some(now_ms) } else { None };
+        self.settled_at_ms = if self.is_settled() {
+            Some(now_ms)
+        } else {
+            None
+        };
     }
 }
 
@@ -160,7 +164,11 @@ mod tests {
             let mut now = 0;
             let probes = converge(&mut p, mtu, 0.0, 1, &mut now);
             assert!(p.current() <= mtu, "mtu {mtu}: {}", p.current());
-            assert!(mtu - p.current() <= 8, "mtu {mtu}: settled at {}", p.current());
+            assert!(
+                mtu - p.current() <= 8,
+                "mtu {mtu}: settled at {}",
+                p.current()
+            );
             assert!(probes <= 4 * 12, "probes {probes}");
         }
     }

@@ -84,12 +84,18 @@ impl Default for SunriseSentinel {
 
 impl SunriseSentinel {
     pub fn new() -> Self {
-        Self { next_probe_at: 0, backoff_secs: 20, reentry_started_at: None }
+        Self {
+            next_probe_at: 0,
+            backoff_secs: 20,
+            reentry_started_at: None,
+        }
     }
 
     pub fn should_probe(&self, mode: WorldMode, now: u64) -> bool {
-        matches!(mode, WorldMode::DomesticSurvival | WorldMode::FullIsolation | WorldMode::TieredAllowlist)
-            && now >= self.next_probe_at
+        matches!(
+            mode,
+            WorldMode::DomesticSurvival | WorldMode::FullIsolation | WorldMode::TieredAllowlist
+        ) && now >= self.next_probe_at
     }
 
     pub fn record_probe(&mut self, intl_up: bool, now: u64, rand_byte: u8) {
@@ -162,7 +168,10 @@ impl WorldOracle {
     }
 
     pub fn intl_memory_frozen(&self) -> bool {
-        matches!(self.mode, WorldMode::DomesticSurvival | WorldMode::FullIsolation)
+        matches!(
+            self.mode,
+            WorldMode::DomesticSurvival | WorldMode::FullIsolation
+        )
     }
 
     pub fn observe_zones(
@@ -178,7 +187,10 @@ impl WorldOracle {
 
         let next = match (domestic, allowlist_edge, international) {
             (_, _, ZoneState::Up) => {
-                if matches!(self.mode, WorldMode::DomesticSurvival | WorldMode::FullIsolation) {
+                if matches!(
+                    self.mode,
+                    WorldMode::DomesticSurvival | WorldMode::FullIsolation
+                ) {
                     self.sentinel.reentry_started_at = Some(now);
                     WorldMode::SunriseReentry
                 } else if self.mode == WorldMode::SunriseReentry
@@ -193,9 +205,11 @@ impl WorldOracle {
             (_, ZoneState::Up | ZoneState::Degraded, ZoneState::Down | ZoneState::Degraded) => {
                 WorldMode::TieredAllowlist
             }
-            (ZoneState::Up | ZoneState::Degraded, ZoneState::Down | ZoneState::Unknown, ZoneState::Down) => {
-                WorldMode::DomesticSurvival
-            }
+            (
+                ZoneState::Up | ZoneState::Degraded,
+                ZoneState::Down | ZoneState::Unknown,
+                ZoneState::Down,
+            ) => WorldMode::DomesticSurvival,
             (ZoneState::Down, ZoneState::Down, ZoneState::Down) => WorldMode::FullIsolation,
             _ => self.mode,
         };
@@ -257,17 +271,26 @@ mod tests {
     fn freezes_intl_memory_on_domestic_blackout_and_ramps_on_sunrise() {
         let mut wo = WorldOracle::new();
         let flip = wo.observe_zones(ZoneState::Up, ZoneState::Down, ZoneState::Down, 100);
-        assert_eq!(flip, Some((WorldMode::InternationalDirect, WorldMode::DomesticSurvival)));
+        assert_eq!(
+            flip,
+            Some((WorldMode::InternationalDirect, WorldMode::DomesticSurvival))
+        );
         assert!(wo.intl_memory_frozen());
 
         let flip2 = wo.observe_zones(ZoneState::Up, ZoneState::Up, ZoneState::Up, 200);
-        assert_eq!(flip2, Some((WorldMode::DomesticSurvival, WorldMode::SunriseReentry)));
+        assert_eq!(
+            flip2,
+            Some((WorldMode::DomesticSurvival, WorldMode::SunriseReentry))
+        );
         assert!(!wo.intl_memory_frozen());
         assert_eq!(wo.sentinel.reentry_concurrency_pct(210), 15);
         assert_eq!(wo.sentinel.reentry_concurrency_pct(250), 35);
         assert_eq!(wo.sentinel.reentry_concurrency_pct(300), 65);
         let flip3 = wo.observe_zones(ZoneState::Up, ZoneState::Up, ZoneState::Up, 400);
-        assert_eq!(flip3, Some((WorldMode::SunriseReentry, WorldMode::InternationalDirect)));
+        assert_eq!(
+            flip3,
+            Some((WorldMode::SunriseReentry, WorldMode::InternationalDirect))
+        );
         assert_eq!(wo.sentinel.reentry_concurrency_pct(400), 100);
     }
 

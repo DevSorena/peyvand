@@ -118,7 +118,10 @@ fn half_life(elapsed: Duration, hl_secs: f64) -> f64 {
 impl Ranker {
     pub fn new(window: usize) -> Self {
         let w = window.clamp(2, 200) as f64;
-        Self { map: HashMap::new(), alpha: 2.0 / (w + 1.0) }
+        Self {
+            map: HashMap::new(),
+            alpha: 2.0 / (w + 1.0),
+        }
     }
 
     fn effective_ok(s: &Stat, now: Instant) -> f64 {
@@ -225,7 +228,13 @@ impl Ranker {
 
     /// Orders `default` carriers by live score plus an optional per-carrier boost function
     /// (used to inject `predict::survivor_boost` during outage-prone windows).
-    pub fn order_at_with_boost<F>(&self, addr: &str, default: &[Kind], now: Instant, boost: F) -> Vec<Kind>
+    pub fn order_at_with_boost<F>(
+        &self,
+        addr: &str,
+        default: &[Kind],
+        now: Instant,
+        boost: F,
+    ) -> Vec<Kind>
     where
         F: Fn(Kind) -> f64,
     {
@@ -247,7 +256,9 @@ impl Ranker {
             slot.2 = (slot.2 * 2.0).round() / 2.0;
         }
         v.sort_by(|a, b| {
-            b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0))
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.0.cmp(&b.0))
         });
         v.into_iter().map(|(_, k, _)| k).collect()
     }
@@ -332,8 +343,12 @@ impl Ranker {
                 }
             }
             if count > 0 {
-                let avg_score_tenths = ((sum_score / count as f64) * 10.0).round().clamp(0.0, 1500.0) as i64;
-                let avg_ok_pm = ((sum_ok / count as f64) * 1000.0).round().clamp(0.0, 1000.0) as i64;
+                let avg_score_tenths = ((sum_score / count as f64) * 10.0)
+                    .round()
+                    .clamp(0.0, 1500.0) as i64;
+                let avg_ok_pm = ((sum_ok / count as f64) * 1000.0)
+                    .round()
+                    .clamp(0.0, 1000.0) as i64;
                 stats::update_transport_rank_metric(kind.as_str(), avg_score_tenths, avg_ok_pm);
             }
         }
@@ -400,20 +415,35 @@ pub fn order(addr: &str, default: &[Kind]) -> Vec<Kind> {
     }
     // Read lock-free censor regime + vanguard blackout flag before taking the ranker lock.
     let regime = crate::censor::CensorRegime::from_code(
-        stats::CENSOR_REGIME.load(std::sync::atomic::Ordering::Relaxed).clamp(0, 8) as u8,
+        stats::CENSOR_REGIME
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .clamp(0, 8) as u8,
     );
     let blackout = regime == crate::censor::CensorRegime::InternationalBlackout
         || crate::brain::with_vanguard(|v| v.is_blackout_frozen());
-    let learned: Vec<(Kind, f64)> = default.iter().map(|&k| (k, learned_boost(k.as_str()))).collect();
+    let learned: Vec<(Kind, f64)> = default
+        .iter()
+        .map(|&k| (k, learned_boost(k.as_str())))
+        .collect();
     let g = global().lock().unwrap_or_else(|e| e.into_inner());
     g.order_diverse_at_with_boost(addr, default, Instant::now(), |k| {
-        let l = learned.iter().find(|(lk, _)| *lk == k).map(|(_, b)| *b).unwrap_or(0.0);
+        let l = learned
+            .iter()
+            .find(|(lk, _)| *lk == k)
+            .map(|(_, b)| *b)
+            .unwrap_or(0.0);
         let dns_tier = if k == Kind::Badsaba {
-            if blackout { 36.0 } else { -35.0 }
+            if blackout {
+                36.0
+            } else {
+                -35.0
+            }
         } else {
             0.0
         };
-        predict::survivor_boost(k.as_str()) + l + dns_tier
+        predict::survivor_boost(k.as_str())
+            + l
+            + dns_tier
             + crate::autopilot::regime_family_bonus(k.as_str(), regime) as f64 / 50.0
     })
 }
@@ -430,11 +460,23 @@ fn learned_boost(carrier: &str) -> f64 {
 /// Returns a concise human-readable live carrier ranking summary for `addr`.
 pub fn summary(addr: &str) -> String {
     let all = [
-        Kind::Zalzal, Kind::Shabnam, Kind::Sarab, Kind::Sangar,
-        Kind::Sbsx, Kind::Udp, Kind::Ktunnel, Kind::Wss, Kind::Tcp, Kind::Badsaba,
+        Kind::Zalzal,
+        Kind::Shabnam,
+        Kind::Sarab,
+        Kind::Sangar,
+        Kind::Sbsx,
+        Kind::Udp,
+        Kind::Ktunnel,
+        Kind::Wss,
+        Kind::Tcp,
+        Kind::Badsaba,
     ];
     let ordered = order(addr, &all);
-    ordered.into_iter().map(Kind::as_str).collect::<Vec<_>>().join(" > ")
+    ordered
+        .into_iter()
+        .map(Kind::as_str)
+        .collect::<Vec<_>>()
+        .join(" > ")
 }
 
 #[cfg(test)]
@@ -488,7 +530,13 @@ mod tests {
         let mut r = Ranker::new(20);
         let t0 = Instant::now();
         for i in 0..(MAX_ENTRIES + 50) {
-            r.record_at(&format!("h{i}:1"), Kind::Tcp, true, Duration::from_millis(10), t0);
+            r.record_at(
+                &format!("h{i}:1"),
+                Kind::Tcp,
+                true,
+                Duration::from_millis(10),
+                t0,
+            );
         }
         assert!(r.map.len() <= MAX_ENTRIES);
     }
@@ -499,7 +547,13 @@ mod tests {
         let t0 = Instant::now();
         let all = [Kind::Sbsx, Kind::Udp, Kind::Ktunnel, Kind::Wss, Kind::Tcp];
         r.record_at("radio:4443", Kind::Udp, false, Duration::ZERO, t0);
-        r.record_at("radio:4443", Kind::Sbsx, true, Duration::from_millis(55), t0);
+        r.record_at(
+            "radio:4443",
+            Kind::Sbsx,
+            true,
+            Duration::from_millis(55),
+            t0,
+        );
         let o = r.order_at("radio:4443", &all, t0);
         assert_eq!(o[0], Kind::Sbsx);
         assert_eq!(*o.last().unwrap(), Kind::Udp);
@@ -521,13 +575,31 @@ mod tests {
         }
         // Keep a hot exit freshly updated
         let hot_t = t0 + Duration::from_secs(MAX_ENTRIES as u64 + 50);
-        r.record_at("old511:1", Kind::Tcp, true, Duration::from_millis(10), hot_t);
+        r.record_at(
+            "old511:1",
+            Kind::Tcp,
+            true,
+            Duration::from_millis(10),
+            hot_t,
+        );
         // Trigger overflow with one new entry
-        r.record_at("brand_new:1", Kind::Sbsx, true, Duration::from_millis(15), hot_t + Duration::from_secs(1));
+        r.record_at(
+            "brand_new:1",
+            Kind::Sbsx,
+            true,
+            Duration::from_millis(15),
+            hot_t + Duration::from_secs(1),
+        );
         assert!(r.map.len() <= MAX_ENTRIES);
-        assert!(r.map.contains_key(&("old511:1".to_string(), Kind::Tcp)), "hot active exit must survive LRU");
+        assert!(
+            r.map.contains_key(&("old511:1".to_string(), Kind::Tcp)),
+            "hot active exit must survive LRU"
+        );
         assert!(r.map.contains_key(&("brand_new:1".to_string(), Kind::Sbsx)));
-        assert!(!r.map.contains_key(&("old0:1".to_string(), Kind::Tcp)), "oldest entry must be evicted");
+        assert!(
+            !r.map.contains_key(&("old0:1".to_string(), Kind::Tcp)),
+            "oldest entry must be evicted"
+        );
     }
 
     #[test]
@@ -540,7 +612,13 @@ mod tests {
         // Without prewarm boost, Udp wins slightly on lower RTT
         assert_eq!(r.order_at("e:443", &all, t0)[0], Kind::Udp);
         // With predict survivor boost on Sbsx, Sbsx takes priority
-        let boosted = r.order_at_with_boost("e:443", &all, t0, |k| if k == Kind::Sbsx { 15.0 } else { 0.0 });
+        let boosted =
+            r.order_at_with_boost(
+                "e:443",
+                &all,
+                t0,
+                |k| if k == Kind::Sbsx { 15.0 } else { 0.0 },
+            );
         assert_eq!(boosted[0], Kind::Sbsx);
         r.export_metrics_at(t0);
         assert!(stats::RANK_SCORE_SBSX.load(std::sync::atomic::Ordering::Relaxed) > 0);
@@ -562,7 +640,10 @@ mod tests {
         spread.record_at("x:1", Kind::Udp, false, Duration::ZERO, t0);
         let s_streak = Ranker::score(streaky.map.get(&("x:1".to_string(), Kind::Udp)), t0);
         let s_spread = Ranker::score(spread.map.get(&("x:1".to_string(), Kind::Udp)), t0);
-        assert!(s_streak < s_spread, "streak {s_streak} must sink below spread {s_spread}");
+        assert!(
+            s_streak < s_spread,
+            "streak {s_streak} must sink below spread {s_spread}"
+        );
         // And a success resets the streak penalty entirely.
         streaky.record_at("x:1", Kind::Udp, true, Duration::from_millis(50), t0);
         assert_eq!(streaky.map[&("x:1".to_string(), Kind::Udp)].fail_streak, 0);
@@ -581,11 +662,17 @@ mod tests {
         let key = ("x:1".to_string(), Kind::Wss);
         let s_plain = Ranker::score(plain.map.get(&key), t0);
         let s_frozen = Ranker::score(frozen.map.get(&key), t0);
-        assert!(s_frozen < s_plain - 10.0, "freeze {s_frozen} vs plain fail {s_plain}");
+        assert!(
+            s_frozen < s_plain - 10.0,
+            "freeze {s_frozen} vs plain fail {s_plain}"
+        );
         // An hour later the freeze penalty has decayed away (10 min half-life).
         let later = t0 + Duration::from_secs(3600);
         let s_later = Ranker::score(frozen.map.get(&key), later);
-        assert!(s_later > s_frozen + 15.0, "freeze penalty must decay: {s_frozen} -> {s_later}");
+        assert!(
+            s_later > s_frozen + 15.0,
+            "freeze penalty must decay: {s_frozen} -> {s_later}"
+        );
     }
 
     #[test]

@@ -86,15 +86,27 @@ async fn probe_any(targets: &[String]) -> bool {
 /// Starts the watcher. `exit_addrs` are the configured exit addresses (any carrier scheme).
 pub fn spawn(exit_addrs: Vec<String>) {
     let off = matches!(
-        std::env::var("PEYVAND_NETWATCH").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        std::env::var("PEYVAND_NETWATCH")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
         "0" | "off" | "false" | "no"
     );
     if off {
         return;
     }
-    let mut targets: Vec<String> = exit_addrs.iter().filter_map(|a| tcp_probe_target(a)).collect();
+    let mut targets: Vec<String> = exit_addrs
+        .iter()
+        .filter_map(|a| tcp_probe_target(a))
+        .collect();
     if let Ok(extra) = std::env::var("PEYVAND_NETWATCH_TARGETS") {
-        targets.extend(extra.split(',').map(|s| s.trim().to_string()).filter(|s| s.contains(':')));
+        targets.extend(
+            extra
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.contains(':')),
+        );
     }
     targets.sort();
     targets.dedup();
@@ -153,10 +165,22 @@ mod tests {
 
     #[test]
     fn probe_targets_follow_carrier_scheme() {
-        assert_eq!(tcp_probe_target("1.2.3.4:443").as_deref(), Some("1.2.3.4:443"));
-        assert_eq!(tcp_probe_target("tcp://exit.example:4440").as_deref(), Some("exit.example:4440"));
-        assert_eq!(tcp_probe_target("wss://cdn.example:443/path").as_deref(), Some("cdn.example:443"));
-        assert_eq!(tcp_probe_target("1.2.3.4:443;w=2").as_deref(), Some("1.2.3.4:443"));
+        assert_eq!(
+            tcp_probe_target("1.2.3.4:443").as_deref(),
+            Some("1.2.3.4:443")
+        );
+        assert_eq!(
+            tcp_probe_target("tcp://exit.example:4440").as_deref(),
+            Some("exit.example:4440")
+        );
+        assert_eq!(
+            tcp_probe_target("wss://cdn.example:443/path").as_deref(),
+            Some("cdn.example:443")
+        );
+        assert_eq!(
+            tcp_probe_target("1.2.3.4:443;w=2").as_deref(),
+            Some("1.2.3.4:443")
+        );
         assert_eq!(tcp_probe_target("sbsx://1.2.3.4:4443"), None);
         assert_eq!(tcp_probe_target("udp://1.2.3.4:443"), None);
         assert_eq!(tcp_probe_target("ktunnel://1.2.3.4:443"), None);
@@ -169,7 +193,9 @@ mod tests {
         let h = tokio::spawn(sleep_or_wake(Duration::from_secs(30)));
         sleep(Duration::from_millis(50)).await;
         notifier().notify_waiters();
-        let _ = timeout(Duration::from_secs(2), h).await.expect("wake not honoured");
+        let _ = timeout(Duration::from_secs(2), h)
+            .await
+            .expect("wake not honoured");
         assert!(t.elapsed() < Duration::from_secs(3));
     }
 }

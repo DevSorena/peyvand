@@ -74,7 +74,13 @@ impl Scheduler {
                 *w = 1.0;
             }
         }
-        Self { mode, throughput: vec![1.0; n], fixed: fx, current: vec![0.0; n], alive: vec![true; n] }
+        Self {
+            mode,
+            throughput: vec![1.0; n],
+            fixed: fx,
+            current: vec![0.0; n],
+            alive: vec![true; n],
+        }
     }
 
     pub fn paths(&self) -> usize {
@@ -103,13 +109,28 @@ impl Scheduler {
     }
 
     /// Latency- and loss-aware measurement so a slow or lossy bonded path does not stall `Reorder`.
-    pub fn observe_quality(&mut self, path: usize, bytes: u64, dt: Duration, rtt_ms: f64, loss_frac: f64) {
+    pub fn observe_quality(
+        &mut self,
+        path: usize,
+        bytes: u64,
+        dt: Duration,
+        rtt_ms: f64,
+        loss_frac: f64,
+    ) {
         let secs = dt.as_secs_f64();
         if !secs.is_finite() || secs <= 0.0 {
             return;
         }
-        let loss = if loss_frac.is_finite() { loss_frac.clamp(0.0, 0.98) } else { 0.98 };
-        let rtt = if rtt_ms.is_finite() && rtt_ms > 0.0 { rtt_ms.clamp(1.0, 10_000.0) } else { 500.0 };
+        let loss = if loss_frac.is_finite() {
+            loss_frac.clamp(0.0, 0.98)
+        } else {
+            0.98
+        };
+        let rtt = if rtt_ms.is_finite() && rtt_ms > 0.0 {
+            rtt_ms.clamp(1.0, 10_000.0)
+        } else {
+            500.0
+        };
         let quality_scale = (1.0 - loss).powi(2) * (80.0 / (rtt + 80.0));
         if let Some(t) = self.throughput.get_mut(path) {
             let sample = (bytes as f64 / secs) * quality_scale;
@@ -127,12 +148,24 @@ impl Scheduler {
             BondMode::Auto => self.throughput.clone(),
             _ => self.fixed.clone(),
         };
-        let live_sum: f64 = raw.iter().zip(&self.alive).filter(|(_, a)| **a).map(|(w, _)| *w).sum();
+        let live_sum: f64 = raw
+            .iter()
+            .zip(&self.alive)
+            .filter(|(_, a)| **a)
+            .map(|(w, _)| *w)
+            .sum();
         if live_sum <= 0.0 {
             return vec![0.0; raw.len()];
         }
-        let floor = if self.mode == BondMode::Auto { MIN_SHARE * live_sum } else { 0.0 };
-        raw.iter().zip(&self.alive).map(|(w, a)| if *a { w.max(floor) } else { 0.0 }).collect()
+        let floor = if self.mode == BondMode::Auto {
+            MIN_SHARE * live_sum
+        } else {
+            0.0
+        };
+        raw.iter()
+            .zip(&self.alive)
+            .map(|(w, a)| if *a { w.max(floor) } else { 0.0 })
+            .collect()
     }
 
     /// Path for the next frame (smooth weighted round-robin). Returns `None` when no path is alive.
@@ -181,7 +214,12 @@ pub struct Reorder<T> {
 
 impl<T> Reorder<T> {
     pub fn new(max_pending: usize) -> Self {
-        Self { next: 0, pending: BTreeMap::new(), max_pending: max_pending.max(1), duplicates: 0 }
+        Self {
+            next: 0,
+            pending: BTreeMap::new(),
+            max_pending: max_pending.max(1),
+            duplicates: 0,
+        }
     }
 
     pub fn expected(&self) -> u64 {
@@ -203,7 +241,9 @@ impl<T> Reorder<T> {
             return Ok(Vec::new());
         }
         if seq != self.next && self.pending.len() >= self.max_pending {
-            return Err(PushError::GapTooLarge { expected: self.next });
+            return Err(PushError::GapTooLarge {
+                expected: self.next,
+            });
         }
         self.pending.insert(seq, item);
         let mut out = Vec::new();
@@ -217,7 +257,9 @@ impl<T> Reorder<T> {
     /// Gives up on the missing frame(s): jumps to the oldest pending frame and delivers from
     /// there. Use after a gap timeout when the loss is acceptable (the stream layer retransmits).
     pub fn skip_gap(&mut self) -> Vec<T> {
-        let Some((&first, _)) = self.pending.iter().next() else { return Vec::new() };
+        let Some((&first, _)) = self.pending.iter().next() else {
+            return Vec::new();
+        };
         self.next = first;
         let mut out = Vec::new();
         while let Some(v) = self.pending.remove(&self.next) {
@@ -254,7 +296,13 @@ impl BondFrame {
         }
         let mut s = [0u8; 8];
         s.copy_from_slice(&b[..8]);
-        Some((BondFrame { seq: u64::from_be_bytes(s), path: b[8] }, &b[BOND_HEADER_LEN..]))
+        Some((
+            BondFrame {
+                seq: u64::from_be_bytes(s),
+                path: b[8],
+            },
+            &b[BOND_HEADER_LEN..],
+        ))
     }
 }
 
@@ -339,7 +387,10 @@ mod tests {
 
     #[test]
     fn frame_header_roundtrip_and_short_input() {
-        let f = BondFrame { seq: 0x0102_0304_0506_0708, path: 7 };
+        let f = BondFrame {
+            seq: 0x0102_0304_0506_0708,
+            path: 7,
+        };
         let mut buf = f.encode().to_vec();
         buf.extend_from_slice(b"payload");
         let (g, rest) = BondFrame::decode(&buf).unwrap();
@@ -362,6 +413,9 @@ mod tests {
         for _ in 0..100 {
             counts[sch.pick().unwrap()] += 1;
         }
-        assert!(counts[0] > counts[1] * 3, "clean low-RTT path must dominate: {counts:?}");
+        assert!(
+            counts[0] > counts[1] * 3,
+            "clean low-RTT path must dominate: {counts:?}"
+        );
     }
 }

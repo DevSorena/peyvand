@@ -210,18 +210,26 @@ pub fn stun_verify(msg: &[u8]) -> Option<StunMessage> {
     if saw_fingerprint && !fingerprint_ok {
         return None;
     }
-    Some(StunMessage { typ, txid, attributes })
+    Some(StunMessage {
+        typ,
+        txid,
+        attributes,
+    })
 }
 
 async fn read_stun_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
     let mut hdr = [0u8; STUN_HEADER_LEN];
-    r.read_exact(&mut hdr).await.context("sadaf: reading STUN header")?;
+    r.read_exact(&mut hdr)
+        .await
+        .context("sadaf: reading STUN header")?;
     let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
     if len > 2048 - STUN_HEADER_LEN {
         bail!("sadaf: STUN message too long");
     }
     let mut body = vec![0u8; len];
-    r.read_exact(&mut body).await.context("sadaf: reading STUN body")?;
+    r.read_exact(&mut body)
+        .await
+        .context("sadaf: reading STUN body")?;
     let mut msg = hdr.to_vec();
     msg.extend_from_slice(&body);
     Ok(msg)
@@ -232,7 +240,9 @@ async fn read_stun_message<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
 // ---------------------------------------------------------------------------------------------
 
 fn hmac_key(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let Ok(mut m) = <HmacSha256 as Mac>::new_from_slice(key) else { return [0u8; 32]; };
+    let Ok(mut m) = <HmacSha256 as Mac>::new_from_slice(key) else {
+        return [0u8; 32];
+    };
     for p in parts {
         m.update(p);
     }
@@ -306,12 +316,23 @@ impl ReplayWindow {
 }
 
 /// Encrypts one packet. `aad` (RTP header) is authenticated but not encrypted (SRTP style).
-pub fn protect(keys: &DirectionKeys, packet_index: u64, aad: &[u8], plaintext: &[u8]) -> Option<Vec<u8>> {
+pub fn protect(
+    keys: &DirectionKeys,
+    packet_index: u64,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Option<Vec<u8>> {
     let cipher = ChaCha20Poly1305::new((&keys.key).into());
     let nonce_bytes = packet_nonce(&keys.salt, packet_index);
     let nonce = Nonce::from_slice(&nonce_bytes);
     let mut out = aad.to_vec();
-    match cipher.encrypt(nonce, chacha20poly1305::aead::Payload { msg: plaintext, aad }) {
+    match cipher.encrypt(
+        nonce,
+        chacha20poly1305::aead::Payload {
+            msg: plaintext,
+            aad,
+        },
+    ) {
         Ok(ct) => {
             out.extend_from_slice(&ct);
             Some(out)
@@ -321,7 +342,12 @@ pub fn protect(keys: &DirectionKeys, packet_index: u64, aad: &[u8], plaintext: &
 }
 
 /// Authenticates + decrypts one packet; `aad_len` bytes of RTP header precede ciphertext.
-pub fn unprotect(keys: &DirectionKeys, packet_index: u64, packet: &[u8], aad_len: usize) -> Option<Vec<u8>> {
+pub fn unprotect(
+    keys: &DirectionKeys,
+    packet_index: u64,
+    packet: &[u8],
+    aad_len: usize,
+) -> Option<Vec<u8>> {
     if packet.len() < aad_len + AEAD_TAG_LEN {
         return None;
     }
@@ -329,7 +355,9 @@ pub fn unprotect(keys: &DirectionKeys, packet_index: u64, packet: &[u8], aad_len
     let cipher = ChaCha20Poly1305::new((&keys.key).into());
     let nonce_bytes = packet_nonce(&keys.salt, packet_index);
     let nonce = Nonce::from_slice(&nonce_bytes);
-    cipher.decrypt(nonce, chacha20poly1305::aead::Payload { msg: ct, aad }).ok()
+    cipher
+        .decrypt(nonce, chacha20poly1305::aead::Payload { msg: ct, aad })
+        .ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -367,7 +395,14 @@ pub fn rtp_parse_header(pkt: &[u8]) -> Option<(u16, u32, u32, usize)> {
 // ---------------------------------------------------------------------------------------------
 
 /// Reassembled output queue; inner stream needs no framing here.
-fn spawn_session(stream: TcpStream, secret: Vec<u8>, session_tag: [u8; 16], ssrc: u32, dir_out: u8, dir_in: u8) -> BoxRw {
+fn spawn_session(
+    stream: TcpStream,
+    secret: Vec<u8>,
+    session_tag: [u8; 16],
+    ssrc: u32,
+    dir_out: u8,
+    dir_in: u8,
+) -> BoxRw {
     let (user, internal) = duplex(256 * 1024);
     let (app_r, app_w) = split(internal);
 
@@ -397,8 +432,11 @@ fn spawn_session(stream: TcpStream, secret: Vec<u8>, session_tag: [u8; 16], ssrc
             pending.clear();
             if !app_eof {
                 // Non-blocking style: read up to remaining space with a short timeout; keep pacing.
-                match timeout(Duration::from_millis(1), app_r_tx.read(&mut read_buf[..MAX_RTP_PAYLOAD]))
-                    .await
+                match timeout(
+                    Duration::from_millis(1),
+                    app_r_tx.read(&mut read_buf[..MAX_RTP_PAYLOAD]),
+                )
+                .await
                 {
                     Ok(Ok(0)) => app_eof = true,
                     Ok(Ok(n)) => {
@@ -421,7 +459,9 @@ fn spawn_session(stream: TcpStream, secret: Vec<u8>, session_tag: [u8; 16], ssrc
 
             let hdr = rtp_header(seq, timestamp, ssrc, marker);
             marker = false;
-            let Some(pkt) = protect(&out_keys, packet_index, &hdr, &pending) else { break };
+            let Some(pkt) = protect(&out_keys, packet_index, &hdr, &pending) else {
+                break;
+            };
             let frame_len = pkt.len() as u16;
             let mut wire = Vec::with_capacity(2 + pkt.len());
             wire.extend_from_slice(&frame_len.to_be_bytes());
@@ -458,7 +498,9 @@ fn spawn_session(stream: TcpStream, secret: Vec<u8>, session_tag: [u8; 16], ssrc
             if net_r.read_exact(&mut pkt).await.is_err() {
                 break;
             }
-            let Some((seq, _ts, pkt_ssrc, hdr_len)) = rtp_parse_header(&pkt) else { continue };
+            let Some((seq, _ts, pkt_ssrc, hdr_len)) = rtp_parse_header(&pkt) else {
+                continue;
+            };
             let _ = seq; // authenticated inside AEAD; ordering enforced by reliable transport
             match remote_ssrc {
                 None => remote_ssrc = Some(pkt_ssrc),
@@ -467,7 +509,9 @@ fn spawn_session(stream: TcpStream, secret: Vec<u8>, session_tag: [u8; 16], ssrc
             }
             // Carrier runs over reliable ordered TCP; per-packet index advances per accepted frame.
             let packet_index = rx_count;
-            let Some(plaintext) = unprotect(&in_keys, packet_index, &pkt, hdr_len) else { continue };
+            let Some(plaintext) = unprotect(&in_keys, packet_index, &pkt, hdr_len) else {
+                continue;
+            };
             rx_count += 1;
             // Replay check on the strictly increasing per-packet index + authenticated
             // 16-bit sequence; injected or replayed packets cannot forge both + AEAD tag.
@@ -487,14 +531,20 @@ fn spawn_session(stream: TcpStream, secret: Vec<u8>, session_tag: [u8; 16], ssrc
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn session_tag(secret: &[u8], session_id: u64) -> [u8; 16] {
-    let k = hmac_key(secret, &[b"peyvand/sadaf/session/v1", &session_id.to_be_bytes()]);
+    let k = hmac_key(
+        secret,
+        &[b"peyvand/sadaf/session/v1", &session_id.to_be_bytes()],
+    );
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&k[..16]);
     tag
 }
 
 fn ssrc_for(secret: &[u8], session_id: u64) -> u32 {
-    let k = hmac_key(secret, &[b"peyvand/sadaf/ssrc/v1", &session_id.to_be_bytes()]);
+    let k = hmac_key(
+        secret,
+        &[b"peyvand/sadaf/ssrc/v1", &session_id.to_be_bytes()],
+    );
     u32::from_be_bytes(k[..4].try_into().unwrap())
 }
 
@@ -506,13 +556,16 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
     let clean = addr.strip_prefix("sadaf://").unwrap_or(addr);
     // Strip any query suffix.
     let host_port = clean.split('?').next().unwrap_or(clean);
-    let mut stream = timeout(connect_timeout, crate::util::connect_race(host_port, Duration::from_millis(250)))
-        .await
-        .context("sadaf: connect timeout")??;
+    let mut stream = timeout(
+        connect_timeout,
+        crate::util::connect_race(host_port, Duration::from_millis(250)),
+    )
+    .await
+    .context("sadaf: connect timeout")??;
     crate::link::tune(&stream);
 
     let session_id = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ^ (std::process::id() as u64) << 32
+        ^ ((std::process::id() as u64) << 32)
         ^ u64::from_be_bytes(rand_bytes::<8>());
     let txid = rand_bytes::<12>();
     let username = format!("peyvand-{:016x}", session_id);
@@ -533,7 +586,14 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
 
     let tag = session_tag(secret, session_id);
     let ssrc = ssrc_for(secret, session_id);
-    Ok(spawn_session(stream, secret.to_vec(), tag, ssrc, DIR_C2S, DIR_S2C))
+    Ok(spawn_session(
+        stream,
+        secret.to_vec(),
+        tag,
+        ssrc,
+        DIR_C2S,
+        DIR_S2C,
+    ))
 }
 
 /// Sadaf server listener.
@@ -544,7 +604,10 @@ pub struct SadafCarrierListener {
 
 impl SadafCarrierListener {
     pub async fn bind(listen_addr: &str, secret: Vec<u8>) -> Result<Self> {
-        Ok(Self { listener: TcpListener::bind(listen_addr).await?, secret })
+        Ok(Self {
+            listener: TcpListener::bind(listen_addr).await?,
+            secret,
+        })
     }
 
     pub async fn accept(&self) -> Option<(BoxRw, SocketAddr)> {
@@ -558,7 +621,10 @@ pub async fn accept_server(listener: &TcpListener, secret: &[u8]) -> Option<(Box
     crate::link::tune(&tcp);
     let secret = secret.to_vec();
 
-    let req_raw = timeout(HANDSHAKE_TIMEOUT, read_stun_message(&mut tcp)).await.ok()?.ok()?;
+    let req_raw = timeout(HANDSHAKE_TIMEOUT, read_stun_message(&mut tcp))
+        .await
+        .ok()?
+        .ok()?;
     let req = stun_verify(&req_raw)?;
     if req.typ != STUN_BINDING_REQUEST {
         return None;
@@ -585,9 +651,11 @@ pub async fn accept_server(listener: &TcpListener, secret: &[u8]) -> Option<(Box
 
     let tag = session_tag(&secret, session_id);
     let ssrc = ssrc_for(&secret, session_id);
-    Some((spawn_session(tcp, secret, tag, ssrc, DIR_S2C, DIR_C2S), peer))
+    Some((
+        spawn_session(tcp, secret, tag, ssrc, DIR_S2C, DIR_C2S),
+        peer,
+    ))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -637,7 +705,8 @@ mod tests {
             .find(|(t, _)| *t == STUN_ATTR_XOR_MAPPED_ADDRESS)
             .unwrap();
         assert_eq!(val[1], 0x01); // IPv4
-        let xport = u16::from_be_bytes(val[2..4].try_into().unwrap()) ^ (STUN_MAGIC_COOKIE >> 16) as u16;
+        let xport =
+            u16::from_be_bytes(val[2..4].try_into().unwrap()) ^ (STUN_MAGIC_COOKIE >> 16) as u16;
         let xip = u32::from_be_bytes(val[4..8].try_into().unwrap()) ^ STUN_MAGIC_COOKIE;
         let ip = std::net::Ipv4Addr::from(xip);
         assert_eq!(xport, 44321);
@@ -699,7 +768,9 @@ mod tests {
     #[tokio::test]
     async fn loopback_full_duplex_with_pacing_and_multi_frame_stream() {
         let secret = b"sadaf-loopback-secret".to_vec();
-        let listener = SadafCarrierListener::bind("127.0.0.1:0", secret.clone()).await.unwrap();
+        let listener = SadafCarrierListener::bind("127.0.0.1:0", secret.clone())
+            .await
+            .unwrap();
         let addr = listener.listener.local_addr().unwrap();
 
         let server = tokio::spawn(async move {
@@ -724,16 +795,27 @@ mod tests {
             got
         });
 
-        let mut client = connect(&format!("sadaf://{addr}"), &secret, Duration::from_secs(5)).await.unwrap();
+        let mut client = connect(&format!("sadaf://{addr}"), &secret, Duration::from_secs(5))
+            .await
+            .unwrap();
         let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
         let payload_c = payload.clone();
-        let writer = tokio::spawn(async move { client.write_all(&payload_c).await.unwrap(); client });
+        let writer = tokio::spawn(async move {
+            client.write_all(&payload_c).await.unwrap();
+            client
+        });
         let mut client = writer.await.unwrap();
         let mut echoed = vec![0u8; 4096];
-        timeout(Duration::from_secs(30), client.read_exact(&mut echoed)).await.unwrap().unwrap();
+        timeout(Duration::from_secs(30), client.read_exact(&mut echoed))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(echoed, payload);
         let _ = client.shutdown().await;
-        let got = timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+        let got = timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got, payload);
     }
 }

@@ -57,7 +57,9 @@ pub struct DpiHopCalibrator {
 
 impl DpiHopCalibrator {
     pub fn new() -> Self {
-        Self { ranges: HashMap::new() }
+        Self {
+            ranges: HashMap::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -68,7 +70,13 @@ impl DpiHopCalibrator {
         self.ranges.is_empty()
     }
 
-    pub fn record_probe(&mut self, range: &str, first_rst_ttl: u8, exit_hops: u8, now: u64) -> Option<u8> {
+    pub fn record_probe(
+        &mut self,
+        range: &str,
+        first_rst_ttl: u8,
+        exit_hops: u8,
+        now: u64,
+    ) -> Option<u8> {
         let h = first_rst_ttl.clamp(MIN_HOP_DISTANCE, MAX_HOP_DISTANCE);
         if exit_hops > 0 && h >= exit_hops {
             self.upsert(range, h, DesyncMode::BadChecksumDecoy, now);
@@ -98,7 +106,8 @@ impl DpiHopCalibrator {
         if e.confidence == 0 {
             e.h_dpi = h;
         } else {
-            e.h_dpi = (((e.h_dpi as u16) * 2 + (h as u16)) / 3).clamp(1, MAX_HOP_DISTANCE as u16) as u8;
+            e.h_dpi =
+                (((e.h_dpi as u16) * 2 + (h as u16)) / 3).clamp(1, MAX_HOP_DISTANCE as u16) as u8;
         }
         e.confidence = e.confidence.saturating_add(1).min(100);
         e.mode = mode;
@@ -109,7 +118,12 @@ impl DpiHopCalibrator {
         self.ranges.get(range)
     }
 
-    pub fn plan_for(&self, range: &str, handshake_established: bool, has_cap_net_raw: bool) -> Option<GhostPlan> {
+    pub fn plan_for(
+        &self,
+        range: &str,
+        handshake_established: bool,
+        has_cap_net_raw: bool,
+    ) -> Option<GhostPlan> {
         if !handshake_established {
             return None;
         }
@@ -174,7 +188,9 @@ impl DpiHopCalibrator {
         for line in text.lines() {
             let p: Vec<&str> = line.trim().split('|').collect();
             if p.len() == 6 && p[0] == "hop" {
-                if let (Ok(h), Ok(conf), Ok(ts)) = (p[2].parse::<u8>(), p[3].parse::<u8>(), p[5].parse::<u64>()) {
+                if let (Ok(h), Ok(conf), Ok(ts)) =
+                    (p[2].parse::<u8>(), p[3].parse::<u8>(), p[5].parse::<u64>())
+                {
                     c.ranges.insert(
                         p[1].to_string(),
                         HopSample {
@@ -313,13 +329,19 @@ mod tests {
             corrupt_checksum: false,
             first_n_records: 3,
         };
-        let pkt_ok = craft_ipv4_tcp_decoy(src, 44321, dst, 443, 100, 200, &good_plan, b"decoy-hello");
+        let pkt_ok =
+            craft_ipv4_tcp_decoy(src, 44321, dst, 443, 100, 200, &good_plan, b"decoy-hello");
         assert_eq!(pkt_ok[8], 4);
         assert_eq!(internet_checksum(&pkt_ok[..20]), 0);
         assert_eq!(tcp_ipv4_checksum(src, dst, &pkt_ok[20..]), 0);
 
-        let bad_plan = GhostPlan { corrupt_checksum: true, mode: DesyncMode::BadChecksumDecoy, ..good_plan };
-        let pkt_bad = craft_ipv4_tcp_decoy(src, 44321, dst, 443, 100, 200, &bad_plan, b"decoy-hello");
+        let bad_plan = GhostPlan {
+            corrupt_checksum: true,
+            mode: DesyncMode::BadChecksumDecoy,
+            ..good_plan
+        };
+        let pkt_bad =
+            craft_ipv4_tcp_decoy(src, 44321, dst, 443, 100, 200, &bad_plan, b"decoy-hello");
         assert_ne!(tcp_ipv4_checksum(src, dst, &pkt_bad[20..]), 0);
     }
 

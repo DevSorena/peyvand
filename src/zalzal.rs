@@ -234,11 +234,13 @@ impl ZalzalGenDecoder {
         if !self.is_complete() {
             return None;
         }
+        // is_complete() guarantees full rank; collect via Option so a broken
+        // invariant degrades to "not solvable" instead of panic=abort.
         let mut rows: Vec<(Vec<u8>, Vec<u8>)> = self
             .pivots
             .iter()
-            .map(|p| p.as_ref().expect("full rank").clone())
-            .collect();
+            .map(|p| p.as_ref().cloned())
+            .collect::<Option<Vec<_>>>()?;
         for i in (0..self.k).rev() {
             for r in 0..i {
                 let factor = rows[r].0[i];
@@ -298,7 +300,10 @@ pub struct EntangledScheduler {
 
 impl EntangledScheduler {
     pub fn new(lanes: Vec<LaneWeight>) -> Self {
-        Self { lanes, rr_cursor: 0 }
+        Self {
+            lanes,
+            rr_cursor: 0,
+        }
     }
 
     pub fn recommended_extra_shards(&self, k: usize) -> usize {
@@ -394,7 +399,11 @@ pub fn seal_frame(key: &[u8], hdr: &ZalzalHeader, payload: &[u8], pad_max: usize
     } else {
         0
     };
-    let flags = if pad_len > 0 { hdr.flags | ZFLAG_HAS_PAD } else { hdr.flags };
+    let flags = if pad_len > 0 {
+        hdr.flags | ZFLAG_HAS_PAD
+    } else {
+        hdr.flags
+    };
 
     let mut plain = Vec::with_capacity(ZALZAL_HDR_LEN + payload.len() + pad_len);
     plain.extend_from_slice(&hdr.session_id.to_be_bytes());
@@ -463,7 +472,13 @@ pub fn open_frame(key: &[u8], wire: &[u8]) -> Option<(ZalzalHeader, Vec<u8>)> {
     Some((hdr, plain[ZALZAL_HDR_LEN..ZALZAL_HDR_LEN + plen].to_vec()))
 }
 
-pub fn seal_wire(key: &[u8], hdr: &ZalzalHeader, payload: &[u8], pad_max: usize, use_cloak: bool) -> Vec<u8> {
+pub fn seal_wire(
+    key: &[u8],
+    hdr: &ZalzalHeader,
+    payload: &[u8],
+    pad_max: usize,
+    use_cloak: bool,
+) -> Vec<u8> {
     let raw = seal_frame(key, hdr, payload, pad_max);
     if !use_cloak {
         return raw;
@@ -474,7 +489,9 @@ pub fn seal_wire(key: &[u8], hdr: &ZalzalHeader, payload: &[u8], pad_max: usize,
 
 pub fn open_wire(key: &[u8], wire: &[u8]) -> Option<(ZalzalHeader, Vec<u8>)> {
     if wire.len() > ZALZAL_CLOAK_PREFIX_LEN
-        && wire[..ZALZAL_CLOAK_PREFIX_LEN].iter().all(|&b| (0x20..=0x7E).contains(&b))
+        && wire[..ZALZAL_CLOAK_PREFIX_LEN]
+            .iter()
+            .all(|&b| (0x20..=0x7E).contains(&b))
     {
         if let Some(res) = open_frame(key, &wire[ZALZAL_CLOAK_PREFIX_LEN..]) {
             return Some(res);
@@ -797,7 +814,11 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         bail!("zalzal:// failed to resolve any lane from '{addr}'");
     }
 
-    let bind_addr = if resolved[0].is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind_addr = if resolved[0].is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
     let tx_key = dir_key(secret, b"c2s");
     let rx_key = dir_key(secret, b"s2c");
@@ -854,7 +875,11 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         while let Ok((n, src)) = sock_rd.recv_from(&mut buf).await {
             if let Some((hdr, payload)) = open_wire(&rx_key, &buf[..n]) {
                 if hdr.session_id == sid {
-                    if tx_in.send(InboundShard { hdr, payload, src }).await.is_err() {
+                    if tx_in
+                        .send(InboundShard { hdr, payload, src })
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -862,7 +887,9 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         }
     });
 
-    Ok(spawn_zalzal_session(sid, tx_key, sock, resolved, rx_in, None))
+    Ok(spawn_zalzal_session(
+        sid, tx_key, sock, resolved, rx_in, None,
+    ))
 }
 
 pub struct ZalzalCarrierListener {
@@ -983,7 +1010,11 @@ mod tests {
         let k = 6usize;
         let sym_len = 64usize;
         let orig: Vec<Vec<u8>> = (0..k)
-            .map(|i| (0..sym_len).map(|j| ((i * 37 + j * 13 + 7) & 0xFF) as u8).collect())
+            .map(|i| {
+                (0..sym_len)
+                    .map(|j| ((i * 37 + j * 13 + 7) & 0xFF) as u8)
+                    .collect()
+            })
             .collect();
         let mut enc = ZalzalGenEncoder::new(42, orig.clone(), sym_len);
         let mut dec = ZalzalGenDecoder::new(k, sym_len);
@@ -1014,7 +1045,12 @@ mod tests {
         let payload: Vec<u8> = (0..512).map(|i| (i * 73) as u8).collect();
         let cloaked = seal_wire(key, &hdr, &payload, 16, true);
         let report = entropy_guard::analyze(&cloaked);
-        assert_eq!(report.verdict, entropy_guard::Verdict::Exempt, "{}", report.explain());
+        assert_eq!(
+            report.verdict,
+            entropy_guard::Verdict::Exempt,
+            "{}",
+            report.explain()
+        );
         let (got_hdr, got_pl) = open_wire(key, &cloaked).expect("open cloaked");
         assert_eq!(got_hdr.session_id, hdr.session_id);
         assert_eq!(got_hdr.gen_id, hdr.gen_id);

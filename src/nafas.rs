@@ -130,10 +130,10 @@ pub fn polymorphic_target_len(seq: u64) -> usize {
     let pick = r[0] % 100;
     let jitter = (r[1] as usize) % 97;
     match pick {
-        0..=29 => 60 + jitter,          // small headers/control
-        30..=59 => 600 + jitter * 6,    // typical H3 DATA
-        60..=79 => 1180 + jitter,       // full-size packets
-        80..=94 => 1500 + jitter * 24,  // 4KiB-class bursts
+        0..=29 => 60 + jitter,         // small headers/control
+        30..=59 => 600 + jitter * 6,   // typical H3 DATA
+        60..=79 => 1180 + jitter,      // full-size packets
+        80..=94 => 1500 + jitter * 24, // 4KiB-class bursts
         _ => {
             let _ = seq;
             1200 + jitter
@@ -151,7 +151,10 @@ pub struct FecShield {
 
 impl FecShield {
     pub fn new() -> Self {
-        Self { rtt_ms: 50.0, ..Default::default() }
+        Self {
+            rtt_ms: 50.0,
+            ..Default::default()
+        }
     }
 
     pub fn observe_connection(&mut self, conn: &Connection) {
@@ -173,9 +176,8 @@ impl FecShield {
     /// Number of XOR/RLNC repair symbols per `k` data shards, adaptive to loss + RTT.
     pub fn repairs_for(&self, k: usize) -> usize {
         let loss = self.loss_estimate();
-        let base = if loss < 0.01 {
-            1
-        } else if loss < 0.05 {
+        // Up to 5% loss a single repair shard suffices; above that scale with k.
+        let base = if loss < 0.05 {
             1
         } else if loss < 0.15 {
             k / 4
@@ -191,7 +193,15 @@ impl FecShield {
     /// Adaptive per-shard FEC rate in repairs-per-data.
     pub fn adaptive_rate(&self) -> f64 {
         let loss = self.loss_estimate();
-        if loss < 0.005 { 0.02 } else if loss < 0.05 { 0.08 } else if loss < 0.15 { 0.3 } else { 0.6 }
+        if loss < 0.005 {
+            0.02
+        } else if loss < 0.05 {
+            0.08
+        } else if loss < 0.15 {
+            0.3
+        } else {
+            0.6
+        }
     }
 }
 
@@ -231,7 +241,9 @@ struct SkipServerVerification(Arc<quinn::rustls::crypto::CryptoProvider>);
 impl SkipServerVerification {
     #[allow(deprecated)] // rustls 0.23.48 deprecates ring::default_provider; verification is skipped anyway
     fn new() -> Arc<Self> {
-        Arc::new(Self(Arc::new(quinn::rustls::crypto::ring::default_provider())))
+        Arc::new(Self(Arc::new(
+            quinn::rustls::crypto::ring::default_provider(),
+        )))
     }
 }
 
@@ -243,7 +255,8 @@ impl quinn::rustls::client::danger::ServerCertVerifier for SkipServerVerificatio
         _server_name: &quinn::rustls::pki_types::ServerName<'_>,
         _ocsp: &[u8],
         _now: quinn::rustls::pki_types::UnixTime,
-    ) -> std::result::Result<quinn::rustls::client::danger::ServerCertVerified, quinn::rustls::Error> {
+    ) -> std::result::Result<quinn::rustls::client::danger::ServerCertVerified, quinn::rustls::Error>
+    {
         Ok(quinn::rustls::client::danger::ServerCertVerified::assertion())
     }
 
@@ -252,8 +265,16 @@ impl quinn::rustls::client::danger::ServerCertVerifier for SkipServerVerificatio
         message: &[u8],
         cert: &quinn::rustls::pki_types::CertificateDer<'_>,
         dss: &quinn::rustls::DigitallySignedStruct,
-    ) -> std::result::Result<quinn::rustls::client::danger::HandshakeSignatureValid, quinn::rustls::Error> {
-        quinn::rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    ) -> std::result::Result<
+        quinn::rustls::client::danger::HandshakeSignatureValid,
+        quinn::rustls::Error,
+    > {
+        quinn::rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
 
     fn verify_tls13_signature(
@@ -261,8 +282,16 @@ impl quinn::rustls::client::danger::ServerCertVerifier for SkipServerVerificatio
         message: &[u8],
         cert: &quinn::rustls::pki_types::CertificateDer<'_>,
         dss: &quinn::rustls::DigitallySignedStruct,
-    ) -> std::result::Result<quinn::rustls::client::danger::HandshakeSignatureValid, quinn::rustls::Error> {
-        quinn::rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    ) -> std::result::Result<
+        quinn::rustls::client::danger::HandshakeSignatureValid,
+        quinn::rustls::Error,
+    > {
+        quinn::rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<quinn::rustls::SignatureScheme> {
@@ -276,7 +305,8 @@ fn client_config() -> Result<ClientConfig> {
         .with_custom_certificate_verifier(SkipServerVerification::new())
         .with_no_client_auth();
     rustls_cfg.alpn_protocols = vec![DEFAULT_ALPN.to_vec()];
-    let quic_cfg = quinn::crypto::rustls::QuicClientConfig::try_from(rustls_cfg).context("nafas: quic client config")?;
+    let quic_cfg = quinn::crypto::rustls::QuicClientConfig::try_from(rustls_cfg)
+        .context("nafas: quic client config")?;
     Ok(ClientConfig::new(Arc::new(quic_cfg)))
 }
 
@@ -284,7 +314,12 @@ fn client_config() -> Result<ClientConfig> {
 // Session
 // ---------------------------------------------------------------------------------------------
 
-fn spawn_session(send: SendStream, recv: RecvStream, conn_keepalive: Connection, endpoint_keepalive: Option<Endpoint>) -> BoxRw {
+fn spawn_session(
+    send: SendStream,
+    recv: RecvStream,
+    conn_keepalive: Connection,
+    endpoint_keepalive: Option<Endpoint>,
+) -> BoxRw {
     let (user, internal) = duplex(512 * 1024);
     let (app_r, app_w) = split(internal);
 
@@ -348,7 +383,10 @@ fn spawn_session(send: SendStream, recv: RecvStream, conn_keepalive: Connection,
                 let reps = fec_now.repairs_for(k);
                 for _ in 0..reps.min(4) {
                     // FEC repair shard content is protected by QUIC; emit repair frame marker.
-                    let repair = h3_frame(h3_grease_type(100 + (seq % 16)), &xor_repair(&[chunk.clone()]));
+                    let repair = h3_frame(
+                        h3_grease_type(100 + (seq % 16)),
+                        &xor_repair(&[chunk.clone()]),
+                    );
                     if send.write_all(&repair).await.is_err() {
                         break;
                     }
@@ -416,7 +454,11 @@ pub async fn connect(addr: &str, _secret: &[u8], connect_timeout: Duration) -> R
         .next()
         .context("nafas: no resolved address")?;
 
-    let bind: SocketAddr = if target.is_ipv6() { "[::]:0".parse()? } else { "0.0.0.0:0".parse()? };
+    let bind: SocketAddr = if target.is_ipv6() {
+        "[::]:0".parse()?
+    } else {
+        "0.0.0.0:0".parse()?
+    };
     let mut endpoint = Endpoint::client(bind).context("nafas: client endpoint")?;
     endpoint.set_default_client_config(client_config()?);
 
@@ -433,12 +475,18 @@ pub async fn connect(addr: &str, _secret: &[u8], connect_timeout: Duration) -> R
     }
 
     let conn = timeout(connect_timeout, async {
-        endpoint.connect(target, &sni).context("nafas: connect start")?.await.context("nafas: connect")
+        endpoint
+            .connect(target, &sni)
+            .context("nafas: connect start")?
+            .await
+            .context("nafas: connect")
     })
     .await
     .context("nafas: connect timeout")??;
 
-    let (send, recv) = timeout(HANDSHAKE_TIMEOUT, conn.open_bi()).await.context("nafas: open_bi timeout")??;
+    let (send, recv) = timeout(HANDSHAKE_TIMEOUT, conn.open_bi())
+        .await
+        .context("nafas: open_bi timeout")??;
 
     // Send H3 SETTINGS + HEADERS shaped request inside QUIC; inner stream then carries DATA.
     let mut send = send;
@@ -454,7 +502,9 @@ pub async fn connect(addr: &str, _secret: &[u8], connect_timeout: Duration) -> R
     headers_payload.extend_from_slice(&hpack_literal("content-type", "application/octet-stream"));
     headers_payload.extend_from_slice(&hpack_literal("user-agent", "Mozilla/5.0"));
     h3_pre.extend_from_slice(&h3_frame(H3_FRAME_HEADERS, &headers_payload));
-    send.write_all(&h3_pre).await.context("nafas: writing H3 preamble")?;
+    send.write_all(&h3_pre)
+        .await
+        .context("nafas: writing H3 preamble")?;
     send.flush().await.ok();
 
     Ok(spawn_session(send, recv, conn, Some(endpoint)))
@@ -506,17 +556,20 @@ impl NafasCarrierListener {
 }
 
 fn server_config_with_alpn() -> Result<ServerConfig> {
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into(), "cdn.cloudflare.com".into()])
-        .context("nafas: self-signed cert")?;
+    let cert =
+        rcgen::generate_simple_self_signed(vec!["localhost".into(), "cdn.cloudflare.com".into()])
+            .context("nafas: self-signed cert")?;
     let cert_der = quinn::rustls::pki_types::CertificateDer::from(cert.cert);
-    let priv_key = quinn::rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
+    let priv_key =
+        quinn::rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
 
     let mut rustls_server = quinn::rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert_der], priv_key.into())
         .context("nafas: server cert")?;
     rustls_server.alpn_protocols = vec![DEFAULT_ALPN.to_vec()];
-    let quic_cfg = quinn::crypto::rustls::QuicServerConfig::try_from(rustls_server).context("nafas: quic server config")?;
+    let quic_cfg = quinn::crypto::rustls::QuicServerConfig::try_from(rustls_server)
+        .context("nafas: quic server config")?;
     let mut out = ServerConfig::with_crypto(Arc::new(quic_cfg));
     {
         let transport = Arc::get_mut(&mut out.transport).expect("fresh transport");
@@ -527,9 +580,6 @@ fn server_config_with_alpn() -> Result<ServerConfig> {
     Ok(out)
 }
 
-
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,7 +587,18 @@ mod tests {
 
     #[test]
     fn varint_roundtrip_all_size_classes() {
-        for v in [0u64, 1, 63, 64, 15293, 16383, 16384, 1_073_741_823, 1_073_741_824, 4_611_686_018_427_387_903] {
+        for v in [
+            0u64,
+            1,
+            63,
+            64,
+            15293,
+            16383,
+            16384,
+            1_073_741_823,
+            1_073_741_824,
+            4_611_686_018_427_387_903,
+        ] {
             let mut buf = Vec::new();
             varint_encode(v, &mut buf);
             let (got, used) = varint_decode(&buf).unwrap();
@@ -613,7 +674,9 @@ mod tests {
     #[tokio::test]
     async fn loopback_quic_http3_frame_paced_full_duplex() {
         let secret = Vec::new();
-        let listener = NafasCarrierListener::bind("127.0.0.1:0", secret.clone()).await.unwrap();
+        let listener = NafasCarrierListener::bind("127.0.0.1:0", secret.clone())
+            .await
+            .unwrap();
         let addr = listener.local_addr().unwrap();
 
         let server = tokio::spawn(async move {
@@ -634,18 +697,33 @@ mod tests {
             got
         });
 
-        let payload: Vec<u8> = (0..(256 * 1024 + 91) as u32).map(|i| (i % 251) as u8).collect();
+        let payload: Vec<u8> = (0..(256 * 1024 + 91) as u32)
+            .map(|i| (i % 251) as u8)
+            .collect();
         let payload_c = payload.clone();
         let payload_len = payload.len();
 
-        let mut client = connect(&format!("nafas://{addr}"), &[], Duration::from_secs(10)).await.unwrap();
-        let mut client = tokio::spawn(async move { let _ = client.write_all(&payload_c).await; client }).await.unwrap();
+        let mut client = connect(&format!("nafas://{addr}"), &[], Duration::from_secs(10))
+            .await
+            .unwrap();
+        let mut client = tokio::spawn(async move {
+            let _ = client.write_all(&payload_c).await;
+            client
+        })
+        .await
+        .unwrap();
 
         let mut echoed = vec![0u8; payload_len];
-        timeout(Duration::from_secs(60), client.read_exact(&mut echoed)).await.unwrap().unwrap();
+        timeout(Duration::from_secs(60), client.read_exact(&mut echoed))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(echoed, payload);
         let _ = client.shutdown().await;
-        let got = timeout(Duration::from_secs(30), server).await.unwrap().unwrap();
+        let got = timeout(Duration::from_secs(30), server)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got, payload);
     }
 }

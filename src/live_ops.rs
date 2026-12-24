@@ -99,8 +99,10 @@ pub fn render_brief(
             s.chunk_bytes,
             (s.loss_per_mille as f64) / 10.0
         ));
-        let best_learned = crate::intelligence::recommended_global_carrier(&["sbsx", "udp", "ktunnel", "wss", "tcp"])
-            .unwrap_or_else(|| "sbsx".into());
+        let best_learned = crate::intelligence::recommended_global_carrier(&[
+            "sbsx", "udp", "ktunnel", "wss", "tcp",
+        ])
+        .unwrap_or_else(|| "sbsx".into());
         out.push_str(&format!(
             "Context: loss={}‰ rtt≈{:.0}ms pressure={:.2} | prewarm={} | bandit_top={} | SBS-X profile={} (active={} fec_rec={} cross={} roam={} replay_drop={})\n",
             loss_pm,
@@ -121,7 +123,10 @@ pub fn render_brief(
             for (i, r) in ranked.iter().take(5).enumerate() {
                 out.push_str(&format!(
                     "  {}. {} score={:.1} obs={}\n",
-                    i + 1, r.path_id, r.score, r.observations
+                    i + 1,
+                    r.path_id,
+                    r.score,
+                    r.observations
                 ));
             }
         }
@@ -131,7 +136,9 @@ pub fn render_brief(
 
     out.push_str("\n--- پالایش شبکه و فیلترینگ / Censorship Forensics ---\n");
     {
-        let mon = crate::censor::CensorMonitor::global().lock().unwrap_or_else(|e| e.into_inner());
+        let mon = crate::censor::CensorMonitor::global()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let reg = mon.confirmed_regime();
         if let Some(a) = mon.last_assessment() {
             out.push_str(&format!(
@@ -145,7 +152,12 @@ pub fn render_brief(
             ));
             out.push_str(&format!("  تحلیل: {}\n", a.summary_fa));
         } else {
-            out.push_str(&format!("{} {} ({})\n", reg.icon(), reg.title_fa(), reg.as_str()));
+            out.push_str(&format!(
+                "{} {} ({})\n",
+                reg.icon(),
+                reg.title_fa(),
+                reg.as_str()
+            ));
         }
     }
 
@@ -161,9 +173,13 @@ pub fn render_brief(
     }
 
     out.push_str("\n--- سیاست ---\n");
-    out.push_str("نرم: هر ۹۰ثانیه امتیاز؛ هر ۲ساعت گزارش تلگرام + preferred جدید بدون قطع استریم.\n");
+    out.push_str(
+        "نرم: هر ۹۰ثانیه امتیاز؛ هر ۲ساعت گزارش تلگرام + preferred جدید بدون قطع استریم.\n",
+    );
     out.push_str("سخت: فقط وقتی تانل down است اتوپایلت سوییچ می‌کند.\n");
-    out.push_str("نگهبان: اگر استریم هست ولی بایت به خارج پیش نرود → تعویض preferred و پاک‌سازی force.\n");
+    out.push_str(
+        "نگهبان: اگر استریم هست ولی بایت به خارج پیش نرود → تعویض preferred و پاک‌سازی force.\n",
+    );
     out
 }
 
@@ -268,7 +284,8 @@ pub async fn run_soft_optimizer_with_alerts(
                 // Clear hard force so dialers can escape a dead forced exit.
                 if exits.forced().is_some() {
                     exits.force(None);
-                    let msg = "guardian: cleared forced exit (foreign stall with active streams)".to_string();
+                    let msg = "guardian: cleared forced exit (foreign stall with active streams)"
+                        .to_string();
                     eprintln!("[live_ops] {msg}");
                     last_actions.push(msg.clone());
                     if let Some(a) = &alerts {
@@ -295,7 +312,9 @@ pub async fn run_soft_optimizer_with_alerts(
         }
 
         if all_exits_down && streams > 0 {
-            let msg = "guardian: all exits down while streams active — waiting for autopilot hard switch".to_string();
+            let msg =
+                "guardian: all exits down while streams active — waiting for autopilot hard switch"
+                    .to_string();
             if last_actions.last() != Some(&msg) {
                 eprintln!("[live_ops] {msg}");
                 last_actions.push(msg);
@@ -319,12 +338,7 @@ pub async fn run_soft_optimizer_with_alerts(
         // --- Telegram digest every report_interval ---
         if last_report.elapsed() >= report_interval {
             last_report = Instant::now();
-            let brief = render_brief(
-                "entry",
-                Some(&exits),
-                Some(&adaptive),
-                None,
-            );
+            let brief = render_brief("entry", Some(&exits), Some(&adaptive), None);
             // Keep telegram readable: last actions + short summary
             let mut dig = String::from("[peyvand] گزارش ۲ساعته / 2h digest\n");
             dig.push_str(&format!(
@@ -373,9 +387,8 @@ pub async fn run_soft_optimizer_with_alerts(
 pub fn soft_optimize_once(exits: &Exits, adaptive: &AdaptiveRuntime) -> Option<String> {
     // Feed live intelligence into the process-wide carrier optimization core.
     let (loss_pm, rtt, pressure) = adaptive.network_context();
-    crate::transport_engine::TransportRegistry::global().ingest_intelligence_context(
-        loss_pm, rtt, pressure,
-    );
+    crate::transport_engine::TransportRegistry::global()
+        .ingest_intelligence_context(loss_pm, rtt, pressure);
     let snaps = exits.snapshot();
     let ranked = adaptive.ranked_paths();
     if snaps.is_empty() {

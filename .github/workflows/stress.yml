@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  issues: write   # failure alarm (deduped issue) - weekly failures went unnoticed for 5 runs
 
 jobs:
   stress:
@@ -24,7 +25,7 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: |
@@ -40,14 +41,14 @@ jobs:
         env:
           PEYVAND_STEPS: ${{ inputs.steps || '200 250 300' }}
           REPEATS: ${{ inputs.repeats || '3' }}
-        run: OUT=/tmp/peyvand-shadow POOL=48 PEYVAND_NLP_MODE=shadow bash tests/stress_harsh.sh target/release/peyvand
+        run: OUT=/tmp/peyvand-shadow POOL=48 PEYVAND_NLP_MODE=shadow bash tests/stress_harsh.sh target/release/peyvand 2>&1 | tee /tmp/shadow-run.log; test ${PIPESTATUS[0]} -eq 0
       - name: Active run
         id: active
         continue-on-error: true
         env:
           PEYVAND_STEPS: ${{ inputs.steps || '200 250 300' }}
           REPEATS: ${{ inputs.repeats || '3' }}
-        run: OUT=/tmp/peyvand-active POOL=48 PEYVAND_NLP_MODE=active bash tests/stress_harsh.sh target/release/peyvand
+        run: OUT=/tmp/peyvand-active POOL=48 PEYVAND_NLP_MODE=active bash tests/stress_harsh.sh target/release/peyvand 2>&1 | tee /tmp/active-run.log; test ${PIPESTATUS[0]} -eq 0
       - name: A/B gate & completeness check
         id: ab_gate
         env:
@@ -55,11 +56,18 @@ jobs:
           ACTIVE_OUTCOME: ${{ steps.active.outcome }}
         run: |
           STATUS="PASS"
-          if [ "$SHADOW_OUTCOME" != "success" ] || [ "$ACTIVE_OUTCOME" != "success" ]; then
+          # Completeness = exact expected cell count per side (10 profiles x steps x reps),
+          # not merely "some JSON exists". A side that ran fully but missed its median
+          # thresholds is FAIL; missing data is INCOMPLETE. They must not mask each other.
+          N_STEPS=$(echo "${{ inputs.steps || '200 250 300' }}" | wc -w)
+          EXPECTED=$((10 * N_STEPS * ${{ inputs.repeats || '3' }}))
+          N_SHADOW=$(ls /tmp/peyvand-shadow/*.json 2>/dev/null | wc -l)
+          N_ACTIVE=$(ls /tmp/peyvand-active/*.json 2>/dev/null | wc -l)
+          echo "cells: shadow=$N_SHADOW active=$N_ACTIVE expected=$EXPECTED"
+          if [ "$N_SHADOW" -lt "$EXPECTED" ] || [ "$N_ACTIVE" -lt "$EXPECTED" ]; then
             STATUS="INCOMPLETE"
-          fi
-          if [ ! -d /tmp/peyvand-shadow ] || [ ! -d /tmp/peyvand-active ]; then
-            STATUS="INCOMPLETE"
+          elif [ "$SHADOW_OUTCOME" != "success" ] || [ "$ACTIVE_OUTCOME" != "success" ]; then
+            STATUS="FAIL"
           fi
           AB_RC=0
           if ls /tmp/peyvand-shadow/*.json >/dev/null 2>&1 && ls /tmp/peyvand-active/*.json >/dev/null 2>&1; then
@@ -70,6 +78,9 @@ jobs:
           fi
           if [ "$AB_RC" -ne 0 ] && [ "$STATUS" = "PASS" ]; then
             STATUS="FAIL"
+          fi
+          if [ "$STATUS" != "PASS" ]; then
+            echo "::error::Stress gate: $STATUS (shadow=$SHADOW_OUTCOME active=$ACTIVE_OUTCOME ab_rc=$AB_RC cells=$N_SHADOW/$N_ACTIVE of $EXPECTED)"
           fi
           printf '{"status":"%s","shadow":"%s","active":"%s","ab_rc":%d}\n' \
             "$STATUS" "$SHADOW_OUTCOME" "$ACTIVE_OUTCOME" "$AB_RC" | tee /tmp/stress-summary.json
@@ -104,3 +115,18 @@ jobs:
             /tmp/ab.txt
             /tmp/replay.txt
             /tmp/annotate.tsv
+            /tmp/shadow-run.log
+            /tmp/active-run.log
+
+      - name: Alarm on failure (deduped issue)
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="Weekly stress workflow failing"
+          NUM=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          BODY="Weekly stress run $GITHUB_RUN_ID failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          Summary: $(cat /tmp/stress-summary.json 2>/dev/null || echo unavailable)
+          A/B: $(cat /tmp/ab.txt 2>/dev/null | tail -5 || echo unavailable)"
+          if [ -n "$NUM" ]; then gh issue comment "$NUM" --body "$BODY";
+          else gh issue create --title "$TITLE" --body "$BODY"; fi

@@ -24,7 +24,7 @@ pub struct XrayFragment {
 
 #[derive(Clone, Debug)]
 pub struct XrayNoise {
-    pub kind: String,  // "rand" | "str" | "base64"
+    pub kind: String, // "rand" | "str" | "base64"
     pub packet: String,
     pub delay: String, // e.g. "10-20"
 }
@@ -32,7 +32,10 @@ pub struct XrayNoise {
 impl XrayNoise {
     pub fn validate(&self) -> Result<()> {
         if !matches!(self.kind.as_str(), "rand" | "str" | "base64") {
-            bail!("invalid XrayNoise type '{}' (expected rand|str|base64)", self.kind);
+            bail!(
+                "invalid XrayNoise type '{}' (expected rand|str|base64)",
+                self.kind
+            );
         }
         if self.packet.trim().is_empty() {
             bail!("XrayNoise packet cannot be empty");
@@ -64,9 +67,9 @@ impl XrayKeys {
 #[derive(Clone, Debug)]
 pub struct XrayProfile {
     pub name: String,
-    pub transport: String,   // "tcp" | "grpc" | "xhttp" | "ws" | "kcp"
-    pub security: String,    // "reality" | "tls" | "none"
-    pub flow: String,        // "xtls-rprx-vision" | ""
+    pub transport: String, // "tcp" | "grpc" | "xhttp" | "ws" | "kcp"
+    pub security: String,  // "reality" | "tls" | "none"
+    pub flow: String,      // "xtls-rprx-vision" | ""
     pub sni: String,
     pub dest: String,        // e.g. "www.cloudflare.com:443"
     pub fingerprint: String, // "chrome" | "firefox" | "safari" | "randomized"
@@ -235,7 +238,10 @@ impl XrayLink {
             .set("tag", "vless-out")
             .set("protocol", "vless")
             .set("settings", Json::obj().set("vnext", vec![vnext]))
-            .set("streamSettings", build_stream_settings(&self.profile, &self.keys, false))];
+            .set(
+                "streamSettings",
+                build_stream_settings(&self.profile, &self.keys, false),
+            )];
 
         if let Some(frag) = &self.profile.fragment {
             outbounds.push(
@@ -325,7 +331,10 @@ fn build_stream_settings(p: &XrayProfile, k: &XrayKeys, is_server: bool) -> Json
         }
     }
     match p.transport.as_str() {
-        "grpc" => ss.insert("grpcSettings", Json::obj().set("serviceName", p.path.clone())),
+        "grpc" => ss.insert(
+            "grpcSettings",
+            Json::obj().set("serviceName", p.path.clone()),
+        ),
         "ws" => ss.insert("wsSettings", Json::obj().set("path", p.path.clone())),
         "xhttp" => ss.insert("xhttpSettings", Json::obj().set("path", p.path.clone())),
         "kcp" => ss.insert(
@@ -374,7 +383,11 @@ pub fn apply_xray_link(link: &XrayLink, conf_dir: &str, unit_dir: &str) -> Resul
     if !sysrun::is_dry_run() {
         hjson::write_atomic(&conf_path, json.as_bytes())?;
     } else {
-        let _ = sysrun::run(&crate::v!["write-file", &conf_path, format!("{}B", json.len())]);
+        let _ = sysrun::run(&crate::v![
+            "write-file",
+            &conf_path,
+            format!("{}B", json.len())
+        ]);
     }
     let unit_name = format!("peyvand-xray-{}.service", link.id);
     let unit = format!(

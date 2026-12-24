@@ -70,10 +70,14 @@ pub fn ping(target: &str, bind: Option<&str>, count: u32) -> PingResult {
             "ping", "-I", b, "-c", &count_s, "-W", "1", "-i", "0.2", target,
         ]))
     } else {
-        sysrun::run(&cmd(&["ping", "-c", &count_s, "-W", "1", "-i", "0.2", target]))
+        sysrun::run(&cmd(&[
+            "ping", "-c", &count_s, "-W", "1", "-i", "0.2", target,
+        ]))
     };
     if !out.ok {
-        let out2 = sysrun::run(&cmd(&["ping", "-c", &count_s, "-W", "1", "-i", "0.2", target]));
+        let out2 = sysrun::run(&cmd(&[
+            "ping", "-c", &count_s, "-W", "1", "-i", "0.2", target,
+        ]));
         if !out2.ok {
             return PingResult {
                 success: false,
@@ -107,7 +111,12 @@ fn parse_ping(stdout: &str) -> PingResult {
             if let Some(rhs) = line.split('=').nth(1) {
                 let fields: Vec<&str> = rhs.trim().split('/').collect();
                 if fields.len() >= 2 {
-                    if let Ok(v) = fields[1].split_whitespace().next().unwrap_or("").parse::<f64>() {
+                    if let Ok(v) = fields[1]
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .parse::<f64>()
+                    {
                         avg = v;
                     }
                 }
@@ -245,7 +254,9 @@ pub fn run_tcp_flood(target: &str, port: u16, duration_sec: u64, streams: u32) -
         let total = Arc::clone(&total);
         let addr = format!("{target}:{port}");
         handles.push(thread::spawn(move || {
-            let Ok(mut s) = TcpStream::connect(&addr) else { return };
+            let Ok(mut s) = TcpStream::connect(&addr) else {
+                return;
+            };
             let _ = s.set_nodelay(true);
             let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
             let payload = vec![b'X'; 64 * 1024];
@@ -291,10 +302,7 @@ pub fn run_client_bench(
             method: "none",
         };
     }
-    println!(
-        "[+] rtt avg {:.2} ms, loss {:.1}%",
-        pr.avg_ms, pr.loss_pct
-    );
+    println!("[+] rtt avg {:.2} ms, loss {:.1}%", pr.avg_ms, pr.loss_pct);
 
     if have_iperf3() {
         println!("[*] iperf3 -c {target} -t {duration_sec} ...");

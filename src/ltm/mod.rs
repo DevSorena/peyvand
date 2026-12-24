@@ -9,16 +9,16 @@
 //!
 //! Uses [`crate::sysrun`] for all kernel commands so dry-run / --plan works.
 
-pub mod config;
-pub mod registry;
-pub mod drivers;
-pub mod cleanup;
-pub mod persistence;
-pub mod menu;
-pub mod peyvand_light;
 pub mod benchmark;
+pub mod cleanup;
+pub mod config;
+pub mod drivers;
+pub mod menu;
+pub mod persistence;
+pub mod peyvand_light;
 pub mod qos;
+pub mod registry;
 
+pub use cleanup::auto_cleanup;
 pub use menu::{run_control_center, run_menu};
 pub use persistence::restore_all;
-pub use cleanup::auto_cleanup;

@@ -41,17 +41,28 @@ pub const MIN_CONFIDENCE: f32 = 0.50;
 /// Log-level / plumbing words carrying no network intent.
 const STOP: &[&str] = &[
     "warn", "warning", "error", "err", "info", "debug", "trace", "peyvand", "entry", "exit",
-    "bridge", "retry", "the", "a", "an", "of", "to", "is", "are", "was", "were", "and", "or",
-    "at", "in", "on", "by", "for", "with", "from", "os", "after", "very", "too", "that", "this",
-    "در", "به", "از", "با", "برای", "که", "این", "آن", "همه", "چیز", "خیلی", "فقط", "ولی",
+    "bridge", "retry", "the", "a", "an", "of", "to", "is", "are", "was", "were", "and", "or", "at",
+    "in", "on", "by", "for", "with", "from", "os", "after", "very", "too", "that", "this", "در",
+    "به", "از", "با", "برای", "که", "این", "آن", "همه", "چیز", "خیلی", "فقط", "ولی",
 ];
 
 /// Pre-negation cues: next 2 content tokens become `n|tok`.
-const PRE_NEG: &[&str] = &["no", "not", "without", "never", "zero", "بدون", "نه", "هیچ", "غیر"];
+const PRE_NEG: &[&str] = &[
+    "no", "not", "without", "never", "zero", "بدون", "نه", "هیچ", "غیر",
+];
 
 /// Post-negation cues (Persian predicates following the noun, e.g., "در دسترس نیست", "باز نمیشه").
 const POST_NEG: &[&str] = &[
-    "نیست", "نمیشه", "نمیشود", "نشد", "نمیکنه", "نمیکند", "نمیده", "نمیدهد", "ندارد", "نداره",
+    "نیست",
+    "نمیشه",
+    "نمیشود",
+    "نشد",
+    "نمیکنه",
+    "نمیکند",
+    "نمیده",
+    "نمیدهد",
+    "ندارد",
+    "نداره",
     "نمیشن",
 ];
 
@@ -61,17 +72,55 @@ const POST_NEG: &[&str] = &[
 /// ("ولی" stays in STOP as well; the contrast pass runs before stop-word filtering.)
 const CONTRAST: &[&str] = &["but", "however", "ولی", "اما"];
 const FAULT_CUES: &[&str] = &[
-    "نمیاد", "نمیره", "نمیرن", "گم", "رد", "نمیشه", "گیر", "قطع", "بزرگ", "fail", "fails", "failed",
-    "lost", "drop", "dropped", "vanish", "stuck", "reset", "timeout", "big", "large",
+    "نمیاد",
+    "نمیره",
+    "نمیرن",
+    "گم",
+    "رد",
+    "نمیشه",
+    "گیر",
+    "قطع",
+    "بزرگ",
+    "fail",
+    "fails",
+    "failed",
+    "lost",
+    "drop",
+    "dropped",
+    "vanish",
+    "stuck",
+    "reset",
+    "timeout",
+    "big",
+    "large",
 ];
 /// v0.15.1: verbs whose meaning depends on their subject (emitted only as bigrams).
 const AMBIGUOUS_VERBS: &[&str] = &["dropped", "drop", "drops"];
 
 const ATOMIC_ERR: &[&str] = &[
-    "econnrefused", "econnreset", "econnaborted", "enetunreach", "ehostunreach", "etimedout",
-    "emsgsize", "epipe", "nxdomain", "servfail", "refused", "unreachable", "sinkhole", "blackout",
-    "clienthello", "keepalive", "pmtu", "rst_early", "stall_16k", "freeze_bytes", "rtt_spike",
-    "loss_burst", "dns_fail",
+    "econnrefused",
+    "econnreset",
+    "econnaborted",
+    "enetunreach",
+    "ehostunreach",
+    "etimedout",
+    "emsgsize",
+    "epipe",
+    "nxdomain",
+    "servfail",
+    "refused",
+    "unreachable",
+    "sinkhole",
+    "blackout",
+    "clienthello",
+    "keepalive",
+    "pmtu",
+    "rst_early",
+    "stall_16k",
+    "freeze_bytes",
+    "rtt_spike",
+    "loss_burst",
+    "dns_fail",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,10 +166,10 @@ impl NetIntent {
     pub fn thresholds(self) -> (f32, i32, u8) {
         match self {
             NetIntent::Healthy => (0.45, 70, 1),
-            NetIntent::PmtuDrop => (0.45, 85, 2),        // low risk, reversible
-            NetIntent::Throttle => (0.46, 90, 2),        // low risk, reversible
-            NetIntent::ByteFreeze => (0.50, 105, 2),     // medium risk
-            NetIntent::EarlyRst => (0.55, 115, 2),       // medium risk
+            NetIntent::PmtuDrop => (0.45, 85, 2), // low risk, reversible
+            NetIntent::Throttle => (0.46, 90, 2), // low risk, reversible
+            NetIntent::ByteFreeze => (0.50, 105, 2), // medium risk
+            NetIntent::EarlyRst => (0.55, 115, 2), // medium risk
             NetIntent::RouteOrDnsFail => (0.62, 145, 3), // high risk, disruptive
             NetIntent::Unrelated => (0.45, 70, 1),
         }
@@ -477,7 +526,11 @@ impl TinyNetNlp {
 
     fn normalize(text: &str) -> String {
         let mut out = String::with_capacity(text.len().min(MAX_INPUT_CHARS));
-        for ch in text.chars().take(MAX_INPUT_CHARS).flat_map(|c| c.to_lowercase()) {
+        for ch in text
+            .chars()
+            .take(MAX_INPUT_CHARS)
+            .flat_map(|c| c.to_lowercase())
+        {
             let c = match ch {
                 '\u{200c}' | '\u{200d}' | '\u{0640}' => continue,
                 '\u{064b}'..='\u{065f}' => continue,
@@ -543,11 +596,21 @@ impl TinyNetNlp {
         }
         // v0.15.1 stage-qualified timeout: "timeout" is shared by ByteFreeze and RouteOrDnsFail;
         // joined with the stage tag (or "mid stream") it becomes a discriminating feature.
-        let stage = runs.iter().rev().find(|r| r.starts_with("stage_")).copied().or_else(|| {
-            runs.windows(2).any(|w| w[0] == "mid" && w[1] == "stream").then_some("stage_stream")
-        });
+        let stage = runs
+            .iter()
+            .rev()
+            .find(|r| r.starts_with("stage_"))
+            .copied()
+            .or_else(|| {
+                runs.windows(2)
+                    .any(|w| w[0] == "mid" && w[1] == "stream")
+                    .then_some("stage_stream")
+            });
         if let Some(stage) = stage {
-            if runs.iter().any(|r| matches!(*r, "timeout" | "timed" | "etimedout")) {
+            if runs
+                .iter()
+                .any(|r| matches!(*r, "timeout" | "timed" | "etimedout"))
+            {
                 let h = Self::fnv32(format!("tq|{stage}").as_bytes());
                 let b = (h as usize) % VOCAB_BUCKETS;
                 out.push(b);
@@ -721,7 +784,13 @@ impl TinyNetNlp {
         word_h32.sort_unstable();
         word_h32.dedup();
 
-        Extracted { feats: out, ev_pairs, word_h32, has_atomic, has_magic }
+        Extracted {
+            feats: out,
+            ev_pairs,
+            word_h32,
+            has_atomic,
+            has_magic,
+        }
     }
 
     #[cfg(test)]
@@ -860,7 +929,9 @@ impl TinyNetNlp {
 
         let mut added = false;
         for &(h, _) in &ex.ev_pairs {
-            if self.known_net_h32.len() >= MAX_PERSISTED_HASHES { break; }
+            if self.known_net_h32.len() >= MAX_PERSISTED_HASHES {
+                break;
+            }
             if self.known_net_h32.binary_search(&h).is_err() {
                 self.known_net_h32.push(h);
                 added = true;
@@ -901,7 +972,9 @@ impl TinyNetNlp {
     /// versioned, endian-stable binary format. Event history and wall-clock rate windows
     /// are intentionally not persisted.
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, String> {
-        if self.known_net_h32.len() > MAX_PERSISTED_HASHES || self.base_known_net_h32.len() > MAX_PERSISTED_HASHES {
+        if self.known_net_h32.len() > MAX_PERSISTED_HASHES
+            || self.base_known_net_h32.len() > MAX_PERSISTED_HASHES
+        {
             return Err("model vocabulary exceeds persistence limit".into());
         }
         let mut out = Vec::with_capacity(40 + NUM_CLASSES * VOCAB_BUCKETS * 3);
@@ -913,12 +986,28 @@ impl TinyNetNlp {
         out.extend_from_slice(&(self.base_known_net_h32.len() as u32).to_be_bytes());
         out.extend_from_slice(&self.online_updates_total.to_be_bytes());
         out.extend_from_slice(&self.online_window_count.to_be_bytes());
-        for row in &self.weights { for v in row { out.extend_from_slice(&v.to_be_bytes()); } }
-        for v in &self.bias { out.extend_from_slice(&v.to_be_bytes()); }
-        for row in &self.delta_weights { for v in row { out.push(*v as u8); } }
-        for v in &self.delta_bias { out.push(*v as u8); }
-        for v in &self.known_net_h32 { out.extend_from_slice(&v.to_be_bytes()); }
-        for v in &self.base_known_net_h32 { out.extend_from_slice(&v.to_be_bytes()); }
+        for row in &self.weights {
+            for v in row {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        for v in &self.bias {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        for row in &self.delta_weights {
+            for v in row {
+                out.push(*v as u8);
+            }
+        }
+        for v in &self.delta_bias {
+            out.push(*v as u8);
+        }
+        for v in &self.known_net_h32 {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        for v in &self.base_known_net_h32 {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
         let digest = Sha256::digest(&out);
         out.extend_from_slice(&digest[..8]);
         Ok(out)
@@ -929,34 +1018,56 @@ impl TinyNetNlp {
     pub fn from_artifact_bytes(data: &[u8]) -> Result<Self, String> {
         let mut pos = 0usize;
         fn take<'a>(data: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], String> {
-            let end = pos.checked_add(n).ok_or_else(|| "artifact length overflow".to_string())?;
-            if end > data.len() { return Err("truncated model artifact".into()); }
-            let out = &data[*pos..end]; *pos = end; Ok(out)
+            let end = pos
+                .checked_add(n)
+                .ok_or_else(|| "artifact length overflow".to_string())?;
+            if end > data.len() {
+                return Err("truncated model artifact".into());
+            }
+            let out = &data[*pos..end];
+            *pos = end;
+            Ok(out)
         }
-        fn u16v(data: &[u8], pos: &mut usize) -> Result<u16, String> { Ok(u16::from_be_bytes(take(data,pos,2)?.try_into().unwrap())) }
-        fn u32v(data: &[u8], pos: &mut usize) -> Result<u32, String> { Ok(u32::from_be_bytes(take(data,pos,4)?.try_into().unwrap())) }
-        if take(data, &mut pos, 8)? != b"KTMNLP01" { return Err("invalid model artifact magic".into()); }
+        fn u16v(data: &[u8], pos: &mut usize) -> Result<u16, String> {
+            Ok(u16::from_be_bytes(take(data, pos, 2)?.try_into().unwrap()))
+        }
+        fn u32v(data: &[u8], pos: &mut usize) -> Result<u32, String> {
+            Ok(u32::from_be_bytes(take(data, pos, 4)?.try_into().unwrap()))
+        }
+        if take(data, &mut pos, 8)? != b"KTMNLP01" {
+            return Err("invalid model artifact magic".into());
+        }
         let version = u16v(data, &mut pos)?;
-        if version != 1 && version != 2 { return Err("unsupported model artifact version".into()); }
-        if u16v(data, &mut pos)? as usize != NUM_CLASSES || u16v(data, &mut pos)? as usize != VOCAB_BUCKETS {
+        if version != 1 && version != 2 {
+            return Err("unsupported model artifact version".into());
+        }
+        if u16v(data, &mut pos)? as usize != NUM_CLASSES
+            || u16v(data, &mut pos)? as usize != VOCAB_BUCKETS
+        {
             return Err("model artifact dimensions do not match this build".into());
         }
         let known_len = u32v(data, &mut pos)? as usize;
         let base_len = u32v(data, &mut pos)? as usize;
         let online_updates_total = u32v(data, &mut pos)?;
         let online_window_count = u32v(data, &mut pos)?;
-        if known_len > MAX_PERSISTED_HASHES || base_len > MAX_PERSISTED_HASHES || online_window_count > MAX_ONLINE_UPDATES_PER_HOUR {
+        if known_len > MAX_PERSISTED_HASHES
+            || base_len > MAX_PERSISTED_HASHES
+            || online_window_count > MAX_ONLINE_UPDATES_PER_HOUR
+        {
             return Err("model artifact counters exceed safety limits".into());
         }
         let trailer = if version == 2 { 8 } else { 0 };
-        let expected = pos.checked_add(NUM_CLASSES * VOCAB_BUCKETS * 2)
+        let expected = pos
+            .checked_add(NUM_CLASSES * VOCAB_BUCKETS * 2)
             .and_then(|v| v.checked_add(NUM_CLASSES * 2))
             .and_then(|v| v.checked_add(NUM_CLASSES * VOCAB_BUCKETS))
             .and_then(|v| v.checked_add(NUM_CLASSES))
             .and_then(|v| v.checked_add((known_len + base_len) * 4))
             .and_then(|v| v.checked_add(trailer))
             .ok_or_else(|| "artifact size overflow".to_string())?;
-        if expected != data.len() { return Err("model artifact length mismatch".into()); }
+        if expected != data.len() {
+            return Err("model artifact length mismatch".into());
+        }
         if version == 2 {
             let payload_end = data.len() - 8;
             let digest = Sha256::digest(&data[..payload_end]);
@@ -965,22 +1076,59 @@ impl TinyNetNlp {
             }
         }
         let mut model = Self::new_pretrained();
-        for row in &mut model.weights { for v in row { *v = i16::from_be_bytes(take(data,&mut pos,2)?.try_into().unwrap()); if v.unsigned_abs() > WEIGHT_CLAMP as u16 { return Err("baseline weight outside clamp".into()); } } }
-        for v in &mut model.bias { *v = i16::from_be_bytes(take(data,&mut pos,2)?.try_into().unwrap()); if v.unsigned_abs() > WEIGHT_CLAMP as u16 { return Err("baseline bias outside clamp".into()); } }
-        for row in &mut model.delta_weights { for v in row { *v = take(data,&mut pos,1)?[0] as i8; if v.unsigned_abs() > DELTA_CLAMP as u8 { return Err("online weight outside clamp".into()); } } }
-        for v in &mut model.delta_bias { *v = take(data,&mut pos,1)?[0] as i8; if v.unsigned_abs() > DELTA_CLAMP as u8 { return Err("online bias outside clamp".into()); } }
+        for row in &mut model.weights {
+            for v in row {
+                *v = i16::from_be_bytes(take(data, &mut pos, 2)?.try_into().unwrap());
+                if v.unsigned_abs() > WEIGHT_CLAMP as u16 {
+                    return Err("baseline weight outside clamp".into());
+                }
+            }
+        }
+        for v in &mut model.bias {
+            *v = i16::from_be_bytes(take(data, &mut pos, 2)?.try_into().unwrap());
+            if v.unsigned_abs() > WEIGHT_CLAMP as u16 {
+                return Err("baseline bias outside clamp".into());
+            }
+        }
+        for row in &mut model.delta_weights {
+            for v in row {
+                *v = take(data, &mut pos, 1)?[0] as i8;
+                if v.unsigned_abs() > DELTA_CLAMP as u8 {
+                    return Err("online weight outside clamp".into());
+                }
+            }
+        }
+        for v in &mut model.delta_bias {
+            *v = take(data, &mut pos, 1)?[0] as i8;
+            if v.unsigned_abs() > DELTA_CLAMP as u8 {
+                return Err("online bias outside clamp".into());
+            }
+        }
         model.known_net_h32.clear();
-        for _ in 0..known_len { model.known_net_h32.push(u32v(data,&mut pos)?); }
+        for _ in 0..known_len {
+            model.known_net_h32.push(u32v(data, &mut pos)?);
+        }
         model.base_known_net_h32.clear();
-        for _ in 0..base_len { model.base_known_net_h32.push(u32v(data,&mut pos)?); }
-        if !model.known_net_h32.windows(2).all(|w| w[0] < w[1]) || !model.base_known_net_h32.windows(2).all(|w| w[0] < w[1]) {
+        for _ in 0..base_len {
+            model.base_known_net_h32.push(u32v(data, &mut pos)?);
+        }
+        if !model.known_net_h32.windows(2).all(|w| w[0] < w[1])
+            || !model.base_known_net_h32.windows(2).all(|w| w[0] < w[1])
+        {
             return Err("model vocabulary must be strictly sorted and unique".into());
         }
-        if model.base_known_net_h32.iter().any(|h| model.known_net_h32.binary_search(h).is_err()) {
+        if model
+            .base_known_net_h32
+            .iter()
+            .any(|h| model.known_net_h32.binary_search(h).is_err())
+        {
             return Err("artifact online vocabulary omits baseline entries".into());
         }
         if model.delta_bias[NetIntent::Unrelated as usize] != 0
-            || model.delta_weights[NetIntent::Unrelated as usize].iter().any(|v| *v != 0) {
+            || model.delta_weights[NetIntent::Unrelated as usize]
+                .iter()
+                .any(|v| *v != 0)
+        {
             return Err("online learning artifact modified the locked Unrelated class".into());
         }
         model.online_updates_total = online_updates_total;
@@ -999,7 +1147,9 @@ impl TinyNetNlp {
 
     pub fn load_artifact(path: &std::path::Path) -> Result<Self, String> {
         let metadata = std::fs::metadata(path).map_err(|e| format!("stat model artifact: {e}"))?;
-        if metadata.len() > 128 * 1024 { return Err("model artifact exceeds 128 KiB limit".into()); }
+        if metadata.len() > 128 * 1024 {
+            return Err("model artifact exceeds 128 KiB limit".into());
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("read model artifact: {e}"))?;
         Self::from_artifact_bytes(&bytes)
     }
@@ -1173,7 +1323,11 @@ impl TinyNetNlp {
             exps[c] = v;
             exp_sum += v;
         }
-        let confidence = if exp_sum > 0.0 { exps[best_c] / exp_sum } else { 0.0 };
+        let confidence = if exp_sum > 0.0 {
+            exps[best_c] / exp_sum
+        } else {
+            0.0
+        };
 
         let mut intent = NetIntent::ALL[best_c];
         let (mut min_conf, mut min_gap, _) = intent.thresholds();
@@ -1182,11 +1336,14 @@ impl TinyNetNlp {
             min_gap = (min_gap * 3) / 4;
         }
 
-        let has_ev = ex
-            .ev_pairs
+        let has_ev = ex.ev_pairs.iter().any(|&(h, b)| {
+            self.is_known_net(h) && self.eff_weight(best_c, b) >= EVIDENCE_MIN_WEIGHT
+        });
+        let known_words = ex
+            .word_h32
             .iter()
-            .any(|&(h, b)| self.is_known_net(h) && self.eff_weight(best_c, b) >= EVIDENCE_MIN_WEIGHT);
-        let known_words = ex.word_h32.iter().filter(|&&h| self.is_known_net(h)).count();
+            .filter(|&&h| self.is_known_net(h))
+            .count();
         let low_coverage = intent.is_fault()
             && !ex.has_atomic
             && !ex.has_magic
@@ -1221,7 +1378,13 @@ impl TinyNetNlp {
             }
         };
 
-        NlpPrediction { intent, confidence, action, abstained, corroborated }
+        NlpPrediction {
+            intent,
+            confidence,
+            action,
+            abstained,
+            corroborated,
+        }
     }
 }
 
@@ -1232,11 +1395,21 @@ impl TinyNetNlp {
         let t = Self::normalize(text);
         let c = intent as usize;
         let mut scored: Vec<(i32, String)> = Vec::new();
-        for run in t.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-')).filter(|r| !r.is_empty()) {
-            if run.chars().count() < 2 || STOP.contains(&run) || run.chars().all(|ch| ch.is_ascii_digit()) {
+        for run in t
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-'))
+            .filter(|r| !r.is_empty())
+        {
+            if run.chars().count() < 2
+                || STOP.contains(&run)
+                || run.chars().all(|ch| ch.is_ascii_digit())
+            {
                 continue;
             }
-            let key = if ATOMIC_ERR.contains(&run) { format!("err|{run}") } else { format!("w|{run}") };
+            let key = if ATOMIC_ERR.contains(&run) {
+                format!("err|{run}")
+            } else {
+                format!("w|{run}")
+            };
             let b = (Self::fnv32(key.as_bytes()) as usize) % VOCAB_BUCKETS;
             let w = self.eff_weight(c, b);
             if w > 0 && !scored.iter().any(|(_, s)| s == run) {
@@ -1244,7 +1417,12 @@ impl TinyNetNlp {
             }
         }
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        scored.into_iter().take(max.min(8)).map(|(w, s)| format!("{s}:+{w}")).collect::<Vec<_>>().join(",")
+        scored
+            .into_iter()
+            .take(max.min(8))
+            .map(|(w, s)| format!("{s}:+{w}"))
+            .collect::<Vec<_>>()
+            .join(",")
     }
 }
 
@@ -1295,20 +1473,28 @@ impl PendingWrite {
 /// Shared durable writer used by `save_artifact_atomic` and deferred `PendingWrite`s.
 pub fn write_bytes_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos()).unwrap_or(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let tmp = path.with_extension(format!("peyvand-model-{}-{stamp}.tmp", std::process::id()));
     #[cfg(unix)]
     let mut file = {
         use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-            .open(&tmp).map_err(|e| format!("create model temp: {e}"))?
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("create model temp: {e}"))?
     };
     #[cfg(not(unix))]
     let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create model temp: {e}"))?;
     let res = (|| -> Result<(), String> {
-        file.write_all(bytes).map_err(|e| format!("write model temp: {e}"))?;
-        file.sync_all().map_err(|e| format!("sync model temp: {e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("write model temp: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("sync model temp: {e}"))?;
         drop(file);
         std::fs::rename(&tmp, path).map_err(|e| format!("replace model artifact: {e}"))?;
         #[cfg(unix)]
@@ -1327,10 +1513,21 @@ pub fn write_bytes_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), St
 
 /// v0.15.1: fraction (0..=1) of holdout logs that also appear in the candidate's learning stream.
 pub fn holdout_overlap(holdout: &[(&str, NetIntent)], learned: &[String]) -> f64 {
-    if holdout.is_empty() || learned.is_empty() { return 0.0; }
-    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if holdout.is_empty() || learned.is_empty() {
+        return 0.0;
+    }
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
     let set: std::collections::HashSet<String> = learned.iter().map(|s| norm(s)).collect();
-    holdout.iter().filter(|(t, _)| set.contains(&norm(t))).count() as f64 / holdout.len() as f64
+    holdout
+        .iter()
+        .filter(|(t, _)| set.contains(&norm(t)))
+        .count() as f64
+        / holdout.len() as f64
 }
 
 fn evaluate_model(model: &TinyNetNlp, holdout: &[(&str, NetIntent)]) -> (f64, f64) {
@@ -1339,14 +1536,22 @@ fn evaluate_model(model: &TinyNetNlp, holdout: &[(&str, NetIntent)]) -> (f64, f6
     let mut false_positives = 0usize;
     for (text, expected) in holdout {
         let predicted = model.classify(*text).intent;
-        if predicted == *expected { correct += 1; }
+        if predicted == *expected {
+            correct += 1;
+        }
         if matches!(*expected, NetIntent::Healthy | NetIntent::Unrelated) {
             safe_total += 1;
-            if predicted.is_fault() { false_positives += 1; }
+            if predicted.is_fault() {
+                false_positives += 1;
+            }
         }
     }
     let accuracy = correct as f64 * 100.0 / holdout.len().max(1) as f64;
-    let fp_rate = if safe_total == 0 { 0.0 } else { false_positives as f64 * 100.0 / safe_total as f64 };
+    let fp_rate = if safe_total == 0 {
+        0.0
+    } else {
+        false_positives as f64 * 100.0 / safe_total as f64
+    };
     (accuracy, fp_rate)
 }
 
@@ -1357,17 +1562,27 @@ impl NlpAdvisor {
 
     pub fn with_cooldown(cooldown: Duration) -> Self {
         let nlp = TinyNetNlp::load_configured_or_pretrained();
-        let candidate_model = match std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) {
-            Some(path) => match TinyNetNlp::load_artifact(&path) {
-                Ok(model) => Some(model),
-                Err(err) => { eprintln!("[nlp] candidate artifact load failed; candidate ignored: {err}"); None }
-            },
-            None => None,
-        };
+        let candidate_model =
+            match std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) {
+                Some(path) => match TinyNetNlp::load_artifact(&path) {
+                    Ok(model) => Some(model),
+                    Err(err) => {
+                        eprintln!("[nlp] candidate artifact load failed; candidate ignored: {err}");
+                        None
+                    }
+                },
+                None => None,
+            };
         let candidate_learned: Vec<String> = std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH")
             .map(std::path::PathBuf::from)
             .and_then(|p| std::fs::read_to_string(p.with_extension("learned.txt")).ok())
-            .map(|s| s.lines().filter(|l| !l.trim().is_empty()).take(4096).map(str::to_string).collect())
+            .map(|s| {
+                s.lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(4096)
+                    .map(str::to_string)
+                    .collect()
+            })
             .unwrap_or_default();
         Self {
             nlp,
@@ -1422,8 +1637,16 @@ impl NlpAdvisor {
         self.candidate_model = None;
         self.candidate_learned.clear();
         self.previous_model = None;
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) { let _ = std::fs::remove_file(path.with_extension("learned.txt")); let _ = std::fs::remove_file(path); }
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) { let _ = std::fs::remove_file(path.with_extension("previous.model")); }
+        if let Some(path) =
+            std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from)
+        {
+            let _ = std::fs::remove_file(path.with_extension("learned.txt"));
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+        {
+            let _ = std::fs::remove_file(path.with_extension("previous.model"));
+        }
         self.last = None;
         self.streak = 0;
         self.last_pred = None;
@@ -1435,7 +1658,10 @@ impl NlpAdvisor {
     pub fn reset_online_learning_and_persist(&mut self) -> bool {
         self.reset_online_learning();
         match std::env::var_os("PEYVAND_NLP_MODEL_PATH") {
-            Some(path) => self.nlp.save_artifact_atomic(&std::path::PathBuf::from(path)).is_ok(),
+            Some(path) => self
+                .nlp
+                .save_artifact_atomic(&std::path::PathBuf::from(path))
+                .is_ok(),
             None => true,
         }
     }
@@ -1443,8 +1669,13 @@ impl NlpAdvisor {
     /// Atomically replace the in-memory model from the configured artifact path.
     /// Pending feedback and temporal state are cleared so labels cannot cross model versions.
     pub fn reload_configured_model(&mut self) -> bool {
-        let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) else { return false; };
-        let Ok(model) = TinyNetNlp::load_artifact(&path) else { return false; };
+        let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+        else {
+            return false;
+        };
+        let Ok(model) = TinyNetNlp::load_artifact(&path) else {
+            return false;
+        };
         let previous = std::mem::replace(&mut self.nlp, model);
         self.pending_feedback = None;
         self.candidate_model = None;
@@ -1474,7 +1705,9 @@ impl NlpAdvisor {
             self.nlp.decay_online_weights();
             // v0.15.1: no disk I/O here; gate() runs under the runtime lock on every event.
             // Serialize only; the runtime writes after releasing the lock.
-            if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) {
+            if let Some(path) =
+                std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+            {
                 if let Ok(bytes) = self.nlp.to_artifact_bytes() {
                     self.pending_writes.push(PendingWrite { path, bytes });
                 }
@@ -1535,40 +1768,79 @@ impl NlpAdvisor {
             }
             return false;
         }
-        if self.candidate_model.is_none() { self.candidate_model = Some(self.nlp.clone()); }
-        let candidate = self.candidate_model.as_mut().expect("candidate initialized");
+        if self.candidate_model.is_none() {
+            self.candidate_model = Some(self.nlp.clone());
+        }
+        let candidate = self
+            .candidate_model
+            .as_mut()
+            .expect("candidate initialized");
         let before = candidate.clone();
-        if !candidate.train_online_verified(&text, intent, now) { return false; }
-        if let Some(candidate_path) = std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) {
-            if let Some(active_path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) {
-                if candidate_path == active_path { *candidate = before; return false; }
+        if !candidate.train_online_verified(&text, intent, now) {
+            return false;
+        }
+        if let Some(candidate_path) =
+            std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from)
+        {
+            if let Some(active_path) =
+                std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+            {
+                if candidate_path == active_path {
+                    *candidate = before;
+                    return false;
+                }
             }
             // v0.15.1: serialize only; the runtime writes it outside its lock.
             match candidate.to_artifact_bytes() {
-                Ok(bytes) => self.pending_writes.push(PendingWrite { path: candidate_path.clone(), bytes }),
-                Err(_) => { *candidate = before; return false; }
+                Ok(bytes) => self.pending_writes.push(PendingWrite {
+                    path: candidate_path.clone(),
+                    bytes,
+                }),
+                Err(_) => {
+                    *candidate = before;
+                    return false;
+                }
             }
             // remember the learning stream (bounded) for the holdout-overlap guard
-            if self.candidate_learned.len() >= 4096 { self.candidate_learned.remove(0); }
+            if self.candidate_learned.len() >= 4096 {
+                self.candidate_learned.remove(0);
+            }
             self.candidate_learned.push(text.clone());
             let mut log = self.candidate_learned.join("\n");
             log.push('\n');
-            self.pending_writes.push(PendingWrite { path: candidate_path.with_extension("learned.txt"), bytes: log.into_bytes() });
+            self.pending_writes.push(PendingWrite {
+                path: candidate_path.with_extension("learned.txt"),
+                bytes: log.into_bytes(),
+            });
         } else {
-            if self.candidate_learned.len() >= 4096 { self.candidate_learned.remove(0); }
+            if self.candidate_learned.len() >= 4096 {
+                self.candidate_learned.remove(0);
+            }
             self.candidate_learned.push(text);
         }
         true
     }
 
     pub fn candidate_online_updates_total(&self) -> u32 {
-        self.candidate_model.as_ref().map(|candidate| candidate.online_updates_total().saturating_sub(self.nlp.online_updates_total())).unwrap_or(0)
+        self.candidate_model
+            .as_ref()
+            .map(|candidate| {
+                candidate
+                    .online_updates_total()
+                    .saturating_sub(self.nlp.online_updates_total())
+            })
+            .unwrap_or(0)
     }
 
     pub fn discard_candidate(&mut self) {
         self.candidate_model = None;
         self.candidate_learned.clear();
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) { let _ = std::fs::remove_file(path.with_extension("learned.txt")); let _ = std::fs::remove_file(path); }
+        if let Some(path) =
+            std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from)
+        {
+            let _ = std::fs::remove_file(path.with_extension("learned.txt"));
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Promote only after an independently labeled holdout demonstrates improvement without
@@ -1580,24 +1852,44 @@ impl NlpAdvisor {
         min_accuracy_gain_pp: f64,
         max_false_positive_increase_pp: f64,
     ) -> CandidatePromotionDecision {
-        if holdout.len() < min_samples.max(1) { return CandidatePromotionDecision::InsufficientHoldout; }
-        let safe_samples = holdout.iter().filter(|(_, y)| matches!(y, NetIntent::Healthy | NetIntent::Unrelated)).count();
+        if holdout.len() < min_samples.max(1) {
+            return CandidatePromotionDecision::InsufficientHoldout;
+        }
+        let safe_samples = holdout
+            .iter()
+            .filter(|(_, y)| matches!(y, NetIntent::Healthy | NetIntent::Unrelated))
+            .count();
         let fault_samples = holdout.len().saturating_sub(safe_samples);
-        if safe_samples < 5 || fault_samples < 5 { return CandidatePromotionDecision::InsufficientHoldout; }
-        let Some(candidate) = self.candidate_model.as_ref() else { return CandidatePromotionDecision::NoCandidate; };
+        if safe_samples < 5 || fault_samples < 5 {
+            return CandidatePromotionDecision::InsufficientHoldout;
+        }
+        let Some(candidate) = self.candidate_model.as_ref() else {
+            return CandidatePromotionDecision::NoCandidate;
+        };
         if holdout_overlap(holdout, &self.candidate_learned) > 0.05 {
             return CandidatePromotionDecision::HoldoutOverlapsTraining;
         }
         let (base_acc, base_fp) = evaluate_model(&self.nlp, holdout);
         let (candidate_acc, candidate_fp) = evaluate_model(candidate, holdout);
-        if candidate_acc < base_acc || candidate_fp > base_fp + max_false_positive_increase_pp.max(0.0) {
+        if candidate_acc < base_acc
+            || candidate_fp > base_fp + max_false_positive_increase_pp.max(0.0)
+        {
             return CandidatePromotionDecision::Regression;
         }
-        if candidate_acc < base_acc + min_accuracy_gain_pp.max(0.0) { return CandidatePromotionDecision::NoImprovement; }
-        let candidate = self.candidate_model.take().expect("candidate checked above");
-        if let Some(active_path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) {
+        if candidate_acc < base_acc + min_accuracy_gain_pp.max(0.0) {
+            return CandidatePromotionDecision::NoImprovement;
+        }
+        let candidate = self
+            .candidate_model
+            .take()
+            .expect("candidate checked above");
+        if let Some(active_path) =
+            std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+        {
             let backup = active_path.with_extension("previous.model");
-            if self.nlp.save_artifact_atomic(&backup).is_err() || candidate.save_artifact_atomic(&active_path).is_err() {
+            if self.nlp.save_artifact_atomic(&backup).is_err()
+                || candidate.save_artifact_atomic(&active_path).is_err()
+            {
                 self.candidate_model = Some(candidate);
                 return CandidatePromotionDecision::PersistenceFailed;
             }
@@ -1610,21 +1902,40 @@ impl NlpAdvisor {
         self.last_pred = None;
         self.last_action_at = None;
         self.last_decay_at = Instant::now();
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) { let _ = std::fs::remove_file(path.with_extension("learned.txt")); let _ = std::fs::remove_file(path); }
+        if let Some(path) =
+            std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from)
+        {
+            let _ = std::fs::remove_file(path.with_extension("learned.txt"));
+            let _ = std::fs::remove_file(path);
+        }
         CandidatePromotionDecision::Promoted
     }
 
     pub fn rollback_promoted_model(&mut self) -> bool {
-        let previous = if let Some(model) = self.previous_model.take() { Some(model) } else {
-            std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
-                .and_then(|path| TinyNetNlp::load_artifact(&path.with_extension("previous.model")).ok())
+        let previous = if let Some(model) = self.previous_model.take() {
+            Some(model)
+        } else {
+            std::env::var_os("PEYVAND_NLP_MODEL_PATH")
+                .map(std::path::PathBuf::from)
+                .and_then(|path| {
+                    TinyNetNlp::load_artifact(&path.with_extension("previous.model")).ok()
+                })
         };
-        let Some(previous) = previous else { return false; };
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) {
-            if previous.save_artifact_atomic(&path).is_err() { self.previous_model = Some(previous); return false; }
+        let Some(previous) = previous else {
+            return false;
+        };
+        if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+        {
+            if previous.save_artifact_atomic(&path).is_err() {
+                self.previous_model = Some(previous);
+                return false;
+            }
         }
         self.nlp = previous;
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) { let _ = std::fs::remove_file(path.with_extension("previous.model")); }
+        if let Some(path) = std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from)
+        {
+            let _ = std::fs::remove_file(path.with_extension("previous.model"));
+        }
         self.candidate_model = None;
         self.candidate_learned.clear();
         self.pending_feedback = None;
@@ -1633,7 +1944,12 @@ impl NlpAdvisor {
         self.last_pred = None;
         self.last_action_at = None;
         self.last_decay_at = Instant::now();
-        if let Some(path) = std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from) { let _ = std::fs::remove_file(path.with_extension("learned.txt")); let _ = std::fs::remove_file(path); }
+        if let Some(path) =
+            std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").map(std::path::PathBuf::from)
+        {
+            let _ = std::fs::remove_file(path.with_extension("learned.txt"));
+            let _ = std::fs::remove_file(path);
+        }
         true
     }
 
@@ -1685,28 +2001,76 @@ mod tests {
     #[test]
     fn tdd_classifies_socket_and_persian_symptoms() {
         let nlp = TinyNetNlp::new_pretrained();
-        assert_eq!(intent(&nlp, "connection reset by peer after clienthello"), NetIntent::EarlyRst);
-        assert_eq!(intent(&nlp, "read timeout stalled at 16384 bytes"), NetIntent::ByteFreeze);
-        assert_eq!(intent(&nlp, "keepalive ok large frame dropped emsgsize"), NetIntent::PmtuDrop);
-        assert_eq!(intent(&nlp, "فریز و توقف وسط دانلود"), NetIntent::ByteFreeze);
+        assert_eq!(
+            intent(&nlp, "connection reset by peer after clienthello"),
+            NetIntent::EarlyRst
+        );
+        assert_eq!(
+            intent(&nlp, "read timeout stalled at 16384 bytes"),
+            NetIntent::ByteFreeze
+        );
+        assert_eq!(
+            intent(&nlp, "keepalive ok large frame dropped emsgsize"),
+            NetIntent::PmtuDrop
+        );
+        assert_eq!(
+            intent(&nlp, "فریز و توقف وسط دانلود"),
+            NetIntent::ByteFreeze
+        );
     }
 
     #[test]
     fn tdd_held_out_harsh_and_errno_separation() {
         let nlp = TinyNetNlp::new_pretrained();
-        assert_eq!(intent(&nlp, "dial tcp: connect: network is unreachable"), NetIntent::RouteOrDnsFail);
-        assert_eq!(intent(&nlp, "lookup failed: no such host (NXDOMAIN)"), NetIntent::RouteOrDnsFail);
+        assert_eq!(
+            intent(&nlp, "dial tcp: connect: network is unreachable"),
+            NetIntent::RouteOrDnsFail
+        );
+        assert_eq!(
+            intent(&nlp, "lookup failed: no such host (NXDOMAIN)"),
+            NetIntent::RouteOrDnsFail
+        );
         assert_eq!(intent(&nlp, "econnrefused"), NetIntent::RouteOrDnsFail);
         assert_eq!(intent(&nlp, "econnreset"), NetIntent::EarlyRst);
         assert_eq!(intent(&nlp, "emsgsize"), NetIntent::PmtuDrop);
-        assert_eq!(intent(&nlp, "high jitter and 15% packet loss, rtt 1200ms"), NetIntent::Throttle);
-        assert_eq!(intent(&nlp, "download stuck after 15KB, rx idle 20s"), NetIntent::ByteFreeze);
-        assert_eq!(intent(&nlp, "transfer froze at 16384 bytes, no RST, no FIN"), NetIntent::ByteFreeze);
-        assert_eq!(intent(&nlp, "sendmsg: Message too long (EMSGSIZE) on 1400 byte frame"), NetIntent::PmtuDrop);
-        assert_eq!(intent(&nlp, "everything is fine, link stable, rtt 45ms, no loss"), NetIntent::Healthy);
-        assert_eq!(intent(&nlp, "سایت باز نمیشه دی ان اس کار نمیکنه"), NetIntent::RouteOrDnsFail);
-        assert_eq!(intent(&nlp, "خروجی در دسترس نیست تایم اوت میده"), NetIntent::RouteOrDnsFail);
-        assert_eq!(intent(&nlp, "iperf throughput dropped to 30kbps massive retransmissions"), NetIntent::Throttle);
+        assert_eq!(
+            intent(&nlp, "high jitter and 15% packet loss, rtt 1200ms"),
+            NetIntent::Throttle
+        );
+        assert_eq!(
+            intent(&nlp, "download stuck after 15KB, rx idle 20s"),
+            NetIntent::ByteFreeze
+        );
+        assert_eq!(
+            intent(&nlp, "transfer froze at 16384 bytes, no RST, no FIN"),
+            NetIntent::ByteFreeze
+        );
+        assert_eq!(
+            intent(
+                &nlp,
+                "sendmsg: Message too long (EMSGSIZE) on 1400 byte frame"
+            ),
+            NetIntent::PmtuDrop
+        );
+        assert_eq!(
+            intent(&nlp, "everything is fine, link stable, rtt 45ms, no loss"),
+            NetIntent::Healthy
+        );
+        assert_eq!(
+            intent(&nlp, "سایت باز نمیشه دی ان اس کار نمیکنه"),
+            NetIntent::RouteOrDnsFail
+        );
+        assert_eq!(
+            intent(&nlp, "خروجی در دسترس نیست تایم اوت میده"),
+            NetIntent::RouteOrDnsFail
+        );
+        assert_eq!(
+            intent(
+                &nlp,
+                "iperf throughput dropped to 30kbps massive retransmissions"
+            ),
+            NetIntent::Throttle
+        );
     }
 
     #[test]
@@ -1714,7 +2078,10 @@ mod tests {
         let nlp = TinyNetNlp::new_pretrained();
         let noisy = "2026-11-26T10:11:12Z WARN peyvand::entry pid=4121 CONNECTION RESET BY PEER (retry 3/5) [fd=17]";
         assert_eq!(intent(&nlp, noisy), NetIntent::EarlyRst);
-        assert_eq!(intent(&nlp, "فریز و توقف وسط دانلود ۱۶۳۸۴"), NetIntent::ByteFreeze);
+        assert_eq!(
+            intent(&nlp, "فریز و توقف وسط دانلود ۱۶۳۸۴"),
+            NetIntent::ByteFreeze
+        );
     }
 
     #[test]
@@ -1733,8 +2100,15 @@ mod tests {
             "16384",
         ] {
             let p = nlp.classify(s);
-            assert_eq!(p.action, DiagnosticAction::KeepNormal, "false action on {s:?}: {p:?}");
-            assert!(!p.intent.is_fault(), "fault intent on unrelated {s:?}: {p:?}");
+            assert_eq!(
+                p.action,
+                DiagnosticAction::KeepNormal,
+                "false action on {s:?}: {p:?}"
+            );
+            assert!(
+                !p.intent.is_fault(),
+                "fault intent on unrelated {s:?}: {p:?}"
+            );
         }
     }
 
@@ -1756,13 +2130,22 @@ mod tests {
     #[test]
     fn tdd_combined_corroboration_and_contradiction_veto() {
         let nlp = TinyNetNlp::new_pretrained();
-        let freeze_m = LinkMetrics { stall_bytes: Some(16_384), rx_idle_ms: 9_000, ..Default::default() };
+        let freeze_m = LinkMetrics {
+            stall_bytes: Some(16_384),
+            rx_idle_ms: 9_000,
+            ..Default::default()
+        };
         let p = nlp.classify_combined("read timeout", &freeze_m);
         assert_eq!(p.intent, NetIntent::ByteFreeze);
         assert!(p.corroborated);
         assert!(!p.abstained);
 
-        let healthy_m = LinkMetrics { rtt_ms: 35, base_rtt_ms: 35, small_frames_ok: true, ..Default::default() };
+        let healthy_m = LinkMetrics {
+            rtt_ms: 35,
+            base_rtt_ms: 35,
+            small_frames_ok: true,
+            ..Default::default()
+        };
         let vetoed = nlp.classify_combined("dial tcp: connection refused", &healthy_m);
         assert_eq!(vetoed.action, DiagnosticAction::KeepNormal);
         assert!(vetoed.abstained);
@@ -1783,7 +2166,10 @@ mod tests {
         nlp.reset_online_weights();
         let online_only_hash = TinyNetNlp::fnv32(b"c|isp_custom_pmtu_tag");
         assert!(!nlp.is_known_net(online_only_hash));
-        assert_eq!(nlp.classify("isp_custom_pmtu_tag").action, DiagnosticAction::KeepNormal);
+        assert_eq!(
+            nlp.classify("isp_custom_pmtu_tag").action,
+            DiagnosticAction::KeepNormal
+        );
     }
 
     #[test]
@@ -1814,13 +2200,20 @@ mod tests {
         assert_eq!(nlp.classify(&big).action, DiagnosticAction::KeepNormal);
 
         let mut adv = NlpAdvisor::with_cooldown(Duration::from_secs(0));
-        let m = LinkMetrics { stall_bytes: Some(16_384), rx_idle_ms: 9_000, ..Default::default() };
+        let m = LinkMetrics {
+            stall_bytes: Some(16_384),
+            rx_idle_ms: 9_000,
+            ..Default::default()
+        };
         assert_eq!(adv.observe_metrics(&m), DiagnosticAction::KeepNormal);
         assert_eq!(
             adv.observe_metrics(&m),
             DiagnosticAction::ReduceChunkSize { target_bytes: 1200 }
         );
-        assert_eq!(adv.observe_metrics(&LinkMetrics::default()), DiagnosticAction::KeepNormal);
+        assert_eq!(
+            adv.observe_metrics(&LinkMetrics::default()),
+            DiagnosticAction::KeepNormal
+        );
         assert_eq!(adv.observe_metrics(&m), DiagnosticAction::KeepNormal);
     }
 
@@ -1829,25 +2222,33 @@ mod tests {
         let model = TinyNetNlp::new_pretrained();
         let bytes = model.to_artifact_bytes().unwrap();
         let restored = TinyNetNlp::from_artifact_bytes(&bytes).unwrap();
-        assert_eq!(model.classify("connection reset by peer").intent, restored.classify("connection reset by peer").intent);
+        assert_eq!(
+            model.classify("connection reset by peer").intent,
+            restored.classify("connection reset by peer").intent
+        );
         let mut corrupt = bytes.clone();
         corrupt[0] ^= 0xff;
         assert!(TinyNetNlp::from_artifact_bytes(&corrupt).is_err());
-        assert!(TinyNetNlp::from_artifact_bytes(&bytes[..bytes.len()-1]).is_err());
+        assert!(TinyNetNlp::from_artifact_bytes(&bytes[..bytes.len() - 1]).is_err());
     }
-
 
     #[test]
     fn model_artifact_atomic_file_roundtrip() {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("peyvand-model-{}-{stamp}.bin", std::process::id()));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("peyvand-model-{}-{stamp}.bin", std::process::id()));
         let model = TinyNetNlp::new_pretrained();
         model.save_artifact_atomic(&path).unwrap();
         let loaded = TinyNetNlp::load_artifact(&path).unwrap();
-        assert_eq!(model.classify("dns servfail nxdomain").intent, loaded.classify("dns servfail nxdomain").intent);
+        assert_eq!(
+            model.classify("dns servfail nxdomain").intent,
+            loaded.classify("dns servfail nxdomain").intent
+        );
         std::fs::remove_file(path).unwrap();
     }
-
 
     #[test]
     fn advisor_online_learning_is_candidate_isolated_until_holdout_promotion() {
@@ -1857,7 +2258,11 @@ mod tests {
         // Exercise the public candidate path directly; no live traffic or persistence path is needed.
         advisor.candidate_model = Some(advisor.nlp().clone());
         let candidate = advisor.candidate_model.as_mut().unwrap();
-        let _ = candidate.train_online_verified("custom_pmtu_event isp_edge_tag", NetIntent::PmtuDrop, Instant::now());
+        let _ = candidate.train_online_verified(
+            "custom_pmtu_event isp_edge_tag",
+            NetIntent::PmtuDrop,
+            Instant::now(),
+        );
         assert_eq!(before, advisor.nlp().to_artifact_bytes().unwrap());
         let holdout = [
             ("healthy link stable no loss", NetIntent::Healthy),
@@ -1865,13 +2270,21 @@ mod tests {
             ("read timeout freeze_bytes stall_16k", NetIntent::ByteFreeze),
             ("large frame pmtu emsgsize", NetIntent::PmtuDrop),
             ("throttle slow_ack rtt_spike", NetIntent::Throttle),
-            ("dns servfail nxdomain unreachable", NetIntent::RouteOrDnsFail),
+            (
+                "dns servfail nxdomain unreachable",
+                NetIntent::RouteOrDnsFail,
+            ),
             ("user logged in config reload", NetIntent::Unrelated),
         ];
         let decision = advisor.evaluate_and_promote_candidate(&holdout, 20, 0.5, 0.25);
-        assert!(matches!(decision, CandidatePromotionDecision::InsufficientHoldout | CandidatePromotionDecision::NoImprovement | CandidatePromotionDecision::Regression | CandidatePromotionDecision::Promoted));
+        assert!(matches!(
+            decision,
+            CandidatePromotionDecision::InsufficientHoldout
+                | CandidatePromotionDecision::NoImprovement
+                | CandidatePromotionDecision::Regression
+                | CandidatePromotionDecision::Promoted
+        ));
     }
-
 
     #[test]
     fn online_learning_never_mutates_unrelated_and_roundtrips_artifact() {
@@ -1882,7 +2295,9 @@ mod tests {
             let _ = nlp.train_online_verified(text, NetIntent::PmtuDrop, now);
         }
         assert_eq!(nlp.delta_bias[NetIntent::Unrelated as usize], 0);
-        assert!(nlp.delta_weights[NetIntent::Unrelated as usize].iter().all(|&v| v == 0));
+        assert!(nlp.delta_weights[NetIntent::Unrelated as usize]
+            .iter()
+            .all(|&v| v == 0));
         let bytes = nlp.to_artifact_bytes().unwrap();
         let restored = TinyNetNlp::from_artifact_bytes(&bytes).unwrap();
         assert_eq!(restored.online_updates_total(), nlp.online_updates_total());
@@ -1895,10 +2310,20 @@ mod tests {
     #[test]
     fn advisor_reload_preserves_rollback_capability() {
         let _env = env_guard();
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let model_path = std::env::temp_dir().join(format!("peyvand-reload-{}-{stamp}.model", std::process::id()));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let model_path = std::env::temp_dir().join(format!(
+            "peyvand-reload-{}-{stamp}.model",
+            std::process::id()
+        ));
         let mut updated = TinyNetNlp::new_pretrained();
-        let _ = updated.train_online_verified("isp_edge_reload_token", NetIntent::PmtuDrop, Instant::now());
+        let _ = updated.train_online_verified(
+            "isp_edge_reload_token",
+            NetIntent::PmtuDrop,
+            Instant::now(),
+        );
         updated.save_artifact_atomic(&model_path).unwrap();
 
         let mut adv = NlpAdvisor::with_cooldown(Duration::from_secs(0));
@@ -1916,22 +2341,53 @@ mod tests {
     fn v0151_targeted_confusions_are_fixed() {
         let nlp = TinyNetNlp::new_pretrained();
         assert_ne!(intent(&nlp, "speed dropped to 95kbps"), NetIntent::PmtuDrop);
-        assert_eq!(intent(&nlp, "big frames dropped small frames ok"), NetIntent::PmtuDrop);
-        assert_eq!(intent(&nlp, "stage_stream read timeout 20s"), NetIntent::ByteFreeze);
-        assert_eq!(intent(&nlp, "stage_dial connect timeout"), NetIntent::RouteOrDnsFail);
-        assert_eq!(intent(&nlp, "پینگ میده ولی فایل بزرگ نمیاد"), NetIntent::PmtuDrop);
-        assert_eq!(intent(&nlp, "rate limited, slow but alive"), NetIntent::Throttle);
-        assert_eq!(intent(&nlp, "no errors, no resets, no timeouts"), NetIntent::Healthy);
-        assert_eq!(intent(&nlp, "write: epipe stage_handshake"), NetIntent::EarlyRst);
+        assert_eq!(
+            intent(&nlp, "big frames dropped small frames ok"),
+            NetIntent::PmtuDrop
+        );
+        assert_eq!(
+            intent(&nlp, "stage_stream read timeout 20s"),
+            NetIntent::ByteFreeze
+        );
+        assert_eq!(
+            intent(&nlp, "stage_dial connect timeout"),
+            NetIntent::RouteOrDnsFail
+        );
+        assert_eq!(
+            intent(&nlp, "پینگ میده ولی فایل بزرگ نمیاد"),
+            NetIntent::PmtuDrop
+        );
+        assert_eq!(
+            intent(&nlp, "rate limited, slow but alive"),
+            NetIntent::Throttle
+        );
+        assert_eq!(
+            intent(&nlp, "no errors, no resets, no timeouts"),
+            NetIntent::Healthy
+        );
+        assert_eq!(
+            intent(&nlp, "write: epipe stage_handshake"),
+            NetIntent::EarlyRst
+        );
     }
 
     #[test]
     fn v0151_online_learning_artifact_always_reloads() {
         let mut nlp = TinyNetNlp::new_pretrained();
         let now = Instant::now();
-        for t in ["config reloaded pool growth stall_16k", "user logged in reset", "service started emsgsize",
-                  "draining active streams timeout", "worker thread spawned econnrefused"] {
-            for target in [NetIntent::ByteFreeze, NetIntent::EarlyRst, NetIntent::PmtuDrop, NetIntent::RouteOrDnsFail] {
+        for t in [
+            "config reloaded pool growth stall_16k",
+            "user logged in reset",
+            "service started emsgsize",
+            "draining active streams timeout",
+            "worker thread spawned econnrefused",
+        ] {
+            for target in [
+                NetIntent::ByteFreeze,
+                NetIntent::EarlyRst,
+                NetIntent::PmtuDrop,
+                NetIntent::RouteOrDnsFail,
+            ] {
                 let _ = nlp.train_online_verified(t, target, now);
             }
         }
@@ -1943,19 +2399,34 @@ mod tests {
     fn v0151_deferred_writes_newest_per_path() {
         let _env = env_guard();
         let mut adv = NlpAdvisor::new();
-        adv.pending_writes.push(PendingWrite { path: "/tmp/a".into(), bytes: vec![1] });
-        adv.pending_writes.push(PendingWrite { path: "/tmp/a".into(), bytes: vec![2] });
-        adv.pending_writes.push(PendingWrite { path: "/tmp/b".into(), bytes: vec![3] });
+        adv.pending_writes.push(PendingWrite {
+            path: "/tmp/a".into(),
+            bytes: vec![1],
+        });
+        adv.pending_writes.push(PendingWrite {
+            path: "/tmp/a".into(),
+            bytes: vec![2],
+        });
+        adv.pending_writes.push(PendingWrite {
+            path: "/tmp/b".into(),
+            bytes: vec![3],
+        });
         let w = adv.take_pending_writes();
         assert_eq!(w.len(), 2);
-        assert_eq!(w.iter().find(|x| x.path.ends_with("a")).unwrap().bytes, vec![2]);
+        assert_eq!(
+            w.iter().find(|x| x.path.ends_with("a")).unwrap().bytes,
+            vec![2]
+        );
         assert!(adv.take_pending_writes().is_empty());
     }
 
     #[test]
     fn v0151_holdout_overlap_is_detected() {
         let learned = vec!["Stall_16k  freeze".to_string(), "x".to_string()];
-        let h = [("stall_16k freeze", NetIntent::ByteFreeze), ("other", NetIntent::Healthy)];
+        let h = [
+            ("stall_16k freeze", NetIntent::ByteFreeze),
+            ("other", NetIntent::Healthy),
+        ];
         assert!((holdout_overlap(&h, &learned) - 0.5).abs() < 1e-9);
         assert_eq!(holdout_overlap(&h, &[]), 0.0);
     }
@@ -1963,7 +2434,11 @@ mod tests {
     #[test]
     fn v0151_explain_lists_top_evidence_words() {
         let nlp = TinyNetNlp::new_pretrained();
-        let why = nlp.explain("connection reset by peer econnreset", NetIntent::EarlyRst, 3);
+        let why = nlp.explain(
+            "connection reset by peer econnreset",
+            NetIntent::EarlyRst,
+            3,
+        );
         assert!(!why.is_empty() && why.split(',').count() <= 3);
     }
 }

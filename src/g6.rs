@@ -56,7 +56,11 @@ impl G6Link {
         let ports = if self.ports.is_empty() {
             "none".to_string()
         } else {
-            self.ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(",")
+            self.ports
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
         };
         format!(
             "g62_{}_{}_{}_{}_{}_{}_{}_{}",
@@ -75,7 +79,9 @@ impl G6Link {
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 8
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 pub fn parse_ports(s: &str) -> Result<Vec<u16>> {
@@ -84,7 +90,10 @@ pub fn parse_ports(s: &str) -> Result<Vec<u16>> {
     }
     let mut out = Vec::new();
     for part in s.split(',') {
-        let p: u16 = part.trim().parse().with_context(|| format!("bad port '{part}'"))?;
+        let p: u16 = part
+            .trim()
+            .parse()
+            .with_context(|| format!("bad port '{part}'"))?;
         if p == 0 {
             bail!("port 0 is invalid");
         }
@@ -103,8 +112,14 @@ pub fn parse_bundle(bundle: &str) -> Result<G6Link> {
     if !valid_name(f[1]) {
         bail!("invalid link name in join string");
     }
-    let local6: Ipv6Addr = f[2].replace('-', ":").parse().context("bad local IPv6 in join string")?;
-    let remote6: Ipv6Addr = f[3].replace('-', ":").parse().context("bad remote IPv6 in join string")?;
+    let local6: Ipv6Addr = f[2]
+        .replace('-', ":")
+        .parse()
+        .context("bad local IPv6 in join string")?;
+    let remote6: Ipv6Addr = f[3]
+        .replace('-', ":")
+        .parse()
+        .context("bad remote IPv6 in join string")?;
     let id: u32 = f[4].parse().context("bad link id in join string")?;
     if id == 0 || id > 250 {
         bail!("link id must be 1..=250");
@@ -213,24 +228,41 @@ pub fn apply_commands(link: &G6Link) -> Vec<Vec<String>> {
     vec![
         vec!["ip".into(), "link".into(), "del".into(), iface.clone()],
         vec![
-            "ip".into(), "-6".into(), "tunnel".into(), "add".into(), iface.clone(),
-            "mode".into(), "ip6gre".into(),
-            "local".into(), link.local6.to_string(),
-            "remote".into(), link.remote6.to_string(),
-            "ttl".into(), "255".into(),
+            "ip".into(),
+            "-6".into(),
+            "tunnel".into(),
+            "add".into(),
+            iface.clone(),
+            "mode".into(),
+            "ip6gre".into(),
+            "local".into(),
+            link.local6.to_string(),
+            "remote".into(),
+            link.remote6.to_string(),
+            "ttl".into(),
+            "255".into(),
         ],
         vec![
-            "ip".into(), "addr".into(), "add".into(),
+            "ip".into(),
+            "addr".into(),
+            "add".into(),
             format!("{}/30", link.inner_local()),
-            "dev".into(), iface.clone(),
+            "dev".into(),
+            iface.clone(),
         ],
         vec![
-            "ip".into(), "link".into(), "set".into(), iface.clone(),
-            "mtu".into(), link.mtu.to_string(), "up".into(),
+            "ip".into(),
+            "link".into(),
+            "set".into(),
+            iface.clone(),
+            "mtu".into(),
+            link.mtu.to_string(),
+            "up".into(),
         ],
         // Inner /30 source addresses fail strict rp_filter on some hosts.
         vec![
-            "sysctl".into(), "-w".into(),
+            "sysctl".into(),
+            "-w".into(),
             format!("net.ipv4.conf.{iface}.rp_filter=0"),
         ],
     ]
@@ -298,7 +330,11 @@ pub fn apply_link(link: &G6Link, target: &str) -> Result<()> {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600));
         }
-        let bin = if link.role == "foreign" { "frpc" } else { "frps" };
+        let bin = if link.role == "foreign" {
+            "frpc"
+        } else {
+            "frps"
+        };
         let unit = format!(
             "[Unit]\nDescription=Peyvand g6 FRP ({})\nAfter=network-online.target\n[Service]\nExecStart=/usr/local/bin/{bin} -c {}\nRestart=always\nRestartSec=3\n[Install]\nWantedBy=multi-user.target\n",
             link.name,
@@ -384,7 +420,10 @@ mod tests {
     fn bundle_rejects_garbage() {
         assert!(parse_bundle("hello").is_err());
         assert!(parse_bundle("g62_main_x_y_7_1400_7600_0123456789abcdef_443").is_err());
-        assert!(parse_bundle("g62_MAIN_2001-db8--1_2001-db8--2_7_1400_7600_0123456789abcdef_443").is_err());
+        assert!(
+            parse_bundle("g62_MAIN_2001-db8--1_2001-db8--2_7_1400_7600_0123456789abcdef_443")
+                .is_err()
+        );
     }
 
     #[test]

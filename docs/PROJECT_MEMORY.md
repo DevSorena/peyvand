@@ -4,7 +4,7 @@ Last updated: 2026-11-28, after the v0.22.1 hardening pass. Keep this file short
 update it at the end of every work round.
 
 ## What it is
-Peyvand Tunnel: a Rust (single `peyvand` binary, edition 2021, toolchain pinned to 1.85.0) censorship-
+Peyvand Tunnel: a Rust (single `peyvand` binary, edition 2021, toolchain pinned to 1.88.0) censorship-
 circumvention tunnel. Entry (Iran) <-> optional Bridge <-> Exit (abroad), Noise_IK, TLS camouflage, mux +
 session-resume, adaptive recovery, pool/autopilot, Tunneling Suite (WS/WSS, SSH, Spoof+WG, GRE/FOU wraps,
 FRP/Backhaul/Xray managers, Cluster Mesh/LB), Micro-NLP (`harsh_nlp.rs`, shadow by default), backups, Telegram

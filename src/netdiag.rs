@@ -93,7 +93,8 @@ pub fn ech_check(domain: &str, resolver: &str) -> Result<Option<bool>> {
     let sock = UdpSocket::bind("0.0.0.0:0").context("bind UDP")?;
     sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
     let query = build_https_query(domain, 0x5045);
-    sock.send_to(&query, resolver).with_context(|| format!("query {resolver}"))?;
+    sock.send_to(&query, resolver)
+        .with_context(|| format!("query {resolver}"))?;
     let mut buf = [0u8; 4096];
     let (n, _) = sock.recv_from(&mut buf).context("DNS response timeout")?;
     Ok(response_has_ech(&buf[..n]))
@@ -109,7 +110,7 @@ pub fn client_hello(sni: &str) -> Vec<u8> {
     body.push(0); // session id len
     body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // cipher suites: TLS_AES_128_GCM_SHA256
     body.extend_from_slice(&[0x01, 0x00]); // compression: null
-    // extensions
+                                           // extensions
     let mut ext = Vec::new();
     let sni_bytes = sni.as_bytes();
     let mut sni_ext = Vec::new();
@@ -142,7 +143,9 @@ pub struct FragReport {
 }
 
 fn try_hello(addr: &str, hello: &[u8], split_at: Option<usize>) -> bool {
-    let Ok(mut s) = TcpStream::connect(addr) else { return false };
+    let Ok(mut s) = TcpStream::connect(addr) else {
+        return false;
+    };
     s.set_read_timeout(Some(Duration::from_secs(6))).ok();
     s.set_write_timeout(Some(Duration::from_secs(6))).ok();
     s.set_nodelay(true).ok();
@@ -181,7 +184,11 @@ pub fn frag_test(addr: &str, sni: &str) -> FragReport {
     let split_at = sni_pos + sni.len() / 2;
     let plain_ok = try_hello(addr, &hello, None);
     let fragmented_ok = try_hello(addr, &hello, Some(split_at));
-    FragReport { plain_ok, fragmented_ok, split_at }
+    FragReport {
+        plain_ok,
+        fragmented_ok,
+        split_at,
+    }
 }
 
 // ---------- Deterministic UDP port hopping ----------
@@ -213,12 +220,20 @@ pub fn hop_port(secret: &[u8], base: u16, count: u16, window_index: u64) -> u16 
     base + (r % count as u64) as u16
 }
 
-pub fn hop_schedule(secret: &[u8], base: u16, count: u16, window_secs: u64, now_unix: u64) -> Vec<(u64, u16)> {
+pub fn hop_schedule(
+    secret: &[u8],
+    base: u16,
+    count: u16,
+    window_secs: u64,
+    now_unix: u64,
+) -> Vec<(u64, u16)> {
     if window_secs == 0 {
         bail_zero_window();
     }
     let cur = now_unix / window_secs;
-    (0..4).map(|i| (cur + i, hop_port(secret, base, count, cur + i))).collect()
+    (0..4)
+        .map(|i| (cur + i, hop_port(secret, base, count, cur + i)))
+        .collect()
 }
 
 fn bail_zero_window() -> ! {
@@ -232,8 +247,12 @@ pub fn parse_secret_hex(s: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 2);
     let bytes = s.as_bytes();
     for pair in bytes.chunks(2) {
-        let hi = (pair[0] as char).to_digit(16).context("secret is not hex")?;
-        let lo = (pair[1] as char).to_digit(16).context("secret is not hex")?;
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .context("secret is not hex")?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .context("secret is not hex")?;
         out.push(((hi << 4) | lo) as u8);
     }
     Ok(out)

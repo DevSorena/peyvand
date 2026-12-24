@@ -43,7 +43,11 @@ pub fn plan(len: usize) -> Vec<usize> {
     let mut left = len - first;
     while left > 0 {
         let slots_left = MAX_PIECES.saturating_sub(out.len());
-        let take = if slots_left <= 1 { left } else { rand_range(40, 160).min(left) };
+        let take = if slots_left <= 1 {
+            left
+        } else {
+            rand_range(40, 160).min(left)
+        };
         out.push(take);
         left -= take;
     }
@@ -63,7 +67,11 @@ pub fn plan_deep(len: usize) -> Vec<usize> {
     let mut left = len - 5;
     while left > 0 {
         let slots_left = MAX_DEEP_PIECES.saturating_sub(out.len());
-        let take = if slots_left <= 1 { left } else { rand_range(6, 24).min(left) };
+        let take = if slots_left <= 1 {
+            left
+        } else {
+            rand_range(6, 24).min(left)
+        };
         out.push(take);
         left -= take;
     }
@@ -72,7 +80,11 @@ pub fn plan_deep(len: usize) -> Vec<usize> {
 
 /// Writes `data` as separate TCP segments of the given sizes (`TCP_NODELAY` + 1..=8 ms gaps).
 /// `sizes` must sum to `data.len()`.
-pub async fn write_planned<S: AsyncWrite + Unpin>(tcp: &mut S, data: &[u8], sizes: Vec<usize>) -> io::Result<()> {
+pub async fn write_planned<S: AsyncWrite + Unpin>(
+    tcp: &mut S,
+    data: &[u8],
+    sizes: Vec<usize>,
+) -> io::Result<()> {
     let last = sizes.len().saturating_sub(1);
     let mut off = 0usize;
     for (i, n) in sizes.into_iter().enumerate() {
@@ -158,10 +170,18 @@ mod tests {
             for _ in 0..50 {
                 let p = plan(len);
                 assert_eq!(p.iter().sum::<usize>(), len, "len {len}");
-                assert!(p.len() <= MAX_PIECES, "too many pieces for {len}: {}", p.len());
+                assert!(
+                    p.len() <= MAX_PIECES,
+                    "too many pieces for {len}: {}",
+                    p.len()
+                );
                 assert!(p.iter().all(|&n| n > 0) || len == 0);
                 if len >= 48 {
-                    assert!((5..=40).contains(&p[0]), "first piece {} out of range", p[0]);
+                    assert!(
+                        (5..=40).contains(&p[0]),
+                        "first piece {} out of range",
+                        p[0]
+                    );
                 }
             }
         }

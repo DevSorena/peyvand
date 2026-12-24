@@ -45,13 +45,16 @@ async fn neg_01_bridge_replay_and_cache_poisoning() {
         .build_initiator()
         .unwrap();
     let mut m1_buf = vec![0u8; MAX_HANDSHAKE_FRAME];
-    let m1_len = hs.write_message(&now_unix().to_be_bytes(), &mut m1_buf).unwrap();
+    let m1_len = hs
+        .write_message(&now_unix().to_be_bytes(), &mut m1_buf)
+        .unwrap();
     let captured_m1 = m1_buf[..m1_len].to_vec();
 
     // First submission records m1 after decrypt + allowlist + timestamp
     let (mut c1, mut s1) = duplex(4096);
     let (esk1, al1, r1) = (esk.clone(), allowed.clone(), replay.clone());
-    let srv1 = tokio::spawn(async move { link::auth_respond(&mut s1, &esk1, &al1, &r1, false).await });
+    let srv1 =
+        tokio::spawn(async move { link::auth_respond(&mut s1, &esk1, &al1, &r1, false).await });
     link::write_frame(&mut c1, &captured_m1).await.unwrap();
     drop(c1);
     assert!(srv1.await.unwrap().is_err());
@@ -66,29 +69,42 @@ async fn neg_01_bridge_replay_and_cache_poisoning() {
             .build_initiator()
             .unwrap();
         let mut eb = vec![0u8; MAX_HANDSHAKE_FRAME];
-        let elen = ehs.write_message(&now_unix().to_be_bytes(), &mut eb).unwrap();
+        let elen = ehs
+            .write_message(&now_unix().to_be_bytes(), &mut eb)
+            .unwrap();
         let (mut ce, mut se) = duplex(4096);
         let (eske, ale, re) = (esk.clone(), allowed.clone(), replay.clone());
-        let srve = tokio::spawn(async move { link::auth_respond(&mut se, &eske, &ale, &re, false).await });
+        let srve =
+            tokio::spawn(async move { link::auth_respond(&mut se, &eske, &ale, &re, false).await });
         link::write_frame(&mut ce, &eb[..elen]).await.unwrap();
         drop(ce);
         assert!(srve.await.unwrap().is_err());
     }
-    assert_eq!(replay.len(), 1, "unallowed flood must not enter or evict replay cache");
+    assert_eq!(
+        replay.len(),
+        1,
+        "unallowed flood must not enter or evict replay cache"
+    );
 
     // Replaying captured_m1 MUST receive silent close (0 bytes written, no m2)
     let (mut c2, mut s2) = duplex(4096);
     let (esk2, al2, r2) = (esk.clone(), allowed.clone(), replay.clone());
-    let srv2 = tokio::spawn(async move { link::auth_respond(&mut s2, &esk2, &al2, &r2, false).await });
+    let srv2 =
+        tokio::spawn(async move { link::auth_respond(&mut s2, &esk2, &al2, &r2, false).await });
     link::write_frame(&mut c2, &captured_m1).await.unwrap();
     let mut byte = [0u8; 1];
-    assert_eq!(c2.read(&mut byte).await.unwrap(), 0, "replay must get silent close");
+    assert_eq!(
+        c2.read(&mut byte).await.unwrap(),
+        0,
+        "replay must get silent close"
+    );
     assert!(srv2.await.unwrap().is_err());
 
     // Stale timestamp (now - 500s) rejected silently
     let (mut c3, mut s3) = duplex(4096);
     let (esk3, al3, r3) = (esk.clone(), allowed.clone(), replay.clone());
-    let srv3 = tokio::spawn(async move { link::auth_respond(&mut s3, &esk3, &al3, &r3, false).await });
+    let srv3 =
+        tokio::spawn(async move { link::auth_respond(&mut s3, &esk3, &al3, &r3, false).await });
     let _ = link::auth_initiate_at(&mut c3, &bsk, &epk, now_unix().saturating_sub(500)).await;
     assert!(srv3.await.unwrap().is_err());
 }
@@ -114,28 +130,43 @@ async fn neg_02_bridge_downgrade_rejected_when_cb_required() {
         .build_initiator()
         .unwrap();
     let mut buf = vec![0u8; MAX_HANDSHAKE_FRAME];
-    let n = hs.write_message(&now_unix().to_be_bytes(), &mut buf).unwrap();
+    let n = hs
+        .write_message(&now_unix().to_be_bytes(), &mut buf)
+        .unwrap();
     link::write_frame(&mut cli, &buf[..n]).await.unwrap();
-    let m2 = link::read_frame_bounded(&mut cli, MAX_HANDSHAKE_FRAME).await.unwrap();
+    let m2 = link::read_frame_bounded(&mut cli, MAX_HANDSHAKE_FRAME)
+        .await
+        .unwrap();
     hs.read_message(&m2, &mut buf).unwrap();
     let ts = hs.into_stateless_transport_mode().unwrap();
     let n = ts.write_message(0, BRIDGE_READY_V1, &mut buf).unwrap();
     link::write_frame(&mut cli, &buf[..n]).await.unwrap();
 
-    assert!(srv.await.unwrap().is_err(), "READY v1 downgrade must be refused");
+    assert!(
+        srv.await.unwrap().is_err(),
+        "READY v1 downgrade must be refused"
+    );
 }
 
 /// #3: Single IPv6 /64 prefix cannot starve clean Bridge handshake slots.
 #[tokio::test]
 async fn neg_03_bridge_handshake_prefix_flood_bounded() {
     let lim = BridgeHandshakeLimiter::new(8, 2);
-    let g1 = lim.try_acquire("2001:4860:4860:1::1".parse().unwrap()).unwrap();
-    let g2 = lim.try_acquire("2001:4860:4860:1::2".parse().unwrap()).unwrap();
-    assert!(lim.try_acquire("2001:4860:4860:1::3".parse().unwrap()).is_none());
+    let g1 = lim
+        .try_acquire("2001:4860:4860:1::1".parse().unwrap())
+        .unwrap();
+    let g2 = lim
+        .try_acquire("2001:4860:4860:1::2".parse().unwrap())
+        .unwrap();
+    assert!(lim
+        .try_acquire("2001:4860:4860:1::3".parse().unwrap())
+        .is_none());
     let g_clean = lim.try_acquire("198.51.100.5".parse().unwrap());
     assert!(g_clean.is_some());
     drop(g1);
-    assert!(lim.try_acquire("2001:4860:4860:1::4".parse().unwrap()).is_some());
+    assert!(lim
+        .try_acquire("2001:4860:4860:1::4".parse().unwrap())
+        .is_some());
     drop(g2);
 }
 
@@ -147,7 +178,11 @@ async fn neg_04_socks5_slowloris_and_malformed() {
 
     let srv = tokio::spawn(async move {
         let (mut s1, _) = l.accept().await.unwrap();
-        assert!(timeout(Duration::from_millis(250), entry::socks_handshake(&mut s1)).await.is_err());
+        assert!(
+            timeout(Duration::from_millis(250), entry::socks_handshake(&mut s1))
+                .await
+                .is_err()
+        );
 
         let (mut s2, _) = l.accept().await.unwrap();
         assert!(entry::socks_handshake(&mut s2).await.is_err());
@@ -178,40 +213,81 @@ async fn neg_04_socks5_slowloris_and_malformed() {
 #[tokio::test]
 async fn neg_05_prohibited_destinations_tcp_and_udp() {
     let blocked = [
-        "0.0.0.0", "0.0.0.1", "0.1.2.3",
-        "127.0.0.1", "10.0.0.5", "172.16.1.1", "192.168.1.1",
-        "100.64.0.1", "169.254.169.254", "198.18.0.1", "192.0.2.1", "224.0.0.1", "240.0.0.1",
-        "::1", "::", "::2", "::ffff:0.0.0.2", "::ffff:127.0.0.1", "::ffff:10.0.0.5",
-        "64:ff9b::10.0.0.1", "64:ff9b:1::1",
-        "2002:c0a8:0101::1", "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
-        "fc00::1", "fe80::1", "ff02::1", "2001:db8::1", "100::1",
+        "0.0.0.0",
+        "0.0.0.1",
+        "0.1.2.3",
+        "127.0.0.1",
+        "10.0.0.5",
+        "172.16.1.1",
+        "192.168.1.1",
+        "100.64.0.1",
+        "169.254.169.254",
+        "198.18.0.1",
+        "192.0.2.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "::1",
+        "::",
+        "::2",
+        "::ffff:0.0.0.2",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.5",
+        "64:ff9b::10.0.0.1",
+        "64:ff9b:1::1",
+        "2002:c0a8:0101::1",
+        "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+        "fc00::1",
+        "fe80::1",
+        "ff02::1",
+        "2001:db8::1",
+        "100::1",
     ];
     for s in blocked {
         let ip: IpAddr = s.parse().unwrap();
-        assert!(util::is_prohibited_destination(ip, &[]), "TCP check must block {s}");
-        assert!(udp::resolve_udp_target(s, 53, false).await.is_none(), "UDP check must block {s}");
+        assert!(
+            util::is_prohibited_destination(ip, &[]),
+            "TCP check must block {s}"
+        );
+        assert!(
+            udp::resolve_udp_target(s, 53, false).await.is_none(),
+            "UDP check must block {s}"
+        );
     }
 
     // Mixed public + private resolution MUST fail atomically
-    let mixed = vec!["1.1.1.1:443".parse().unwrap(), "10.0.0.1:443".parse().unwrap()];
+    let mixed = vec![
+        "1.1.1.1:443".parse().unwrap(),
+        "10.0.0.1:443".parse().unwrap(),
+    ];
     assert!(util::validate_resolved_addrs(mixed.clone(), false).is_err());
     assert!(util::validate_resolved_addrs(mixed, true).is_ok());
 
     // Public targets allowed
-    assert!(!util::is_prohibited_destination("1.1.1.1".parse().unwrap(), &[]));
-    assert!(udp::resolve_udp_target("1.1.1.1", 53, false).await.is_some());
+    assert!(!util::is_prohibited_destination(
+        "1.1.1.1".parse().unwrap(),
+        &[]
+    ));
+    assert!(udp::resolve_udp_target("1.1.1.1", 53, false)
+        .await
+        .is_some());
 }
 
 /// #6: Oversized handshake/link frame headers fail before allocation.
 #[tokio::test]
 async fn neg_06_frame_length_overflow_rejected() {
     let (mut w, mut r) = duplex(64);
-    w.write_all(&((MAX_HANDSHAKE_FRAME as u16 + 100).to_be_bytes())).await.unwrap();
-    assert!(link::read_frame_bounded(&mut r, MAX_HANDSHAKE_FRAME).await.is_err());
+    w.write_all(&((MAX_HANDSHAKE_FRAME as u16 + 100).to_be_bytes()))
+        .await
+        .unwrap();
+    assert!(link::read_frame_bounded(&mut r, MAX_HANDSHAKE_FRAME)
+        .await
+        .is_err());
 
     let (mut w2, mut r2) = duplex(64);
     w2.write_all(&u16::MAX.to_be_bytes()).await.unwrap();
-    assert!(link::read_frame_bounded(&mut r2, MAX_LINK_FRAME).await.is_err());
+    assert!(link::read_frame_bounded(&mut r2, MAX_LINK_FRAME)
+        .await
+        .is_err());
 }
 
 /// #7: IPv6 /64 rotation stays bounded by FallbackLimiter prefix quota & evicts oldest idle.
@@ -270,10 +346,15 @@ async fn neg_08_fallback_normal_mirrors_decoy_half_close() {
     });
 
     let mut p = TcpStream::connect(addr).await.unwrap();
-    p.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+    p.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
     p.shutdown().await.unwrap();
     let mut resp = Vec::new();
-    timeout(Duration::from_secs(3), p.read_to_end(&mut resp)).await.unwrap().unwrap();
+    timeout(Duration::from_secs(3), p.read_to_end(&mut resp))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(resp, b"HALF-CLOSE-MIRROR-OK");
 }
 
@@ -335,16 +416,26 @@ async fn neg_10_control_api_readonly_and_drain() {
     let srv = tokio::spawn(async move { control::serve(sock2, st2).await });
     sleep(Duration::from_millis(60)).await;
 
-    for bad in ["{\"method\":\"peers.add\"}\n", "{\"method\":\"peers.revoke\"}\n", "{\"method\":\"policy.set\"}\n"] {
+    for bad in [
+        "{\"method\":\"peers.add\"}\n",
+        "{\"method\":\"peers.revoke\"}\n",
+        "{\"method\":\"policy.set\"}\n",
+    ] {
         let mut c = UnixStream::connect(&sock).await.unwrap();
         c.write_all(bad.as_bytes()).await.unwrap();
         let mut resp = String::new();
         c.read_to_string(&mut resp).await.unwrap();
-        assert!(resp.contains("\"ok\":false"), "mutating RPC {bad} must fail");
+        assert!(
+            resp.contains("\"ok\":false"),
+            "mutating RPC {bad} must fail"
+        );
     }
 
     let mut c_drain = UnixStream::connect(&sock).await.unwrap();
-    c_drain.write_all(b"{\"method\":\"drain\"}\n").await.unwrap();
+    c_drain
+        .write_all(b"{\"method\":\"drain\"}\n")
+        .await
+        .unwrap();
     let mut r_drain = String::new();
     c_drain.read_to_string(&mut r_drain).await.unwrap();
     assert!(r_drain.contains("\"draining\":true"));
@@ -373,7 +464,11 @@ fn neg_11_log_rate_limiter_race_free() {
     for h in handles {
         h.join().unwrap();
     }
-    assert_eq!(granted.load(Ordering::Relaxed), 10, "exact cap of 10 slots/sec must hold under 16-thread contention");
+    assert_eq!(
+        granted.load(Ordering::Relaxed),
+        10,
+        "exact cap of 10 slots/sec must hold under 16-thread contention"
+    );
     // Next second resets cleanly
     assert!(stats::try_acquire_log_slot(&state, 12346, 10));
 }
@@ -393,7 +488,8 @@ fn neg_12_manifest_dir_refuses_system_paths() {
 #[test]
 fn neg_13_health_hysteresis_and_half_open_consistency() {
     let t0 = Instant::now();
-    let e = Exits::with_hysteresis_interval(vec!["a:1".into(), "b:1".into()], Duration::from_secs(10));
+    let e =
+        Exits::with_hysteresis_interval(vec!["a:1".into(), "b:1".into()], Duration::from_secs(10));
     for _ in 0..5 {
         e.ok("a:1", Duration::from_millis(200));
         e.ok("b:1", Duration::from_millis(20));
@@ -430,12 +526,17 @@ fn neg_13_health_hysteresis_and_half_open_consistency() {
     let snap_ho = e2.snapshot_at(t0 + Duration::from_secs(10));
     assert_eq!(snap_ho[0].circuit, CircuitState::HalfOpen);
     assert!(!snap_ho[0].up, "HalfOpen is not Closed");
-    assert!(!snap_ho[0].selectable, "HalfOpen with probe in flight MUST report selectable=false");
+    assert!(
+        !snap_ho[0].selectable,
+        "HalfOpen with probe in flight MUST report selectable=false"
+    );
     assert!(snap_ho[0].half_open_probe_in_flight);
 
     // Advisory diagnose() works read-only
     let hints = e2.diagnose(8);
-    assert!(hints.iter().any(|h| matches!(h, AdvisoryHint::InvestigateResetOrDrift(_))));
+    assert!(hints
+        .iter()
+        .any(|h| matches!(h, AdvisoryHint::InvestigateResetOrDrift(_))));
 
     // Typed error classification
     let rst = anyhow::Error::new(std::io::Error::from(ErrorKind::ConnectionReset)).context("outer");
@@ -454,7 +555,8 @@ async fn neg_14_forward_bounds_quota_and_readonly_rpc() {
     assert!(ForwardSpec::parse("2000-2100").is_err());
 
     let reg = ForwardRegistry::new();
-    let st = reg.register(ForwardSpec::parse("8080=80@name=Mirror,quota=10K,failover=helsinki").unwrap());
+    let st = reg
+        .register(ForwardSpec::parse("8080=80@name=Mirror,quota=10K,failover=helsinki").unwrap());
     assert_eq!(st.state_label(), "on");
     st.add_usage(6000, 5000);
     assert!(st.quota_reached());
@@ -467,7 +569,9 @@ async fn neg_14_forward_bounds_quota_and_readonly_rpc() {
     sleep(Duration::from_millis(60)).await;
 
     let mut c = UnixStream::connect(&sock).await.unwrap();
-    c.write_all(b"{\"method\":\"forwards.list\"}\n").await.unwrap();
+    c.write_all(b"{\"method\":\"forwards.list\"}\n")
+        .await
+        .unwrap();
     let mut resp = String::new();
     c.read_to_string(&mut resp).await.unwrap();
     assert!(resp.contains("\"name\":\"Mirror\""));
@@ -477,7 +581,6 @@ async fn neg_14_forward_bounds_quota_and_readonly_rpc() {
     srv.abort();
     let _ = std::fs::remove_file(&sock);
 }
-
 
 /// #15: Turbo-Tunnel SessionOwner survives carrier death and replays unacked data without RST.
 #[tokio::test]
@@ -497,7 +600,10 @@ async fn neg_15_live_session_resume_and_replay_protection() {
     // Attach Carrier A (epoch 1)
     let (tx_a, mut rx_a) = mpsc::channel::<ResumeFrame>(16);
     owner.reattach_carrier(1, 0, tx_a).await.unwrap();
-    owner.send_from_socket(b"part-1-".to_vec(), Duration::from_secs(2)).await.unwrap();
+    owner
+        .send_from_socket(b"part-1-".to_vec(), Duration::from_secs(2))
+        .await
+        .unwrap();
     let f1 = rx_a.recv().await.unwrap();
     assert!(matches!(f1, ResumeFrame::SeqData { seq: 1, .. }));
 
@@ -506,7 +612,9 @@ async fn neg_15_live_session_resume_and_replay_protection() {
     drop(rx_a);
     let ow_bg = owner.clone();
     let send_task = tokio::spawn(async move {
-        ow_bg.send_from_socket(b"part-2".to_vec(), Duration::from_secs(5)).await
+        ow_bg
+            .send_from_socket(b"part-2".to_vec(), Duration::from_secs(5))
+            .await
     });
     sleep(Duration::from_millis(40)).await;
 
@@ -517,7 +625,12 @@ async fn neg_15_live_session_resume_and_replay_protection() {
     send_task.await.unwrap().unwrap();
     let f2 = rx_b.recv().await.unwrap();
     match f2 {
-        ResumeFrame::SeqData { seq, epoch, payload, .. } => {
+        ResumeFrame::SeqData {
+            seq,
+            epoch,
+            payload,
+            ..
+        } => {
             assert_eq!(seq, 2);
             assert_eq!(epoch, 2);
             assert_eq!(payload, b"part-2");
@@ -526,18 +639,37 @@ async fn neg_15_live_session_resume_and_replay_protection() {
     }
 
     // Inbound delivery & ACK
-    let ack = owner.deliver_from_carrier(2, 1, 2, b"downstream-ok".to_vec()).await.unwrap();
+    let ack = owner
+        .deliver_from_carrier(2, 1, 2, b"downstream-ok".to_vec())
+        .await
+        .unwrap();
     assert_eq!(ack, 1);
     assert_eq!(to_sock_rx.recv().await.unwrap(), b"downstream-ok");
 
     // Forged & replayed resume proofs must be rejected
     let proof2 = compute_resume_proof(&owner.resume_token, &peer_pub, &owner.session_id, 2);
-    assert!(verify_resume_proof(&owner.resume_token, &peer_pub, &owner.session_id, 2, &proof2));
-    assert!(!verify_resume_proof(&owner.resume_token, &[0x99u8; 32], &owner.session_id, 2, &proof2));
+    assert!(verify_resume_proof(
+        &owner.resume_token,
+        &peer_pub,
+        &owner.session_id,
+        2,
+        &proof2
+    ));
+    assert!(!verify_resume_proof(
+        &owner.resume_token,
+        &[0x99u8; 32],
+        &owner.session_id,
+        2,
+        &proof2
+    ));
 
     let ledger = ReplayLedger::new();
-    ledger.validate_and_record(&owner.session_id, 2, &proof2).unwrap();
-    assert!(ledger.validate_and_record(&owner.session_id, 2, &proof2).is_err());
+    ledger
+        .validate_and_record(&owner.session_id, 2, &proof2)
+        .unwrap();
+    assert!(ledger
+        .validate_and_record(&owner.session_id, 2, &proof2)
+        .is_err());
 }
 
 /// #16: L3 GRE/IPIP encapsulation, PMTU clamping, and anti-SSRF route filtering.
@@ -558,7 +690,12 @@ fn neg_16_l3_encap_pmtu_and_ssrf_routes() {
     assert_eq!(dec, pkt.as_slice());
     assert!(GreEncap::decapsulate(&gre, Some(0xdeadbeef)).is_err());
 
-    let ipip = IpipEncap::encapsulate_v4(Ipv4Addr::new(198, 51, 100, 1), Ipv4Addr::new(203, 0, 113, 2), &pkt).unwrap();
+    let ipip = IpipEncap::encapsulate_v4(
+        Ipv4Addr::new(198, 51, 100, 1),
+        Ipv4Addr::new(203, 0, 113, 2),
+        &pkt,
+    )
+    .unwrap();
     assert_eq!(IpipEncap::decapsulate_v4(&ipip).unwrap().1, pkt.as_slice());
 
     let pmtu = PmtuTracker::new(1380);
@@ -566,7 +703,10 @@ fn neg_16_l3_encap_pmtu_and_ssrf_routes() {
 
     let rp = RoutePolicy::new(false);
     rp.add_route(CidrRoute::parse("0.0.0.0/0", "exit-1:443").unwrap());
-    assert_eq!(rp.resolve_packet_exit(&pkt).unwrap().as_deref(), Some("exit-1:443"));
+    assert_eq!(
+        rp.resolve_packet_exit(&pkt).unwrap().as_deref(),
+        Some("exit-1:443")
+    );
 
     // Private destination must be blocked by L3 anti-SSRF policy
     pkt[16..20].copy_from_slice(&[127, 0, 0, 1]);
@@ -577,12 +717,17 @@ fn neg_16_l3_encap_pmtu_and_ssrf_routes() {
 #[test]
 fn neg_17_transport_fec_and_signed_config_anti_rollback() {
     use peyvand::fleet::SignedConfig;
-    use peyvand::transport_engine::{CarrierKind, KcpFecCarrier, TransportBenchmark, TransportRegistry};
+    use peyvand::transport_engine::{
+        CarrierKind, KcpFecCarrier, TransportBenchmark, TransportRegistry,
+    };
 
     let s1 = b"block-alpha-0001";
     let s2 = b"block-bravo-0002";
     let parity = KcpFecCarrier::build_parity_shard(&[s1, s2]);
-    assert_eq!(KcpFecCarrier::recover_missing_shard(&[s1], &parity, s2.len()).unwrap(), s2);
+    assert_eq!(
+        KcpFecCarrier::recover_missing_shard(&[s1], &parity, s2.len()).unwrap(),
+        s2
+    );
 
     let reg = TransportRegistry::new();
     let sample = TransportBenchmark::evaluate_rtts_and_bytes(
@@ -598,10 +743,15 @@ fn neg_17_transport_fec_and_signed_config_anti_rollback() {
     let key = b"test-signing-key-32-bytes-long!!";
     let cfg = SignedConfig::sign(key, 10, 4_000_000_000, "pool=16".into());
     cfg.verify(key, 9, 1_700_000_000).unwrap();
-    assert!(cfg.verify(key, 10, 1_700_000_000).is_err(), "rollback must fail");
-    assert!(cfg.verify(b"wrong-key", 9, 1_700_000_000).is_err(), "forged sig must fail");
+    assert!(
+        cfg.verify(key, 10, 1_700_000_000).is_err(),
+        "rollback must fail"
+    );
+    assert!(
+        cfg.verify(b"wrong-key", 9, 1_700_000_000).is_err(),
+        "forged sig must fail"
+    );
 }
-
 
 /// #18: PROXY Protocol v2 binary header injection in `--forward ...@proxy=v2`.
 #[test]
@@ -635,7 +785,9 @@ async fn neg_19_end_to_end_mux_carrier_session_resume_across_carrier_kill() {
     let echo_addr = echo.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
-            let Ok((mut s, _)) = echo.accept().await else { break };
+            let Ok((mut s, _)) = echo.accept().await else {
+                break;
+            };
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 loop {
@@ -700,7 +852,10 @@ async fn neg_19_end_to_end_mux_carrier_session_resume_across_carrier_kill() {
     let carrier2 = MuxCarrier::spawn(entry_lk2, Duration::from_secs(60));
 
     let next_ep = rstream.owner.bump_epoch();
-    assert!(carrier2.attach_session(&rstream.owner, next_ep, false).await.unwrap());
+    assert!(carrier2
+        .attach_session(&rstream.owner, next_ep, false)
+        .await
+        .unwrap());
 
     rstream.send_data(b"survived-on-carrier-2").await.unwrap();
     let second_reply = timeout(Duration::from_secs(3), rstream.recv_chunk())
@@ -713,7 +868,6 @@ async fn neg_19_end_to_end_mux_carrier_session_resume_across_carrier_kill() {
     drop(carrier2);
     exit_c2.abort();
 }
-
 
 /// #20: Multi-Flow FakeTLS-Mux (`ktunnel://`) 8-flow roundtrip + wrong-key rejection.
 #[tokio::test]
@@ -760,7 +914,6 @@ async fn neg_20_ktunnel_multiflow_faketls_roundtrip_and_tamper_rejection() {
     assert_eq!(got, payload);
 }
 
-
 /// #21: UDP XOR-Parity FEC 0-RTT packet recovery & comma-separated forward parser.
 #[test]
 fn neg_21_udp_fec_zero_rtt_recovery_and_comma_forwards() {
@@ -806,9 +959,13 @@ async fn neg_22_reverse_dial_handshake_and_kernel_forward_rules() {
     )
     .unwrap();
     let apply_cmds = kfwd.render_apply_commands();
-    assert!(apply_cmds.iter().any(|c| c.contains(&"DNAT".to_string()) && c.contains(&"10.200.0.2:443".to_string())));
+    assert!(apply_cmds
+        .iter()
+        .any(|c| c.contains(&"DNAT".to_string()) && c.contains(&"10.200.0.2:443".to_string())));
     let clean_cmds = kfwd.render_cleanup_commands();
-    assert!(clean_cmds.iter().any(|c| c.contains(&"PEYVAND_PREROUTING".to_string())));
+    assert!(clean_cmds
+        .iter()
+        .any(|c| c.contains(&"PEYVAND_PREROUTING".to_string())));
 
     // Reverse-dial transport simulation: Exit dials Entry over TCP, then Entry initiates Noise_IK
     let (esk, epk) = link::keygen().unwrap();
@@ -825,7 +982,9 @@ async fn neg_22_reverse_dial_handshake_and_kernel_forward_rules() {
 
     let exit_sock = TcpStream::connect(entry_addr).await.unwrap();
     let allowed = vec![epk];
-    let mut exit_lk = link::respond(Box::new(exit_sock), &xsk, &allowed).await.unwrap();
+    let mut exit_lk = link::respond(Box::new(exit_sock), &xsk, &allowed)
+        .await
+        .unwrap();
     let msg = exit_lk.recv().await.unwrap();
     assert_eq!(msg, b"REVERSE-PING");
     exit_lk.send(b"REVERSE-PONG").await.unwrap();

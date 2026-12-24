@@ -151,7 +151,8 @@ impl History {
             return None;
         }
         let b = bucket_of(target);
-        let near = |tb: u64| tb == b || tb == (b + 1) % BUCKETS || tb == (b + BUCKETS - 1) % BUCKETS;
+        let near =
+            |tb: u64| tb == b || tb == (b + 1) % BUCKETS || tb == (b + BUCKETS - 1) % BUCKETS;
         let weeks: HashSet<u64> = self
             .onsets
             .iter()
@@ -163,11 +164,17 @@ impl History {
 }
 
 fn env_f64(k: &str, d: f64) -> f64 {
-    std::env::var(k).ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(d)
+    std::env::var(k)
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(d)
 }
 
 fn env_u64(k: &str, d: u64) -> u64 {
-    std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(d)
+    std::env::var(k)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(d)
 }
 
 pub fn enabled() -> bool {
@@ -262,11 +269,18 @@ pub fn spawn() {
     }
     if let Ok(text) = std::fs::read_to_string(state_path()) {
         let loaded = History::parse(&text);
-        eprintln!("[predict] loaded {} outage onset(s) from history", loaded.len());
+        eprintln!(
+            "[predict] loaded {} outage onset(s) from history",
+            loaded.len()
+        );
         *hist().lock().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
     let threshold_raw = env_f64("PEYVAND_PREDICT_THRESHOLD", 0.5);
-    let threshold = if threshold_raw.is_finite() { threshold_raw.clamp(0.1, 1.0) } else { 0.5 };
+    let threshold = if threshold_raw.is_finite() {
+        threshold_raw.clamp(0.1, 1.0)
+    } else {
+        0.5
+    };
     let lead = env_u64("PEYVAND_PREDICT_LEAD_SECS", 300).min(3600);
     let min_days = env_u64("PEYVAND_PREDICT_MIN_DAYS", 14).max(14);
     tokio::spawn(async move {
@@ -351,7 +365,10 @@ mod tests {
         assert_eq!(h.survivor_boost("sbsx", false), 0.0);
         let b_sbsx = h.survivor_boost("sbsx", true);
         let b_tcp = h.survivor_boost("tcp", true);
-        assert!(b_sbsx > b_tcp && b_sbsx > 10.0, "b_sbsx={b_sbsx}, b_tcp={b_tcp}");
+        assert!(
+            b_sbsx > b_tcp && b_sbsx > 10.0,
+            "b_sbsx={b_sbsx}, b_tcp={b_tcp}"
+        );
 
         let reloaded = History::parse(&h.to_text());
         assert_eq!(reloaded.survivor_count("sbsx"), 4);
@@ -363,7 +380,11 @@ mod tests {
         for _ in 0..300 {
             h.record_survivor("sbsx");
         }
-        assert!(h.survivor_count("sbsx") <= 200, "{}", h.survivor_count("sbsx"));
+        assert!(
+            h.survivor_count("sbsx") <= 200,
+            "{}",
+            h.survivor_count("sbsx")
+        );
         assert!(h.survivor_boost("sbsx", true) > 0.0);
     }
 }

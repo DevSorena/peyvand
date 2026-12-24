@@ -26,11 +26,11 @@
 //!      randomly-sized decoy datagrams on both sides whenever the link is idle, so on/off silence
 //!      durations stop being a distinguishing feature between "live session" and "gone quiet".
 
+use crate::replay_guard::EpochReplayGuard;
 use crate::util::{ct_eq, now_unix, rand_bytes, BoxRw};
 use anyhow::{bail, Context, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use crate::replay_guard::EpochReplayGuard;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -84,8 +84,8 @@ impl EpochKeyRing {
     }
 
     pub fn derive_token(&self, session_id: u64, direction: u8, epoch: u64) -> [u8; TOKEN_LEN] {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.master)
-            .expect("hmac accepts 32-byte key");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&self.master).expect("hmac accepts 32-byte key");
         mac.update(b"peyvand/sarab/epoch/v1");
         mac.update(&session_id.to_be_bytes());
         mac.update(&[direction]);
@@ -100,7 +100,13 @@ impl EpochKeyRing {
         self.derive_token(session_id, direction, Self::epoch_of(now_unix()))
     }
 
-    pub fn verify_at(&self, session_id: u64, direction: u8, candidate: &[u8], unix_secs: u64) -> bool {
+    pub fn verify_at(
+        &self,
+        session_id: u64,
+        direction: u8,
+        candidate: &[u8],
+        unix_secs: u64,
+    ) -> bool {
         if candidate.len() != TOKEN_LEN {
             return false;
         }
@@ -121,7 +127,9 @@ impl EpochKeyRing {
 
     pub fn cover_cid(&self, session_id: u64, epoch: u64) -> [u8; 8] {
         let tok = self.derive_token(session_id, 0xCC, epoch);
-        [tok[0], tok[1], tok[2], tok[3], tok[4], tok[5], tok[6], tok[7]]
+        [
+            tok[0], tok[1], tok[2], tok[3], tok[4], tok[5], tok[6], tok[7],
+        ]
     }
 
     /// Cover-channel CID shared by *every* session on this carrier secret for a given epoch
@@ -131,14 +139,16 @@ impl EpochKeyRing {
     /// far enough to learn which session a packet belongs to.
     pub fn cover_cid_shared(&self, epoch: u64) -> [u8; 8] {
         let tok = self.derive_token(0, 0xDD, epoch);
-        [tok[0], tok[1], tok[2], tok[3], tok[4], tok[5], tok[6], tok[7]]
+        [
+            tok[0], tok[1], tok[2], tok[3], tok[4], tok[5], tok[6], tok[7],
+        ]
     }
 
     /// Full 32-byte keystream/MAC key for a (direction, epoch) pair, independent of session_id —
     /// matches the `ShabnamCodec::epoch_key` model so uplink and downlink never share key material.
     pub fn derive_stream_key(&self, direction: u8, epoch: u64) -> [u8; 32] {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.master)
-            .expect("hmac accepts 32-byte key");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(&self.master).expect("hmac accepts 32-byte key");
         mac.update(b"peyvand/sarab/stream/v1");
         mac.update(&[direction]);
         mac.update(&epoch.to_be_bytes());
@@ -244,10 +254,7 @@ impl PolyFrame {
                 Some(&inner[..declared])
             }
             CoverHeaderMode::Dtls13AppData => {
-                if wire.len() < 13
-                    || wire[0..3] != [0x17, 0xFE, 0xFD]
-                    || wire[3..11] != self.cid
-                {
+                if wire.len() < 13 || wire[0..3] != [0x17, 0xFE, 0xFD] || wire[3..11] != self.cid {
                     return None;
                 }
                 let declared = u16::from_be_bytes([wire[11], wire[12]]) as usize;
@@ -273,7 +280,12 @@ pub struct ChaffPacer {
 }
 
 impl ChaffPacer {
-    pub fn new(min_gap: Duration, max_gap: Duration, budget_bytes_per_sec: usize, now: Instant) -> Self {
+    pub fn new(
+        min_gap: Duration,
+        max_gap: Duration,
+        budget_bytes_per_sec: usize,
+        now: Instant,
+    ) -> Self {
         Self {
             min_gap,
             max_gap: max_gap.max(min_gap),
@@ -302,7 +314,11 @@ impl ChaffPacer {
             self.spent_bytes = 0;
         }
         let span_ms = self.max_gap.saturating_sub(self.min_gap).as_millis() as u64;
-        let jitter = if span_ms == 0 { 0 } else { rng_u64 % (span_ms + 1) };
+        let jitter = if span_ms == 0 {
+            0
+        } else {
+            rng_u64 % (span_ms + 1)
+        };
         let target_gap = self.min_gap + Duration::from_millis(jitter);
         if now.duration_since(self.last_tx) < target_gap {
             return None;
@@ -403,7 +419,14 @@ impl SarabCodec {
         PolyFrame::new(mode, cid).wrap(&inner)
     }
 
-    fn open_one(&mut self, mode: CoverHeaderMode, dir: u8, epoch: u64, cur_epoch: u64, wire: &[u8]) -> Option<SarabFrame> {
+    fn open_one(
+        &mut self,
+        mode: CoverHeaderMode,
+        dir: u8,
+        epoch: u64,
+        cur_epoch: u64,
+        wire: &[u8],
+    ) -> Option<SarabFrame> {
         let cid = self.ring.cover_cid_shared(epoch);
         let inner = PolyFrame::new(mode, cid).unwrap(wire)?;
         if inner.len() < 8 + 23 + SARAB_TAG_LEN {
@@ -449,7 +472,12 @@ impl SarabCodec {
 
     /// Blind-tries every cover shape across a ±1 epoch clock-skew window (9 trials worst case,
     /// same order of magnitude as `ShabnamCodec::open_any`'s 3 candidates x normal decrypt cost).
-    pub fn open_any(&mut self, dir: u8, unix_secs: u64, wire: &[u8]) -> Option<(CoverHeaderMode, SarabFrame)> {
+    pub fn open_any(
+        &mut self,
+        dir: u8,
+        unix_secs: u64,
+        wire: &[u8],
+    ) -> Option<(CoverHeaderMode, SarabFrame)> {
         let cur = EpochKeyRing::epoch_of(unix_secs);
         for ep in [cur, cur.saturating_sub(1), cur.saturating_add(1)] {
             for &mode in &SARAB_MODE_CYCLE {
@@ -469,7 +497,10 @@ pub fn parse_sarab_uri(addr: &str) -> (String, Option<String>) {
     let clean = addr.strip_prefix("sarab://").unwrap_or(addr);
     let mut parts = clean.splitn(2, '+');
     let up = parts.next().unwrap_or("").trim().to_string();
-    let down = parts.next().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let down = parts
+        .next()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     (up, down)
 }
 
@@ -530,9 +561,16 @@ fn spawn_sarab_session(
         let mut last_rx = Instant::now();
         let mut last_ka = Instant::now();
         // checked_sub: `Instant - Duration` panics near boot, and release builds abort on panic.
-        let mut last_pilot = Instant::now().checked_sub(SARAB_PILOT_INTERVAL).unwrap_or_else(Instant::now);
+        let mut last_pilot = Instant::now()
+            .checked_sub(SARAB_PILOT_INTERVAL)
+            .unwrap_or_else(Instant::now);
         let now0 = Instant::now();
-        let mut pacer = ChaffPacer::new(Duration::from_millis(900), Duration::from_millis(3200), 1800, now0);
+        let mut pacer = ChaffPacer::new(
+            Duration::from_millis(900),
+            Duration::from_millis(3200),
+            1800,
+            now0,
+        );
         // RFC 6298 SRTT/RTTVAR estimator (previously defined in `rtt_est.rs` but never wired into
         // any carrier): a fixed retransmit timer is either wastefully slow on a clean low-RTT link
         // or a retransmit storm on a jittery/high-RTT one, exactly the "harshest conditions" case
@@ -724,7 +762,11 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         .next()
         .ok_or_else(|| anyhow::anyhow!("sarab no address for uplink {up_hostport}"))?;
 
-    let bind_addr = if up_peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind_addr = if up_peer.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let up_sock = Arc::new(UdpSocket::bind(bind_addr).await?);
 
     let mut pilot: Option<(Arc<UdpSocket>, SocketAddr)> = None;
@@ -743,7 +785,14 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
     let tx_codec = SarabCodec::from_secret(secret);
     let mut rx_codec_handshake = SarabCodec::from_secret(secret);
 
-    let pulse = SarabFrame { session_id, flags: SFLAG_ACK, seq: 0, ack: 0, sack_bits: 0, payload: Vec::new() };
+    let pulse = SarabFrame {
+        session_id,
+        flags: SFLAG_ACK,
+        seq: 0,
+        ack: 0,
+        sack_bits: 0,
+        payload: Vec::new(),
+    };
     if let Some((ds, dp)) = pilot.as_ref() {
         // Punch/register the downlink path before the uplink handshake even starts, so the Exit
         // already knows where to send its first reply.
@@ -840,7 +889,15 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
     // somehow produced one authenticated-looking reply any ability to redirect future uplink
     // traffic). Hence `down_pinned = true` unconditionally on the client side.
     Ok(spawn_sarab_session(
-        session_id, DIR_UPLINK, secret.to_vec(), up_sock, up_peer, true, pilot, rx_in, None,
+        session_id,
+        DIR_UPLINK,
+        secret.to_vec(),
+        up_sock,
+        up_peer,
+        true,
+        pilot,
+        rx_in,
+        None,
     ))
 }
 
@@ -856,7 +913,8 @@ impl SarabCarrierListener {
             Arc::new(StdMutex::new(HashMap::new()));
         // Pilot frames that arrive before the matching session's first uplink packet: staged here
         // so the session, once created, starts with its downlink path already pinned.
-        let staged_down: Arc<StdMutex<HashMap<u64, SocketAddr>>> = Arc::new(StdMutex::new(HashMap::new()));
+        let staged_down: Arc<StdMutex<HashMap<u64, SocketAddr>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
 
         let sock_loop = sock.clone();
         let sess_loop = sessions.clone();
@@ -881,7 +939,8 @@ impl SarabCarrierListener {
                     }
                     continue;
                 }
-                let Some((_mode, frame)) = rx_codec.open_any(DIR_UPLINK, now_unix(), &buf[..n]) else {
+                let Some((_mode, frame)) = rx_codec.open_any(DIR_UPLINK, now_unix(), &buf[..n])
+                else {
                     continue;
                 };
                 let sid = frame.session_id;
@@ -898,7 +957,9 @@ impl SarabCarrierListener {
                     if g.len() >= MAX_SARAB_SESSIONS {
                         continue;
                     }
-                    if g.values().filter(|(ip, _)| *ip == src.ip()).count() >= MAX_SARAB_SESSIONS_PER_IP {
+                    if g.values().filter(|(ip, _)| *ip == src.ip()).count()
+                        >= MAX_SARAB_SESSIONS_PER_IP
+                    {
                         continue;
                     }
                 }
@@ -909,7 +970,14 @@ impl SarabCarrierListener {
                 let tx_peer0 = pinned_down.unwrap_or(src);
                 let down_pinned0 = pinned_down.is_some();
 
-                let ack = SarabFrame { session_id: sid, flags: SFLAG_ACK, seq: 0, ack: 0, sack_bits: 0, payload: Vec::new() };
+                let ack = SarabFrame {
+                    session_id: sid,
+                    flags: SFLAG_ACK,
+                    seq: 0,
+                    ack: 0,
+                    sack_bits: 0,
+                    payload: Vec::new(),
+                };
                 let ack_wire = tx_codec.seal(DIR_DOWNLINK, now_unix(), 0, &ack);
                 let _ = sock_loop.send_to(&ack_wire, tx_peer0).await;
 
@@ -984,7 +1052,14 @@ mod tests {
     }
 
     fn frame(sid: u64, flags: u8, seq: u32, payload: &[u8]) -> SarabFrame {
-        SarabFrame { session_id: sid, flags, seq, ack: 7, sack_bits: 0b101, payload: payload.to_vec() }
+        SarabFrame {
+            session_id: sid,
+            flags,
+            seq,
+            ack: 7,
+            sack_bits: 0b101,
+            payload: payload.to_vec(),
+        }
     }
 
     #[test]
@@ -994,13 +1069,22 @@ mod tests {
         let ts = 1_760_000_000u64;
         let mut seen_modes = HashSet::new();
         for i in 0..9usize {
-            let f = frame(0xAABB_CCDD_0011_2233, SFLAG_DATA, i as u32 + 1, b"hello-through-the-mirage");
+            let f = frame(
+                0xAABB_CCDD_0011_2233,
+                SFLAG_DATA,
+                i as u32 + 1,
+                b"hello-through-the-mirage",
+            );
             let wire = tx.seal(DIR_UPLINK, ts, i, &f);
             let (mode, got) = rx.open_any(DIR_UPLINK, ts, &wire).expect("must open");
             assert_eq!(got, f);
             seen_modes.insert(format!("{mode:?}"));
         }
-        assert_eq!(seen_modes.len(), 3, "all three PolyFrame shapes must actually be used");
+        assert_eq!(
+            seen_modes.len(),
+            3,
+            "all three PolyFrame shapes must actually be used"
+        );
     }
 
     #[test]
@@ -1010,13 +1094,25 @@ mod tests {
         let ts = 1_760_000_000u64;
         let f = frame(5, SFLAG_DATA, 1, b"x");
         let wire = tx.seal(DIR_UPLINK, ts, 0, &f);
-        assert!(rx.open_any(DIR_DOWNLINK, ts, &wire).is_none(), "wrong direction key must fail");
-        assert!(rx.open_any(DIR_PILOT_DOWN, ts, &wire).is_none(), "pilot key must differ from uplink");
+        assert!(
+            rx.open_any(DIR_DOWNLINK, ts, &wire).is_none(),
+            "wrong direction key must fail"
+        );
+        assert!(
+            rx.open_any(DIR_PILOT_DOWN, ts, &wire).is_none(),
+            "pilot key must differ from uplink"
+        );
         assert!(rx.open_any(DIR_UPLINK, ts, &wire).is_some());
-        assert!(rx.open_any(DIR_UPLINK, ts, &wire).is_none(), "replayed packet must be dropped");
+        assert!(
+            rx.open_any(DIR_UPLINK, ts, &wire).is_none(),
+            "replayed packet must be dropped"
+        );
         let mut other = SarabCodec::from_secret(b"k2");
         let w2 = tx.seal(DIR_UPLINK, ts, 1, &f);
-        assert!(other.open_any(DIR_UPLINK, ts, &w2).is_none(), "wrong secret must fail");
+        assert!(
+            other.open_any(DIR_UPLINK, ts, &w2).is_none(),
+            "wrong secret must fail"
+        );
     }
 
     #[test]
@@ -1036,11 +1132,17 @@ mod tests {
             // up to 3 unauthenticated alignment-pad bytes after the payload).
             let in_tag = bad.len() - 5;
             bad[in_tag] ^= 0x01;
-            assert!(rx.open_any(DIR_DOWNLINK, ts, &bad).is_none(), "flipped tag bit must fail");
+            assert!(
+                rx.open_any(DIR_DOWNLINK, ts, &bad).is_none(),
+                "flipped tag bit must fail"
+            );
             let mut bad2 = w.clone();
             let mid = bad2.len() / 2;
             bad2[mid] ^= 0x80;
-            assert!(rx.open_any(DIR_DOWNLINK, ts, &bad2).is_none(), "flipped body bit must fail");
+            assert!(
+                rx.open_any(DIR_DOWNLINK, ts, &bad2).is_none(),
+                "flipped body bit must fail"
+            );
             assert!(rx.open_any(DIR_DOWNLINK, ts, &w[..w.len() / 2]).is_none());
         }
     }
@@ -1054,9 +1156,16 @@ mod tests {
         let f = frame(1, SFLAG_DATA, 1, &big);
         for i in 0..3 {
             let w = tx.seal(DIR_UPLINK, ts, i, &f);
-            assert_eq!(rx.open_any(DIR_UPLINK, ts, &w).map(|(_, x)| x.payload.len()), Some(SARAB_MAX_PAYLOAD));
+            assert_eq!(
+                rx.open_any(DIR_UPLINK, ts, &w)
+                    .map(|(_, x)| x.payload.len()),
+                Some(SARAB_MAX_PAYLOAD)
+            );
         }
-        assert_eq!(parse_sarab_uri("sarab://1.2.3.4:443"), ("1.2.3.4:443".to_string(), None));
+        assert_eq!(
+            parse_sarab_uri("sarab://1.2.3.4:443"),
+            ("1.2.3.4:443".to_string(), None)
+        );
         assert_eq!(
             parse_sarab_uri("sarab://1.2.3.4:443+5.6.7.8:8443"),
             ("1.2.3.4:443".to_string(), Some("5.6.7.8:8443".to_string()))
@@ -1075,11 +1184,20 @@ mod tests {
     #[test]
     fn chaff_pacer_respects_idle_gap_and_budget() {
         let t0 = Instant::now();
-        let mut p = ChaffPacer::new(Duration::from_millis(100), Duration::from_millis(200), 300, t0);
+        let mut p = ChaffPacer::new(
+            Duration::from_millis(100),
+            Duration::from_millis(200),
+            300,
+            t0,
+        );
         assert!(p.maybe_chaff(t0 + Duration::from_millis(50), 123).is_none());
-        assert!(p.maybe_chaff(t0 + Duration::from_millis(250), 0x0001_0000).is_some());
+        assert!(p
+            .maybe_chaff(t0 + Duration::from_millis(250), 0x0001_0000)
+            .is_some());
         p.note_real_tx(t0 + Duration::from_millis(260));
-        assert!(p.maybe_chaff(t0 + Duration::from_millis(300), 999).is_none());
+        assert!(p
+            .maybe_chaff(t0 + Duration::from_millis(300), 999)
+            .is_none());
         p.set_enabled(false);
         assert!(p.maybe_chaff(t0 + Duration::from_secs(5), 999).is_none());
     }

@@ -73,7 +73,13 @@ pub struct BurnClock {
 fn clean_key(range: &str) -> String {
     range
         .chars()
-        .map(|c| if c == '|' || c.is_whitespace() || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if c == '|' || c.is_whitespace() || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .take(KEY_MAX_CHARS)
         .collect()
 }
@@ -163,7 +169,11 @@ impl BurnClock {
         let r = self.ranges.get_mut(&key)?;
         let start = r.started_at.take()?;
         let life = now.saturating_sub(start).max(1);
-        r.obs.push_back(Obs { life, burned: cause == EndCause::Burned, ts: now });
+        r.obs.push_back(Obs {
+            life,
+            burned: cause == EndCause::Burned,
+            ts: now,
+        });
         prune(r, now);
         Some(life)
     }
@@ -181,12 +191,17 @@ impl BurnClock {
         if !evidence_ok(&r.obs) {
             return None;
         }
-        km_curve(&r.obs).into_iter().find(|(_, s)| *s <= SURVIVAL_FLOOR).map(|(t, _)| t)
+        km_curve(&r.obs)
+            .into_iter()
+            .find(|(_, s)| *s <= SURVIVAL_FLOOR)
+            .map(|(t, _)| t)
     }
 
     /// Probability (0..1) that a session of `age_secs` on `range` has been burned by now.
     pub fn burn_risk(&self, range: &str, age_secs: u64) -> f64 {
-        let Some(r) = self.ranges.get(&clean_key(range)) else { return 0.0 };
+        let Some(r) = self.ranges.get(&clean_key(range)) else {
+            return 0.0;
+        };
         if !evidence_ok(&r.obs) {
             return 0.0;
         }
@@ -203,7 +218,9 @@ impl BurnClock {
 
     /// Share of recorded sessions on `range` that ended burned (0 with fewer than 3 samples).
     pub fn fragility(&self, range: &str) -> f64 {
-        let Some(r) = self.ranges.get(&clean_key(range)) else { return 0.0 };
+        let Some(r) = self.ranges.get(&clean_key(range)) else {
+            return 0.0;
+        };
         if r.obs.len() < 3 {
             return 0.0;
         }
@@ -213,7 +230,8 @@ impl BurnClock {
 
     /// True when the running session is at `ROTATE_AT_PCT` percent of the safe lifetime or older.
     pub fn should_rotate(&self, range: &str, now: u64) -> bool {
-        let (Some(age), Some(safe)) = (self.age_of(range, now), self.safe_lifetime_secs(range)) else {
+        let (Some(age), Some(safe)) = (self.age_of(range, now), self.safe_lifetime_secs(range))
+        else {
             return false;
         };
         age.saturating_mul(100) >= safe.saturating_mul(ROTATE_AT_PCT)
@@ -231,9 +249,18 @@ impl BurnClock {
     }
 
     pub fn status(&self) -> String {
-        let learned = self.ranges.keys().filter(|k| self.safe_lifetime_secs(k).is_some()).count();
+        let learned = self
+            .ranges
+            .keys()
+            .filter(|k| self.safe_lifetime_secs(k).is_some())
+            .count();
         let obs: usize = self.ranges.values().map(|r| r.obs.len()).sum();
-        format!("burn_clock: ranges={} observations={} with_safe_lifetime={}", self.ranges.len(), obs, learned)
+        format!(
+            "burn_clock: ranges={} observations={} with_safe_lifetime={}",
+            self.ranges.len(),
+            obs,
+            learned
+        )
     }
 
     /// One line per range with a learned safe lifetime or a fragility above 50 %.
@@ -247,9 +274,17 @@ impl BurnClock {
             if safe.is_none() && frag <= 0.5 {
                 continue;
             }
-            let age = self.age_of(k, now).map(|a| format!("{a}s")).unwrap_or_else(|| "-".to_string());
-            let safe_s = safe.map(|s| format!("{s}s")).unwrap_or_else(|| "-".to_string());
-            o.push_str(&format!("  {k}: safe_lifetime={safe_s} fragility={:.0}% current_age={age}\n", frag * 100.0));
+            let age = self
+                .age_of(k, now)
+                .map(|a| format!("{a}s"))
+                .unwrap_or_else(|| "-".to_string());
+            let safe_s = safe
+                .map(|s| format!("{s}s"))
+                .unwrap_or_else(|| "-".to_string());
+            o.push_str(&format!(
+                "  {k}: safe_lifetime={safe_s} fragility={:.0}% current_age={age}\n",
+                frag * 100.0
+            ));
         }
         o
     }
@@ -261,7 +296,13 @@ impl BurnClock {
         for k in keys {
             if let Some(r) = self.ranges.get(k) {
                 for ob in &r.obs {
-                    o.push_str(&format!("burn|v1|{}|{}|{}|{}\n", k, if ob.burned { "B" } else { "G" }, ob.life, ob.ts));
+                    o.push_str(&format!(
+                        "burn|v1|{}|{}|{}|{}\n",
+                        k,
+                        if ob.burned { "B" } else { "G" },
+                        ob.life,
+                        ob.ts
+                    ));
                 }
             }
         }
@@ -284,7 +325,9 @@ impl BurnClock {
                 "G" => false,
                 _ => continue,
             };
-            let (Ok(life), Ok(ts)) = (p[4].parse::<u64>(), p[5].parse::<u64>()) else { continue };
+            let (Ok(life), Ok(ts)) = (p[4].parse::<u64>(), p[5].parse::<u64>()) else {
+                continue;
+            };
             if life == 0 {
                 continue;
             }
@@ -336,7 +379,11 @@ mod tests {
     #[test]
     fn no_evidence_means_no_opinion() {
         let mut bc = BurnClock::new();
-        feed(&mut bc, "r", &[(500, EndCause::Burned), (3600, EndCause::Graceful)]);
+        feed(
+            &mut bc,
+            "r",
+            &[(500, EndCause::Burned), (3600, EndCause::Graceful)],
+        );
         assert_eq!(bc.safe_lifetime_secs("r"), None);
         assert_eq!(bc.burn_risk("r", 10_000), 0.0);
         assert_eq!(bc.rank_bonus("r", 99_999), 0);
@@ -347,7 +394,16 @@ mod tests {
     #[test]
     fn healthy_range_is_never_rotated() {
         let mut bc = BurnClock::new();
-        feed(&mut bc, "ok", &[(3600, EndCause::Graceful), (3600, EndCause::Graceful), (7200, EndCause::Graceful), (7200, EndCause::Graceful)]);
+        feed(
+            &mut bc,
+            "ok",
+            &[
+                (3600, EndCause::Graceful),
+                (3600, EndCause::Graceful),
+                (7200, EndCause::Graceful),
+                (7200, EndCause::Graceful),
+            ],
+        );
         assert_eq!(bc.safe_lifetime_secs("ok"), None);
         bc.session_started("ok", 50_000);
         assert!(!bc.should_rotate("ok", 50_000 + 90_000));
@@ -359,7 +415,13 @@ mod tests {
         feed(
             &mut bc,
             "r",
-            &[(1000, EndCause::Burned), (1000, EndCause::Burned), (1000, EndCause::Burned), (9000, EndCause::Graceful), (9000, EndCause::Graceful)],
+            &[
+                (1000, EndCause::Burned),
+                (1000, EndCause::Burned),
+                (1000, EndCause::Burned),
+                (9000, EndCause::Graceful),
+                (9000, EndCause::Graceful),
+            ],
         );
         assert_eq!(bc.safe_lifetime_secs("r"), Some(1000));
         bc.session_started("r", 100_000);
@@ -371,7 +433,16 @@ mod tests {
     #[test]
     fn fragile_range_gets_a_negative_bonus_and_unknown_gets_none() {
         let mut bc = BurnClock::new();
-        feed(&mut bc, "bad", &[(60, EndCause::Burned), (70, EndCause::Burned), (80, EndCause::Burned), (90, EndCause::Burned)]);
+        feed(
+            &mut bc,
+            "bad",
+            &[
+                (60, EndCause::Burned),
+                (70, EndCause::Burned),
+                (80, EndCause::Burned),
+                (90, EndCause::Burned),
+            ],
+        );
         assert!(bc.fragility("bad") > 0.99);
         assert!(bc.rank_bonus("bad", 1_000_000) < -300);
         assert_eq!(bc.rank_bonus("unknown", 1_000_000), 0);
@@ -391,7 +462,16 @@ mod tests {
     #[test]
     fn text_roundtrip_and_damaged_lines() {
         let mut bc = BurnClock::new();
-        feed(&mut bc, "a", &[(600, EndCause::Burned), (610, EndCause::Burned), (620, EndCause::Burned), (5000, EndCause::Graceful)]);
+        feed(
+            &mut bc,
+            "a",
+            &[
+                (600, EndCause::Burned),
+                (610, EndCause::Burned),
+                (620, EndCause::Burned),
+                (5000, EndCause::Graceful),
+            ],
+        );
         let t = bc.to_text();
         let mut noisy = String::from("garbage\nburn|v1|a|X|10|10\nburn|v1|a|B|zz|10\nburn|v1||B|10|10\nburn|v2|a|B|10|10\nburn|v1|a|B|0|10\n");
         noisy.push_str(&t);

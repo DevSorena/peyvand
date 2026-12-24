@@ -40,7 +40,12 @@ pub struct FhssHopper {
 }
 
 impl FhssHopper {
-    pub fn new(ports: Vec<u16>, secret: &[u8], min_dwell_secs: u64, max_dwell_secs: u64) -> Result<Self> {
+    pub fn new(
+        ports: Vec<u16>,
+        secret: &[u8],
+        min_dwell_secs: u64,
+        max_dwell_secs: u64,
+    ) -> Result<Self> {
         if ports.is_empty() {
             bail!("fhss requires at least one port");
         }
@@ -62,7 +67,10 @@ impl FhssHopper {
     }
 
     fn port_for_slot(&self, slot: u64, channel_offset: u8) -> u16 {
-        let d = hmac_sha256(&self.key, &[b"slot", &slot.to_be_bytes(), &[channel_offset]]);
+        let d = hmac_sha256(
+            &self.key,
+            &[b"slot", &slot.to_be_bytes(), &[channel_offset]],
+        );
         let idx = u64::from_be_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]) as usize
             % self.ports.len();
         self.ports[idx]
@@ -86,14 +94,21 @@ impl FhssHopper {
     }
 
     pub fn adapt_dwell(&mut self, loss_frac: f64) -> u64 {
-        let loss = if loss_frac.is_finite() { loss_frac.clamp(0.0, 1.0) } else { 1.0 };
+        let loss = if loss_frac.is_finite() {
+            loss_frac.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         if loss >= 0.30 {
             self.jam_streak = self.jam_streak.saturating_add(1);
             self.dwell_secs = (self.dwell_secs / 2).max(self.min_dwell_secs);
         } else if loss <= 0.05 {
             self.jam_streak = 0;
             let step = ((self.max_dwell_secs - self.min_dwell_secs) / 6).max(1);
-            self.dwell_secs = self.dwell_secs.saturating_add(step).min(self.max_dwell_secs);
+            self.dwell_secs = self
+                .dwell_secs
+                .saturating_add(step)
+                .min(self.max_dwell_secs);
         }
         self.dwell_secs
     }
@@ -214,7 +229,10 @@ impl ChirpCodec {
             let mut acc = 0u8;
             for bit in 0..8u8 {
                 let mask = 1u8 << bit;
-                let ones = candidates.iter().filter(|c| (c[byte_i] & mask) != 0).count();
+                let ones = candidates
+                    .iter()
+                    .filter(|c| (c[byte_i] & mask) != 0)
+                    .count();
                 if ones > half {
                     acc |= mask;
                 }
@@ -257,9 +275,15 @@ impl ArkBundleStore {
         }
     }
 
-    pub fn len(&self) -> usize { self.queue.len() }
-    pub fn is_empty(&self) -> bool { self.queue.is_empty() }
-    pub fn used_bytes(&self) -> usize { self.used_bytes }
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+    pub fn used_bytes(&self) -> usize {
+        self.used_bytes
+    }
 
     pub fn prune_expired(&mut self, now_unix: u64) -> usize {
         let before = self.queue.len();
@@ -308,8 +332,11 @@ impl ArkBundleStore {
 
     pub fn drain_window(&mut self, max_items: usize, now_unix: u64) -> Vec<ArkBundle> {
         self.prune_expired(now_unix);
-        self.queue
-            .sort_by(|a, b| b.priority.cmp(&a.priority).then(a.created_unix.cmp(&b.created_unix)));
+        self.queue.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then(a.created_unix.cmp(&b.created_unix))
+        });
         let take = max_items.min(self.queue.len());
         let drained: Vec<ArkBundle> = self.queue.drain(0..take).collect();
         self.used_bytes = self.queue.iter().map(|b| b.payload.len()).sum();
@@ -524,7 +551,9 @@ mod tests {
         let codec = ChirpCodec::new(b"chirp-blackout-key");
         let msg = b"emergency-control-command-123456";
         let chirps = codec.spread(77, 4, msg).unwrap();
-        let (seq, sf, plain) = codec.despread_one(&chirps[3]).expect("single surviving chirp");
+        let (seq, sf, plain) = codec
+            .despread_one(&chirps[3])
+            .expect("single surviving chirp");
         assert_eq!((seq, sf, plain.as_slice()), (77, 4, &msg[..]));
 
         let (mut c0, mut c1, mut c2) = (chirps[0].clone(), chirps[1].clone(), chirps[2].clone());
@@ -532,7 +561,9 @@ mod tests {
         c1[CHIRP_HDR_LEN + 5] ^= 0xFF;
         c2[CHIRP_HDR_LEN + 9] ^= 0xFF;
         assert!(codec.despread_one(&c0).is_none());
-        let (rseq, rplain) = codec.despread_majority(&[&c0, &c1, &c2]).expect("majority vote");
+        let (rseq, rplain) = codec
+            .despread_majority(&[&c0, &c1, &c2])
+            .expect("majority vote");
         assert_eq!((rseq, rplain.as_slice()), (77, &msg[..]));
     }
 
@@ -540,9 +571,27 @@ mod tests {
     fn dtn_ark_prioritizes_deduplicates_and_expires() {
         let mut store = ArkBundleStore::new(16, 16 * 1024);
         let now = 1_760_000_000u64;
-        let b_low = ArkBundle { id: [1; 16], priority: 10, created_unix: now, expires_unix: now + 300, payload: b"bulk".to_vec() };
-        let b_hi = ArkBundle { id: [2; 16], priority: 250, created_unix: now + 1, expires_unix: now + 300, payload: b"sos".to_vec() };
-        let b_exp = ArkBundle { id: [3; 16], priority: 255, created_unix: now, expires_unix: now - 1, payload: b"old".to_vec() };
+        let b_low = ArkBundle {
+            id: [1; 16],
+            priority: 10,
+            created_unix: now,
+            expires_unix: now + 300,
+            payload: b"bulk".to_vec(),
+        };
+        let b_hi = ArkBundle {
+            id: [2; 16],
+            priority: 250,
+            created_unix: now + 1,
+            expires_unix: now + 300,
+            payload: b"sos".to_vec(),
+        };
+        let b_exp = ArkBundle {
+            id: [3; 16],
+            priority: 255,
+            created_unix: now,
+            expires_unix: now - 1,
+            payload: b"old".to_vec(),
+        };
         assert!(store.enqueue(b_low.clone(), now));
         assert!(!store.enqueue(b_low, now));
         assert!(store.enqueue(b_hi, now));
@@ -570,7 +619,12 @@ mod tests {
     #[test]
     fn wave_mesh_suppresses_loops_and_decrements_ttl() {
         let mut r = WaveMeshRouter::new(64);
-        let p = WavePacket { wave_id: 99, ttl: 3, hop_count: 0, payload: b"hop".to_vec() };
+        let p = WavePacket {
+            wave_id: 99,
+            ttl: 3,
+            hop_count: 0,
+            payload: b"hop".to_vec(),
+        };
         let (loc, fwd) = r.ingest(p.clone()).expect("first sight");
         assert_eq!(loc, b"hop");
         let f = fwd.expect("should forward");

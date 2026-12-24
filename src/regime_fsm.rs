@@ -61,18 +61,29 @@ impl VanguardRegime {
 
     pub fn carrier_priority(self) -> &'static [&'static str] {
         match self {
-            Self::Normal => &["sbsx", "zalzal", "tcp", "sangar", "wss", "gost", "shabnam", "sarab"],
+            Self::Normal => &[
+                "sbsx", "zalzal", "tcp", "sangar", "wss", "gost", "shabnam", "sarab",
+            ],
             Self::BurstLoss => &["zalzal", "sbsx", "kavir", "fnt", "sangar", "wss", "gost"],
             // SARAB's rotating-cover + chaff pair well with active-UDP-probing throttles; ranked
             // just behind SANGAR's TCP-443 baton (which survives even where UDP itself is dead).
-            Self::UdpThrottle => &["sangar", "sarab", "wss", "gost", "tcp", "zalzal", "shabnam", "badsaba"],
-            Self::FlowGuillotine => &["sangar", "zalzal", "shabnam", "sarab", "wss", "gost", "sbsx"],
+            Self::UdpThrottle => &[
+                "sangar", "sarab", "wss", "gost", "tcp", "zalzal", "shabnam", "badsaba",
+            ],
+            Self::FlowGuillotine => &[
+                "sangar", "zalzal", "shabnam", "sarab", "wss", "gost", "sbsx",
+            ],
             // Per-packet PolyFrame rotation defeats exactly the fixed-fingerprint matching an
             // entropy/probe wall relies on; SARAB sits beside SHABNAM at the top of this list.
-            Self::EntropyOrProbeWall => &["shabnam", "sarab", "sangar", "wss", "gost", "zalzal", "sbsx"],
+            Self::EntropyOrProbeWall => &[
+                "shabnam", "sarab", "sangar", "wss", "gost", "zalzal", "sbsx",
+            ],
             // BADSABA (DNS-shaped survival carrier) leads in NearBlackout because name resolution
             // is the last channel censors can afford to kill; fast stealth carriers follow right behind.
-            Self::NearBlackout => &["badsaba", "shabnam", "sangar", "sarab", "zalzal", "wss", "gost", "sbsx", "fnt", "peygham"],
+            Self::NearBlackout => &[
+                "badsaba", "shabnam", "sangar", "sarab", "zalzal", "wss", "gost", "sbsx", "fnt",
+                "peygham",
+            ],
         }
     }
 
@@ -136,11 +147,31 @@ impl Default for TelemetrySnapshot {
 }
 
 pub fn classify_raw(t: &TelemetrySnapshot) -> VanguardRegime {
-    let udp = if t.udp_pass_ratio.is_finite() { t.udp_pass_ratio.clamp(0.0, 1.0) } else { 1.0 };
-    let tcp = if t.tcp_pass_ratio.is_finite() { t.tcp_pass_ratio.clamp(0.0, 1.0) } else { 1.0 };
-    let loss = if t.loss_ratio.is_finite() { t.loss_ratio.clamp(0.0, 1.0) } else { 0.0 };
-    let burst = if t.mean_burst_len.is_finite() { t.mean_burst_len.max(0.0) } else { 1.0 };
-    let infl = if t.rtt_inflation.is_finite() { t.rtt_inflation.max(1.0) } else { 1.0 };
+    let udp = if t.udp_pass_ratio.is_finite() {
+        t.udp_pass_ratio.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let tcp = if t.tcp_pass_ratio.is_finite() {
+        t.tcp_pass_ratio.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let loss = if t.loss_ratio.is_finite() {
+        t.loss_ratio.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let burst = if t.mean_burst_len.is_finite() {
+        t.mean_burst_len.max(0.0)
+    } else {
+        1.0
+    };
+    let infl = if t.rtt_inflation.is_finite() {
+        t.rtt_inflation.max(1.0)
+    } else {
+        1.0
+    };
 
     if udp < 0.15 && tcp < 0.15 {
         return VanguardRegime::NearBlackout;
@@ -195,10 +226,22 @@ impl ContextualArm {
     }
 
     pub fn context_vec(t: &TelemetrySnapshot) -> [f64; 6] {
-        let h = if t.hour_utc.is_finite() { t.hour_utc.rem_euclid(24.0) } else { 12.0 };
+        let h = if t.hour_utc.is_finite() {
+            t.hour_utc.rem_euclid(24.0)
+        } else {
+            12.0
+        };
         let rad = 2.0 * std::f64::consts::PI * (h / 24.0);
-        let udp = if t.udp_pass_ratio.is_finite() { t.udp_pass_ratio.clamp(0.0, 1.0) } else { 1.0 };
-        let loss = if t.loss_ratio.is_finite() { t.loss_ratio.clamp(0.0, 1.0) } else { 0.0 };
+        let udp = if t.udp_pass_ratio.is_finite() {
+            t.udp_pass_ratio.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let loss = if t.loss_ratio.is_finite() {
+            t.loss_ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let infl = if t.rtt_inflation.is_finite() {
             (t.rtt_inflation - 1.0).clamp(0.0, 4.0) / 4.0
         } else {
@@ -220,7 +263,9 @@ impl ContextualArm {
             linear += self.weights[i] * ctx[i];
         }
         let base = (self.discounted_reward / self.visits.max(1.0)).clamp(0.0, 1.0);
-        let explore = (1.5 * total_visits.max(2.0).ln() / self.visits.max(1.0)).sqrt().min(0.45);
+        let explore = (1.5 * total_visits.max(2.0).ln() / self.visits.max(1.0))
+            .sqrt()
+            .min(0.45);
         (base + 0.35 * linear.tanh() + explore).clamp(0.0, 2.0)
     }
 
@@ -254,12 +299,28 @@ pub struct MiniGoodputProbe {
 
 impl MiniGoodputProbe {
     pub fn score(&self) -> f64 {
-        let rtt = if self.rtt_ms.is_finite() { self.rtt_ms.clamp(5.0, 10_000.0) } else { 5000.0 };
-        let gp = if self.goodput_kbps.is_finite() { self.goodput_kbps.max(0.0) } else { 0.0 };
-        let loss = if self.burst_loss.is_finite() { self.burst_loss.clamp(0.0, 1.0) } else { 1.0 };
+        let rtt = if self.rtt_ms.is_finite() {
+            self.rtt_ms.clamp(5.0, 10_000.0)
+        } else {
+            5000.0
+        };
+        let gp = if self.goodput_kbps.is_finite() {
+            self.goodput_kbps.max(0.0)
+        } else {
+            0.0
+        };
+        let loss = if self.burst_loss.is_finite() {
+            self.burst_loss.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let gp_norm = (gp / 2000.0).min(4.0);
         let latency_factor = 100.0 / (rtt * (1.0 + 3.0 * loss));
-        let ortho_bonus = if self.orthogonal_to_failed_family { 0.65 } else { 0.0 };
+        let ortho_bonus = if self.orthogonal_to_failed_family {
+            0.65
+        } else {
+            0.0
+        };
         (gp_norm * 1.4 + latency_factor + ortho_bonus - 2.0 * loss).max(0.0)
     }
 }
@@ -337,7 +398,13 @@ impl VanguardCore {
         None
     }
 
-    pub fn observe_outcome(&mut self, carrier: &str, snap: &TelemetrySnapshot, reward: f64, now: u64) {
+    pub fn observe_outcome(
+        &mut self,
+        carrier: &str,
+        snap: &TelemetrySnapshot,
+        reward: f64,
+        now: u64,
+    ) {
         // Freeze normal carriers in blackout to avoid memory poisoning, but still let DNS survival
         // carriers learn whether DNS punched through the blackout.
         if self.is_blackout_frozen() && !matches!(carrier, "badsaba" | "beacon" | "siphon") {
@@ -382,13 +449,27 @@ impl VanguardCore {
             "vanguard: regime={} arms={} frozen={} top={}",
             self.regime.as_str(),
             self.arms.len(),
-            if self.is_blackout_frozen() { "yes" } else { "no" },
-            self.regime.carrier_priority().iter().take(3).copied().collect::<Vec<_>>().join(",")
+            if self.is_blackout_frozen() {
+                "yes"
+            } else {
+                "no"
+            },
+            self.regime
+                .carrier_priority()
+                .iter()
+                .take(3)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(",")
         )
     }
 
     pub fn to_text(&self) -> String {
-        let mut o = format!("regime {} {}\n", self.regime.code(), self.last_transition_ts);
+        let mut o = format!(
+            "regime {} {}\n",
+            self.regime.code(),
+            self.last_transition_ts
+        );
         for (name, a) in &self.arms {
             o.push_str(&format!(
                 "arm {} {:.4} {:.4} {} {:.4} {:.4} {:.4} {:.4} {:.4} {:.4}\n",
@@ -453,7 +534,11 @@ mod tests {
     fn regime_fsm_escalates_blackout_immediately_and_debounces_relax() {
         let mut core = VanguardCore::new();
         assert_eq!(core.regime(), VanguardRegime::Normal);
-        let blackout = TelemetrySnapshot { udp_pass_ratio: 0.05, tcp_pass_ratio: 0.05, ..Default::default() };
+        let blackout = TelemetrySnapshot {
+            udp_pass_ratio: 0.05,
+            tcp_pass_ratio: 0.05,
+            ..Default::default()
+        };
         assert!(core.observe_tick(&blackout, 100).is_some());
         assert_eq!(core.regime(), VanguardRegime::NearBlackout);
         assert!(core.is_blackout_frozen());
@@ -473,12 +558,18 @@ mod tests {
         let before_normal = core.arms.get("sbsx").map(|a| a.visits).unwrap_or(0.0);
         core.observe_outcome("sbsx", &snap, 1.0, 100);
         let after_normal = core.arms.get("sbsx").map(|a| a.visits).unwrap_or(0.0);
-        assert_eq!(before_normal, after_normal, "global blackout must not poison ordinary carrier learning");
+        assert_eq!(
+            before_normal, after_normal,
+            "global blackout must not poison ordinary carrier learning"
+        );
         // survival carriers still receive samples
         core.observe_outcome("badsaba", &snap, 0.8, 100);
         assert!(core.arms.contains_key("badsaba"));
         core.observe_outcome("peygham", &snap, 0.8, 100);
-        assert!(!core.arms.contains_key("peygham"), "ordinary survival-priority carriers don't learn in global blackout");
+        assert!(
+            !core.arms.contains_key("peygham"),
+            "ordinary survival-priority carriers don't learn in global blackout"
+        );
     }
 
     #[test]
@@ -500,7 +591,11 @@ mod tests {
         }
         assert!(core.carrier_bonus("sangar") > core.carrier_bonus("udp"));
 
-        let bo = TelemetrySnapshot { udp_pass_ratio: 0.0, tcp_pass_ratio: 0.0, ..Default::default() };
+        let bo = TelemetrySnapshot {
+            udp_pass_ratio: 0.0,
+            tcp_pass_ratio: 0.0,
+            ..Default::default()
+        };
         core.observe_tick(&bo, 500);
         let before = core.to_text();
         core.observe_outcome("sangar", &bo, 0.0, 510);
@@ -509,15 +604,28 @@ mod tests {
 
     #[test]
     fn mini_goodput_probe_defeats_fast_ping_throttle_trap() {
-        let throttled = MiniGoodputProbe { rtt_ms: 35.0, goodput_kbps: 24.0, burst_loss: 0.25, orthogonal_to_failed_family: false };
-        let healthy = MiniGoodputProbe { rtt_ms: 95.0, goodput_kbps: 4500.0, burst_loss: 0.01, orthogonal_to_failed_family: true };
+        let throttled = MiniGoodputProbe {
+            rtt_ms: 35.0,
+            goodput_kbps: 24.0,
+            burst_loss: 0.25,
+            orthogonal_to_failed_family: false,
+        };
+        let healthy = MiniGoodputProbe {
+            rtt_ms: 95.0,
+            goodput_kbps: 4500.0,
+            burst_loss: 0.01,
+            orthogonal_to_failed_family: true,
+        };
         assert!(healthy.score() > throttled.score());
     }
 
     #[test]
     fn vanguard_text_persistence_roundtrip() {
         let mut core = VanguardCore::new();
-        let snap = TelemetrySnapshot { burn_safe_secs: Some(120), ..Default::default() };
+        let snap = TelemetrySnapshot {
+            burn_safe_secs: Some(120),
+            ..Default::default()
+        };
         core.observe_tick(&snap, 1000);
         core.observe_tick(&snap, 1010);
         core.observe_outcome("sangar", &snap, 0.9, 1020);
@@ -527,7 +635,10 @@ mod tests {
     }
     #[test]
     fn frozen_after_handshake_classifies_as_flow_guillotine() {
-        let snap = TelemetrySnapshot { frozen_after_handshake: true, ..Default::default() };
+        let snap = TelemetrySnapshot {
+            frozen_after_handshake: true,
+            ..Default::default()
+        };
         assert_eq!(classify_raw(&snap), VanguardRegime::FlowGuillotine);
         let mut core = VanguardCore::new();
         core.observe_tick(&snap, 100);

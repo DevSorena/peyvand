@@ -65,7 +65,8 @@ pub fn open(pass: &str, blob: &[u8], rounds: u32) -> Result<Vec<u8>> {
     let key = pbkdf2(pass.as_bytes(), &blob[4..20], rounds);
     let mut nonce = [0u8; 12];
     nonce.copy_from_slice(&blob[20..32]);
-    aes256_gcm_decrypt(&key, &nonce, &blob[32..]).context("wrong passphrase or the backup file is damaged")
+    aes256_gcm_decrypt(&key, &nonce, &blob[32..])
+        .context("wrong passphrase or the backup file is damaged")
 }
 
 /// A tar member name is safe only when it stays inside the restore directory.
@@ -75,7 +76,10 @@ pub fn safe_member(name: &str) -> bool {
 }
 
 fn tar_create(sources: &[String]) -> Result<Vec<u8>> {
-    let existing: Vec<&String> = sources.iter().filter(|s| std::path::Path::new(s.as_str()).exists()).collect();
+    let existing: Vec<&String> = sources
+        .iter()
+        .filter(|s| std::path::Path::new(s.as_str()).exists())
+        .collect();
     if existing.is_empty() {
         bail!("none of the backup sources exist: {}", sources.join(", "));
     }
@@ -168,7 +172,11 @@ pub fn list(dir: &str) -> Vec<(String, u64, u64)> {
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().to_string();
-            let ts = n.strip_prefix("peyvand-backup-")?.strip_suffix(".enc")?.parse().ok()?;
+            let ts = n
+                .strip_prefix("peyvand-backup-")?
+                .strip_suffix(".enc")?
+                .parse()
+                .ok()?;
             Some((n, e.metadata().ok()?.len(), ts))
         })
         .collect();
@@ -207,7 +215,10 @@ pub fn restore(file: &str, pass: &str, dest: &str, rounds: u32) -> Result<Vec<St
     let out = c.wait_with_output()?;
     let _ = w.join();
     if !out.status.success() {
-        bail!("tar extract failed: {}", String::from_utf8_lossy(&out.stderr));
+        bail!(
+            "tar extract failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     Ok(names)
 }
@@ -223,9 +234,18 @@ mod tests {
         // PBKDF2-HMAC-SHA256, P="password", S="salt", c=1 (widely published vector)
         let k = pbkdf2(b"password", b"salt", 1);
         let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b");
-        let k2: String = pbkdf2(b"password", b"salt", 2).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(k2, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43");
+        assert_eq!(
+            hex,
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        let k2: String = pbkdf2(b"password", b"salt", 2)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            k2,
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
     }
 
     #[test]
@@ -236,19 +256,31 @@ mod tests {
         let mut bad = blob.clone();
         let n = bad.len();
         bad[n - 20] ^= 1;
-        assert!(open("correct horse", &bad, R).is_err(), "tampering is detected");
+        assert!(
+            open("correct horse", &bad, R).is_err(),
+            "tampering is detected"
+        );
         assert!(open("correct horse", b"junk", R).is_err());
     }
 
     #[test]
     fn member_paths() {
         assert!(safe_member("etc/peyvand/a.json") && safe_member("./x"));
-        assert!(!safe_member("/etc/passwd") && !safe_member("../x") && !safe_member("a/../../x") && !safe_member(""));
+        assert!(
+            !safe_member("/etc/passwd")
+                && !safe_member("../x")
+                && !safe_member("a/../../x")
+                && !safe_member("")
+        );
     }
 
     #[test]
     fn full_cycle_rotation_and_malicious_archive() {
-        let base = format!("{}/khb-{}", std::env::temp_dir().display(), std::process::id());
+        let base = format!(
+            "{}/khb-{}",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
         let src = format!("{base}/src/etc");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(format!("{src}/settings.json"), b"[1,2,3]").unwrap();

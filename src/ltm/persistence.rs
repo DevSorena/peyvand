@@ -57,15 +57,20 @@ pub fn load_tunnels() -> Vec<SavedTunnel> {
             remote: get_str(&obj, "remote").unwrap_or_default(),
             my_ip: get_str(&obj, "my_ip").unwrap_or_default(),
             peer_ip: get_str(&obj, "peer_ip").unwrap_or_default(),
-            mtu: get_str(&obj, "mtu").and_then(|s| s.parse().ok()).unwrap_or(1400),
-            wg_peer_pubkey: get_str(&obj, "wg_peer_pubkey").filter(|s| !s.is_empty() && s != "null"),
-            port: get_str(&obj, "port").and_then(|s| {
-                if s == "null" {
-                    None
-                } else {
-                    s.parse().ok()
-                }
-            }),
+            mtu: get_str(&obj, "mtu")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1400),
+            wg_peer_pubkey: get_str(&obj, "wg_peer_pubkey")
+                .filter(|s| !s.is_empty() && s != "null"),
+            port: get_str(&obj, "port").and_then(
+                |s| {
+                    if s == "null" {
+                        None
+                    } else {
+                        s.parse().ok()
+                    }
+                },
+            ),
         });
     }
     out
@@ -87,7 +92,10 @@ pub fn save_tunnels(list: &[SavedTunnel]) -> Result<()> {
     }
     // Atomic (temp file + rename): a power cut mid-write used to truncate tunnels.json and lose
     // every saved tunnel at the next boot.
-    crate::hjson::write_atomic(&tunnels_file().to_string_lossy(), format!("[{}]", parts.join(",")).as_bytes())
+    crate::hjson::write_atomic(
+        &tunnels_file().to_string_lossy(),
+        format!("[{}]", parts.join(",")).as_bytes(),
+    )
 }
 
 pub fn add_tunnel(t: SavedTunnel) -> Result<()> {
@@ -107,7 +115,17 @@ pub fn restore_all() -> Result<()> {
         println!("[*] Restoring {} ({})", t.dev, t.proto);
         let mut last = None;
         for attempt in 1..=5 {
-            match TunnelDriver::setup(&t.proto, &t.dev, &t.local, &t.remote, &t.my_ip, &t.peer_ip, t.mtu, t.port, t.wg_peer_pubkey.as_deref()) {
+            match TunnelDriver::setup(
+                &t.proto,
+                &t.dev,
+                &t.local,
+                &t.remote,
+                &t.my_ip,
+                &t.peer_ip,
+                t.mtu,
+                t.port,
+                t.wg_peer_pubkey.as_deref(),
+            ) {
                 Ok(()) => {
                     last = None;
                     break;

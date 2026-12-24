@@ -52,7 +52,10 @@ impl LbMode {
             "sticky" => Ok(LbMode::Sticky),
             "latency" => Ok(LbMode::Latency),
             "least" | "leastconn" => Ok(LbMode::Least),
-            other => bail!("invalid LB mode '{other}' (expected {})", LB_MODES.join(", ")),
+            other => bail!(
+                "invalid LB mode '{other}' (expected {})",
+                LB_MODES.join(", ")
+            ),
         }
     }
 }
@@ -235,21 +238,34 @@ impl LbPoolRuntime {
                 Some(healthy[idx].clone())
             }
             LbMode::Latency => {
-                let best = healthy
-                    .iter()
-                    .min_by(|a, b| {
-                        let la = if a.latency_ms <= 0.0 { 9999.0 } else { a.latency_ms };
-                        let lb = if b.latency_ms <= 0.0 { 9999.0 } else { b.latency_ms };
-                        la.total_cmp(&lb)
-                    })
-                    .unwrap();
-                let mut lw = self.latency_winner.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(best) = healthy.iter().min_by(|a, b| {
+                    let la = if a.latency_ms <= 0.0 {
+                        9999.0
+                    } else {
+                        a.latency_ms
+                    };
+                    let lb = if b.latency_ms <= 0.0 {
+                        9999.0
+                    } else {
+                        b.latency_ms
+                    };
+                    la.total_cmp(&lb)
+                }) else {
+                    return None;
+                };
+                let mut lw = self
+                    .latency_winner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 match lw.0 {
                     Some(cur_id) if healthy.iter().any(|t| t.link_id == cur_id) => {
                         if cur_id == best.link_id {
                             lw.1 = None;
                             lw.2 = 0;
-                            healthy.iter().find(|t| t.link_id == cur_id).map(|t| (*t).clone())
+                            healthy
+                                .iter()
+                                .find(|t| t.link_id == cur_id)
+                                .map(|t| (*t).clone())
                         } else {
                             if lw.1 == Some(best.link_id) {
                                 lw.2 += 1;
@@ -263,7 +279,10 @@ impl LbPoolRuntime {
                                 lw.2 = 0;
                                 Some((*best).clone())
                             } else {
-                                healthy.iter().find(|t| t.link_id == cur_id).map(|t| (*t).clone())
+                                healthy
+                                    .iter()
+                                    .find(|t| t.link_id == cur_id)
+                                    .map(|t| (*t).clone())
                             }
                         }
                     }
@@ -308,7 +327,8 @@ impl LbPoolRuntime {
                     };
                     tried.push(target.link_id);
                     pool.inc_conns(target.link_id, 1);
-                    let res = timeout(Duration::from_secs(4), TcpStream::connect(&target.addr)).await;
+                    let res =
+                        timeout(Duration::from_secs(4), TcpStream::connect(&target.addr)).await;
                     match res {
                         Ok(Ok(backend)) => {
                             pool.update_member_health(target.link_id, true, 0.0);
@@ -592,8 +612,24 @@ mod tests {
         assert!(bh.contains("bind_addr = \"127.10.1.3:3080\""));
 
         let targets = vec![
-            LbTarget { link_id: 1, addr: "127.0.0.1:1".into(), weight: 3, priority: 0, healthy: true, latency_ms: 80.0, active_conns: 5 },
-            LbTarget { link_id: 2, addr: "127.0.0.1:2".into(), weight: 1, priority: 1, healthy: true, latency_ms: 20.0, active_conns: 1 },
+            LbTarget {
+                link_id: 1,
+                addr: "127.0.0.1:1".into(),
+                weight: 3,
+                priority: 0,
+                healthy: true,
+                latency_ms: 80.0,
+                active_conns: 5,
+            },
+            LbTarget {
+                link_id: 2,
+                addr: "127.0.0.1:2".into(),
+                weight: 1,
+                priority: 1,
+                healthy: true,
+                latency_ms: 20.0,
+                active_conns: 1,
+            },
         ];
         let fail_pool = LbPoolRuntime::new(443, "tcp", LbMode::Failover, targets.clone()).unwrap();
         assert_eq!(fail_pool.pick(None).unwrap().link_id, 1);
@@ -611,8 +647,16 @@ mod tests {
 
         // Weighted DNS rotation: hub-a weight 3, hub-b weight 1
         let groups = vec![
-            DnsGroup { hub_id: "hub-a".into(), weight: 3, ips: vec!["198.51.100.1".into()] },
-            DnsGroup { hub_id: "hub-b".into(), weight: 1, ips: vec!["198.51.100.2".into()] },
+            DnsGroup {
+                hub_id: "hub-a".into(),
+                weight: 3,
+                ips: vec!["198.51.100.1".into()],
+            },
+            DnsGroup {
+                hub_id: "hub-b".into(),
+                weight: 1,
+                ips: vec!["198.51.100.2".into()],
+            },
         ];
         assert_eq!(dns_rotate(&groups, 0), vec!["198.51.100.1"]);
         assert_eq!(dns_rotate(&groups, 2), vec!["198.51.100.1"]);

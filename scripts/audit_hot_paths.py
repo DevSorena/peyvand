@@ -15,7 +15,8 @@ reports, per file, constructs that can panic on attacker-influenced data:
 
 It is a TRIAGE tool (false positives expected), not a proof. Usage:
     python3 scripts/audit_hot_paths.py [--top N] [--file src/x.rs] [--json]
-Exit code is always 0.
+Exit code is 0 unless --max-panic-sites N is given and production
+unwrap+expect+panic sites exceed N (CI ratchet: the count may only shrink).
 """
 import json
 import os
@@ -130,7 +131,7 @@ def scan_file(path: str):
 
 
 def main():
-    top, only, as_json = 25, None, False
+    top, only, as_json, max_panic_sites = 25, None, False, None
     a = sys.argv[1:]
     while a:
         x = a.pop(0)
@@ -140,6 +141,8 @@ def main():
             only = a.pop(0)
         elif x == "--json":
             as_json = True
+        elif x == "--max-panic-sites":
+            max_panic_sites = int(a.pop(0))
     files = []
     for dp, _, fn in os.walk(SRC):
         for f in fn:
@@ -171,6 +174,13 @@ def main():
         for k, v in rows[0][2].items():
             if v:
                 print(k, v)
+    if max_panic_sites is not None:
+        sites = tot["unwrap"] + tot["expect"] + tot["panic"]
+        print(f"panic sites (unwrap+expect+panic): {sites} (ratchet max {max_panic_sites})")
+        if sites > max_panic_sites:
+            print("FAIL: new production panic site(s); convert to a graceful error "
+                  "or, if provably safe, lower the ratchet only with justification.")
+            sys.exit(1)
 
 
 if __name__ == "__main__":

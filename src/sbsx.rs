@@ -73,7 +73,11 @@ const CTRL_PING: u8 = 0x05;
 #[inline]
 fn next_burst_id(id: u32) -> u32 {
     let n = id.wrapping_add(1) & BURST_MASK;
-    if n == 0 { 1 } else { n }
+    if n == 0 {
+        1
+    } else {
+        n
+    }
 }
 
 /// Signed distance `(a - b)` in 24-bit modular arithmetic, range `[-2^23, 2^23 - 1]`.
@@ -221,7 +225,11 @@ pub fn update_intelligence_hints(loss_pm: u16, rtt_ms: f64, censor_pressure: f64
         SbsxProfile::WispBrutal
     };
     // Anti-flap: getting more hostile is applied at once, relaxing needs several calm updates.
-    let (code, streak) = profile_hysteresis(INTEL_HINT_PROFILE.load(Relaxed), prof.to_code(), INTEL_RELAX_STREAK.load(Relaxed));
+    let (code, streak) = profile_hysteresis(
+        INTEL_HINT_PROFILE.load(Relaxed),
+        prof.to_code(),
+        INTEL_RELAX_STREAK.load(Relaxed),
+    );
     INTEL_RELAX_STREAK.store(streak, Relaxed);
     INTEL_HINT_PROFILE.store(code, Relaxed);
     stats::SBSX_PROFILE_ACTIVE.store(code as i64, Relaxed);
@@ -373,7 +381,11 @@ impl Gf256 {
                 mul_table[a][b] = exp[la + log[b] as usize];
             }
         }
-        Self { exp, log, mul_table }
+        Self {
+            exp,
+            log,
+            mul_table,
+        }
     }
 
     #[inline]
@@ -457,11 +469,7 @@ impl CauchyRsCodec {
 
     /// Recovers all `data_k` data shards in-place given at least `data_k` present shards
     /// out of `data_k + parity_m`.
-    pub fn recover(
-        shards: &mut [Option<Vec<u8>>],
-        data_k: usize,
-        parity_m: usize,
-    ) -> Result<()> {
+    pub fn recover(shards: &mut [Option<Vec<u8>>], data_k: usize, parity_m: usize) -> Result<()> {
         if data_k == 0 || shards.len() < data_k + parity_m {
             bail!("sbsx fec: invalid shard array dimensions");
         }
@@ -476,7 +484,11 @@ impl CauchyRsCodec {
             .take(data_k)
             .collect();
         if present.len() < data_k {
-            bail!("sbsx fec: insufficient shards ({}/{})", present.len(), data_k);
+            bail!(
+                "sbsx fec: insufficient shards ({}/{})",
+                present.len(),
+                data_k
+            );
         }
 
         let shard_len = present
@@ -687,11 +699,23 @@ fn derive_meta_mask(key: &[u8], salt: &[u8; 4], sid: u16) -> [u8; 8] {
 }
 
 /// SHA256-CTR keystream XOR (Encrypt-then-MAC provides IND-CPA + INT-CTXT with zero new crates).
-fn xor_keystream(key: &[u8], salt: &[u8; 4], sid: u16, burst_id: u32, shard_idx: u8, buf: &mut [u8]) {
+fn xor_keystream(
+    key: &[u8],
+    salt: &[u8; 4],
+    sid: u16,
+    burst_id: u32,
+    shard_idx: u8,
+    buf: &mut [u8],
+) {
     let seed = hmac_block(
         key,
         b"peyvand/sbsx/enc/v1",
-        &[salt, &sid.to_be_bytes(), &burst_id.to_be_bytes(), &[shard_idx]],
+        &[
+            salt,
+            &sid.to_be_bytes(),
+            &burst_id.to_be_bytes(),
+            &[shard_idx],
+        ],
     );
     let mut ctr: u32 = 0;
     for chunk in buf.chunks_mut(32) {
@@ -809,7 +833,6 @@ pub fn open_frame(key: &[u8], raw: &[u8]) -> Option<(SbsxHeader, Vec<u8>)> {
     ))
 }
 
-
 const SBSX_CLOAK_PREFIX_LEN: usize = 12;
 
 fn sbsx_cloak_enabled() -> bool {
@@ -828,7 +851,8 @@ fn sbsx_cloak_enabled() -> bool {
 pub fn seal_wire(key: &[u8], hdr: &SbsxHeader, plaintext: &[u8], pad_max: usize) -> Vec<u8> {
     let morphed = crate::morph::wrap_frame(key, seal_frame(key, hdr, plaintext, pad_max));
     if sbsx_cloak_enabled() {
-        let salt_u64 = ((hdr.session_id as u64) << 32) ^ (hdr.burst_id as u64) ^ (hdr.shard_idx as u64);
+        let salt_u64 =
+            ((hdr.session_id as u64) << 32) ^ (hdr.burst_id as u64) ^ (hdr.shard_idx as u64);
         crate::entropy_guard::with_cover_prefix(key, salt_u64, SBSX_CLOAK_PREFIX_LEN, &morphed)
     } else {
         morphed
@@ -837,22 +861,29 @@ pub fn seal_wire(key: &[u8], hdr: &SbsxHeader, plaintext: &[u8], pad_max: usize)
 
 /// Which form the last successfully opened datagram had. A peer that morphs keeps morphing, so
 /// the common case needs one MAC check instead of a failed plain attempt followed by the real one.
-static LAST_OPEN_WAS_MORPH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_OPEN_WAS_MORPH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// `open_frame` that also understands MORPH datagrams. Both forms are always accepted, whatever
 /// this side's own `PEYVAND_MORPH` is, so either side can be upgraded or switched on first; only
 /// the order of the two attempts follows what worked last (a heuristic, never a correctness issue).
 /// Per-session `open_wire` variant avoiding global hint contention on multi-client Exits
 /// where some peers enable MORPH and others send plain SBS-X frames.
-pub fn open_wire_with_hint(key: &[u8], raw: &[u8], morph_hint: &mut bool) -> Option<(SbsxHeader, Vec<u8>)> {
+pub fn open_wire_with_hint(
+    key: &[u8],
+    raw: &[u8],
+    morph_hint: &mut bool,
+) -> Option<(SbsxHeader, Vec<u8>)> {
     // Transparently unwrap optional 12-byte printable entropy-guard cover prefix if present
     if raw.len() > SBSX_CLOAK_PREFIX_LEN
-        && raw[..SBSX_CLOAK_PREFIX_LEN].iter().all(|&b| (0x20..=0x7E).contains(&b))
+        && raw[..SBSX_CLOAK_PREFIX_LEN]
+            .iter()
+            .all(|&b| (0x20..=0x7E).contains(&b))
     {
         let stripped = &raw[SBSX_CLOAK_PREFIX_LEN..];
-        if let Some(r) = open_frame(key, stripped)
-            .or_else(|| crate::morph::unwrap(key, stripped).and_then(|inner| open_frame(key, inner)))
-        {
+        if let Some(r) = open_frame(key, stripped).or_else(|| {
+            crate::morph::unwrap(key, stripped).and_then(|inner| open_frame(key, inner))
+        }) {
             return Some(r);
         }
     }
@@ -1169,8 +1200,8 @@ impl RadioPaceController {
         }
 
         if queue_delay > self.min_rtt_ms * 0.55 {
-            self.pacing_gap = (self.pacing_gap + Duration::from_millis(4))
-                .min(Duration::from_millis(200));
+            self.pacing_gap =
+                (self.pacing_gap + Duration::from_millis(4)).min(Duration::from_millis(200));
         } else if queue_delay < self.min_rtt_ms * 0.20 {
             let floor = match self.profile {
                 SbsxProfile::RfHalfDuplex => Duration::from_millis(70),
@@ -1371,7 +1402,8 @@ pub fn chaff_count(pressure_milli: u16) -> u8 {
 async fn send_preflight_junk(sock: &UdpSocket, peer: SocketAddr, count: u8) {
     for _ in 0..count {
         // With MORPH on, junk uses the same size grid as real traffic instead of its own distribution.
-        let len = crate::morph::random_grid_size().unwrap_or(28 + (rand_bytes::<1>()[0] as usize % 96));
+        let len =
+            crate::morph::random_grid_size().unwrap_or(28 + (rand_bytes::<1>()[0] as usize % 96));
         let mut junk = vec![0u8; len];
         let _ = getrandom::getrandom(&mut junk);
         let _ = sock.send_to(&junk, peer).await;
@@ -1895,13 +1927,21 @@ pub async fn connect(addr: &str, key: &[u8], connect_timeout: Duration) -> Resul
         .await?
         .next()
         .context("sbsx: DNS lookup failed for primary")?;
-    let bind1 = if primary_target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind1 = if primary_target.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let primary_sock = Arc::new(UdpSocket::bind(bind1).await?);
     tune_udp_socket(&primary_sock);
 
     let secondary: Option<(Arc<UdpSocket>, SocketAddr)> = if let Some(sec_s) = secondary_str {
         if let Some(sec_target) = tokio::net::lookup_host(sec_s).await?.next() {
-            let bind2 = if sec_target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+            let bind2 = if sec_target.is_ipv6() {
+                "[::]:0"
+            } else {
+                "0.0.0.0:0"
+            };
             let s2 = Arc::new(UdpSocket::bind(bind2).await?);
             tune_udp_socket(&s2);
             Some((s2, sec_target))
@@ -1914,7 +1954,9 @@ pub async fn connect(addr: &str, key: &[u8], connect_timeout: Duration) -> Resul
 
     let session_id = {
         let mut id = u16::from_be_bytes(rand_bytes::<2>());
-        if id == 0 { id = 1; }
+        if id == 0 {
+            id = 1;
+        }
         id
     };
     let key_vec = key.to_vec();
@@ -2107,7 +2149,9 @@ impl SbsxCarrierListener {
                             flags: flags::IS_CTRL | flags::SYN | flags::FIN_OR_ACK,
                             payload_len: 1,
                         };
-                        let _ = sock.send_to(&seal_wire(&key, &sa_hdr, &[CTRL_SYN_ACK], 16), src).await;
+                        let _ = sock
+                            .send_to(&seal_wire(&key, &sa_hdr, &[CTRL_SYN_ACK], 16), src)
+                            .await;
                     } else {
                         let _ = s_tx.try_send((hdr, payload, src));
                     }
@@ -2139,7 +2183,9 @@ impl SbsxCarrierListener {
                     flags: flags::IS_CTRL | flags::SYN | flags::FIN_OR_ACK,
                     payload_len: 1,
                 };
-                let _ = sock.send_to(&seal_wire(&key, &sa_hdr, &[CTRL_SYN_ACK], 16), src).await;
+                let _ = sock
+                    .send_to(&seal_wire(&key, &sa_hdr, &[CTRL_SYN_ACK], 16), src)
+                    .await;
 
                 let (s_tx, s_rx) = mpsc::channel::<(SbsxHeader, Vec<u8>, SocketAddr)>(256);
                 sessions
@@ -2157,7 +2203,10 @@ impl SbsxCarrierListener {
                     None,
                     s_rx,
                     Some(Box::new(move || {
-                        sessions_rm.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                        sessions_rm
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&sid);
                     })),
                 );
                 if tx_acc.send((stream, src)).await.is_err() {
@@ -2166,7 +2215,9 @@ impl SbsxCarrierListener {
             }
         });
 
-        Ok(Self { rx_accepted: rx_acc })
+        Ok(Self {
+            rx_accepted: rx_acc,
+        })
     }
 
     pub async fn accept(&mut self) -> Option<(BoxRw, SocketAddr)> {
@@ -2178,8 +2229,16 @@ impl SbsxCarrierListener {
 /// mean burst length so bursts survive fades without fixed-M guesswork.
 pub fn adaptive_sbsx_parity(k: usize, loss: f64, mean_burst_len: f64, max_m: usize) -> usize {
     let k = k.max(1);
-    let loss = if loss.is_finite() { loss.clamp(0.0, 0.75) } else { 0.30 };
-    let burst = if mean_burst_len.is_finite() { mean_burst_len.clamp(1.0, 12.0) } else { 1.0 };
+    let loss = if loss.is_finite() {
+        loss.clamp(0.0, 0.75)
+    } else {
+        0.30
+    };
+    let burst = if mean_burst_len.is_finite() {
+        mean_burst_len.clamp(1.0, 12.0)
+    } else {
+        1.0
+    };
     let expected_lost = (k as f64) * loss / (1.0 - loss).max(0.25);
     let sigma_margin = ((k as f64) * loss * (1.0 - loss)).sqrt() * 2.0;
     let burst_margin = if loss > 0.02 { burst * 0.65 } else { 0.0 };
@@ -2198,9 +2257,7 @@ mod tests {
 
     #[test]
     fn cauchy_rs_recovers_arbitrary_multi_shard_loss() {
-        let data: Vec<Vec<u8>> = (0..6)
-            .map(|i| vec![(i * 37 + 11) as u8; 128])
-            .collect();
+        let data: Vec<Vec<u8>> = (0..6).map(|i| vec![(i * 37 + 11) as u8; 128]).collect();
         let parity = CauchyRsCodec::encode_parity(&data, 3);
         assert_eq!(parity.len(), 3);
 
@@ -2307,7 +2364,9 @@ mod tests {
         let addr = tmp.local_addr().unwrap();
         drop(tmp);
 
-        let mut listener = SbsxCarrierListener::bind(&addr.to_string(), key.clone()).await.unwrap();
+        let mut listener = SbsxCarrierListener::bind(&addr.to_string(), key.clone())
+            .await
+            .unwrap();
         let srv = tokio::spawn(async move {
             let (mut s, _) = listener.accept().await.unwrap();
             let mut buf = vec![0u8; 4096];
@@ -2316,7 +2375,9 @@ mod tests {
             s.shutdown().await.unwrap();
         });
 
-        let mut cli = connect(&addr.to_string(), &key, Duration::from_secs(4)).await.unwrap();
+        let mut cli = connect(&addr.to_string(), &key, Duration::from_secs(4))
+            .await
+            .unwrap();
         let payload: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
         cli.write_all(&payload).await.unwrap();
         let mut echoed = vec![0u8; 4096];
@@ -2346,14 +2407,20 @@ mod morph_wire_tests {
         let plain_frame = seal_frame(key, &hdr, b"hello-morph", 32);
         // a plain datagram opens through the new receive path
         let (h, p) = open_wire(key, &plain_frame).expect("plain frame");
-        assert_eq!((h.session_id, h.burst_id, p.as_slice()), (0x1234, 77, &b"hello-morph"[..]));
+        assert_eq!(
+            (h.session_id, h.burst_id, p.as_slice()),
+            (0x1234, 77, &b"hello-morph"[..])
+        );
         // a morphed datagram (explicit grid, MORPH may be off in this process) opens too
         for fam in crate::morph::Family::ALL {
             let prof = crate::morph::derive_profile(key, 3, fam);
             for r in 0..4u32 {
                 let wire = crate::morph::wrap(key, &plain_frame, &prof, r);
                 let (h, p) = open_wire(key, &wire).expect("morphed frame");
-                assert_eq!((h.session_id, h.burst_id, p.as_slice()), (0x1234, 77, &b"hello-morph"[..]));
+                assert_eq!(
+                    (h.session_id, h.burst_id, p.as_slice()),
+                    (0x1234, 77, &b"hello-morph"[..])
+                );
             }
         }
         // junk of any length is rejected
@@ -2415,7 +2482,11 @@ mod morph_wire_tests {
         let plain = seal_frame(key, &hdr, b"x-alternate", 0);
         let prof = crate::morph::derive_profile(key, 11, crate::morph::Family::Web);
         for i in 0..12u32 {
-            let wire = if i % 3 == 0 { plain.clone() } else { crate::morph::wrap(key, &plain, &prof, i) };
+            let wire = if i % 3 == 0 {
+                plain.clone()
+            } else {
+                crate::morph::wrap(key, &plain, &prof, i)
+            };
             let (h, p) = open_wire(key, &wire).expect("either form must open, in any order");
             assert_eq!((h.session_id, p.as_slice()), (7, &b"x-alternate"[..]));
         }
@@ -2432,9 +2503,23 @@ mod morph_wire_tests {
         assert!(should_escalate_to_rateless(0.05, 3));
 
         let key = b"session-hint-test-key-0123456789";
-        let hdr = SbsxHeader { wire_salt: [1, 2, 3, 4], session_id: 9, burst_id: 2, shard_idx: 0, data_k: 1, parity_m: 0, flags: 0, payload_len: 0 };
+        let hdr = SbsxHeader {
+            wire_salt: [1, 2, 3, 4],
+            session_id: 9,
+            burst_id: 2,
+            shard_idx: 0,
+            data_k: 1,
+            parity_m: 0,
+            flags: 0,
+            payload_len: 0,
+        };
         let plain = seal_frame(key, &hdr, b"dual-peer", 0);
-        let morphed = crate::morph::wrap(key, &plain, &crate::morph::derive_profile(key, 1, crate::morph::Family::Quic), 0);
+        let morphed = crate::morph::wrap(
+            key,
+            &plain,
+            &crate::morph::derive_profile(key, 1, crate::morph::Family::Quic),
+            0,
+        );
         let (mut h_plain, mut h_morph) = (false, false);
         assert!(open_wire_with_hint(key, &plain, &mut h_plain).is_some());
         assert!(!h_plain);

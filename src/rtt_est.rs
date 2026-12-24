@@ -91,7 +91,9 @@ impl RttEstimator {
     /// Duplicate-on-second-path delay, about the 95th percentile of the RTT.
     pub fn hedge_ms(&self) -> u64 {
         match self.srtt {
-            Some(s) => (s + 2.0 * self.rttvar).clamp(self.rto_min / 2.0, self.rto_ms() as f64) as u64,
+            Some(s) => {
+                (s + 2.0 * self.rttvar).clamp(self.rto_min / 2.0, self.rto_ms() as f64) as u64
+            }
             None => self.rto_ms() / 2,
         }
     }
@@ -159,7 +161,10 @@ mod tests {
         }
         let (h, t, r) = (e.hedge_ms(), e.tlp_ms(), e.rto_ms());
         assert!(h <= t && t <= r, "hedge {h} tlp {t} rto {r}");
-        assert!(t as f64 >= e.srtt_ms().unwrap(), "a probe before one full RTT is spurious: {t}");
+        assert!(
+            t as f64 >= e.srtt_ms().unwrap(),
+            "a probe before one full RTT is spurious: {t}"
+        );
         let fresh = RttEstimator::new(20, 10_000);
         assert!(fresh.tlp_ms() <= fresh.rto_ms());
     }

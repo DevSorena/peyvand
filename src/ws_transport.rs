@@ -279,7 +279,9 @@ async fn read_ws_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<(u8, Vec<u8>)>
             }
             v as usize
         }
-        _ => unreachable!(),
+        // len7 is masked to 7 bits, so this is unreachable today; bail instead
+        // of panic=abort if the mask ever changes.
+        _ => bail!("ws frame: invalid length marker {len7}"),
     };
     if payload_len > MAX_WS_FRAME {
         bail!("ws frame exceeds {MAX_WS_FRAME} bytes");
@@ -413,14 +415,9 @@ pub async fn client_upgrade(
     Ok(wrap_ws_stream(stream, true, is_wss))
 }
 
-pub async fn server_upgrade(
-    mut stream: BoxRw,
-    auth_key: &[u8],
-    is_wss: bool,
-) -> Result<BoxRw> {
+pub async fn server_upgrade(mut stream: BoxRw, auth_key: &[u8], is_wss: bool) -> Result<BoxRw> {
     let req = read_http_headers(&mut stream).await?;
-    let ws_key = find_header(&req, "Sec-WebSocket-Key")
-        .context("missing Sec-WebSocket-Key")?;
+    let ws_key = find_header(&req, "Sec-WebSocket-Key").context("missing Sec-WebSocket-Key")?;
     let used_subproto = find_header(&req, "Sec-WebSocket-Protocol").is_some();
     if !auth_key.is_empty() {
         let provided = extract_ws_auth(&req).unwrap_or("");
@@ -450,15 +447,19 @@ pub async fn server_upgrade(
     Ok(wrap_ws_stream(stream, false, is_wss))
 }
 
-pub async fn connect_ws(
-    addr: &str,
-    auth_key: &[u8],
-    connect_timeout: Duration,
-) -> Result<BoxRw> {
+pub async fn connect_ws(addr: &str, auth_key: &[u8], connect_timeout: Duration) -> Result<BoxRw> {
     let clean = addr.strip_prefix("ws://").unwrap_or(addr);
-    let tcp = timeout(connect_timeout, crate::util::connect_race(clean, std::time::Duration::from_millis(250))).await??;
+    let tcp = timeout(
+        connect_timeout,
+        crate::util::connect_race(clean, std::time::Duration::from_millis(250)),
+    )
+    .await??;
     link::tune(&tcp);
-    timeout(connect_timeout, client_upgrade(Box::new(tcp), clean, auth_key, false)).await?
+    timeout(
+        connect_timeout,
+        client_upgrade(Box::new(tcp), clean, auth_key, false),
+    )
+    .await?
 }
 
 pub async fn connect_wss(
@@ -474,7 +475,11 @@ pub async fn connect_wss(
     .await??;
     link::tune(&tcp);
     let tls_stream = timeout(connect_timeout, camo::client(tcp, camo_cfg)).await??;
-    let host_hdr = if camo_cfg.sni.is_empty() { clean } else { crate::camo::first_sni(&camo_cfg.sni) };
+    let host_hdr = if camo_cfg.sni.is_empty() {
+        clean
+    } else {
+        crate::camo::first_sni(&camo_cfg.sni)
+    };
     timeout(
         connect_timeout,
         client_upgrade(tls_stream, host_hdr, &camo_cfg.secret, true),
@@ -491,11 +496,7 @@ pub struct WsCarrierListener {
 }
 
 impl WsCarrierListener {
-    pub async fn bind(
-        listen_addr: &str,
-        auth_key: Vec<u8>,
-        camo: Option<CamoCfg>,
-    ) -> Result<Self> {
+    pub async fn bind(listen_addr: &str, auth_key: Vec<u8>, camo: Option<CamoCfg>) -> Result<Self> {
         let listener = TcpListener::bind(listen_addr).await?;
         Ok(Self {
             listener,
@@ -535,7 +536,10 @@ mod tests {
 
     #[test]
     fn rfc6455_accept_vector_and_base64_roundtrip() {
-        assert_eq!(ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        assert_eq!(
+            ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
         let raw = b"peyvand-tunnel-v0.18";
         let enc = b64url_encode(raw);
         assert_eq!(b64_decode(&enc).unwrap(), raw);
@@ -547,7 +551,9 @@ mod tests {
             for &n in &[0usize, 1, 125, 126, 300, 65535] {
                 let payload: Vec<u8> = (0..n).map(|i| (i % 251) as u8).collect();
                 let mut wire: Vec<u8> = Vec::new();
-                write_ws_frame(&mut wire, 0x02, &payload, mask).await.unwrap();
+                write_ws_frame(&mut wire, 0x02, &payload, mask)
+                    .await
+                    .unwrap();
                 let mut rd: &[u8] = &wire;
                 let (op, got) = read_ws_frame(&mut rd).await.unwrap();
                 assert_eq!((op, got), (0x02, payload), "mask={mask} n={n}");
@@ -562,7 +568,9 @@ mod tests {
         let secret = b"0123456789abcdef".to_vec();
         let sec_s = secret.clone();
         let srv = tokio::spawn(async move {
-            let mut st = server_upgrade(Box::new(s_end), &sec_s, false).await.unwrap();
+            let mut st = server_upgrade(Box::new(s_end), &sec_s, false)
+                .await
+                .unwrap();
             let mut buf = [0u8; 11];
             st.read_exact(&mut buf).await.unwrap();
             assert_eq!(&buf, b"hello-hashe");

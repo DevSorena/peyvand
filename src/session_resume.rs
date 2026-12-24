@@ -662,7 +662,11 @@ impl ResumeDataPlane {
             seg.sends = seg.sends.saturating_add(1);
             return vec![(seg.seq, seg.data.clone())];
         }
-        let Some(seg) = self.unacked.iter_mut().find(|s| !s.sacked && s.last_sent.is_some()) else {
+        let Some(seg) = self
+            .unacked
+            .iter_mut()
+            .find(|s| !s.sacked && s.last_sent.is_some())
+        else {
             return Vec::new();
         };
         seg.last_sent = Some(now);
@@ -1003,7 +1007,10 @@ impl SessionOwner {
     }
 
     pub fn has_unacked(&self) -> bool {
-        self.dataplane.lock().unwrap_or_else(|e| e.into_inner()).has_unacked()
+        self.dataplane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_unacked()
     }
 
     pub fn note_reattach_reject(&self) -> u32 {
@@ -1086,14 +1093,22 @@ impl SessionOwner {
             if due.is_empty() {
                 continue;
             }
-            let tx = this.carrier_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let tx = this
+                .carrier_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let Some(tx) = tx else { continue };
             if tx.is_closed() {
                 this.detach_if_same_sender(&tx);
                 continue;
             }
             let epoch = this.epoch.load(Relaxed);
-            let ack = this.dataplane.lock().unwrap_or_else(|e| e.into_inner()).current_ack();
+            let ack = this
+                .dataplane
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current_ack();
             for (seq, payload) in due {
                 if this.closed.load(Relaxed) {
                     return;
@@ -1229,10 +1244,18 @@ impl SessionOwner {
             if self.closed.load(Relaxed) {
                 bail!("session closed while waiting for carrier");
             }
-            let maybe_tx = self.carrier_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let maybe_tx = self
+                .carrier_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if let Some(tx) = maybe_tx {
                 let epoch = self.epoch.load(Relaxed);
-                let ack = self.dataplane.lock().unwrap_or_else(|e| e.into_inner()).current_ack();
+                let ack = self
+                    .dataplane
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .current_ack();
                 let frame = ResumeFrame::SeqData {
                     session_id: self.session_id,
                     epoch,
@@ -1249,7 +1272,10 @@ impl SessionOwner {
                 if sent {
                     let now = Instant::now();
                     *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = now;
-                    self.dataplane.lock().unwrap_or_else(|e| e.into_inner()).mark_sent(seq, now);
+                    self.dataplane
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .mark_sent(seq, now);
                     return Ok(());
                 }
                 self.detach_if_same_sender(&tx);
@@ -1346,9 +1372,17 @@ impl SessionOwner {
 
                 let mut sent_any = false;
                 loop {
-                    let next_chunk = ow.inbound_queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    let next_chunk = ow
+                        .inbound_queue
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
                     let Some(chunk) = next_chunk else { break };
-                    let maybe_tx = ow.to_socket_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let maybe_tx = ow
+                        .to_socket_tx
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     let Some(tx) = maybe_tx else {
                         ow.close();
                         return;
@@ -1365,7 +1399,11 @@ impl SessionOwner {
                 }
 
                 if sent_any {
-                    let maybe_carrier = ow.carrier_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let maybe_carrier = ow
+                        .carrier_tx
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
                     if let Some(c_tx) = maybe_carrier {
                         let epoch = ow.epoch.load(Relaxed);
                         let ack_f = ow.make_ack_frame(epoch);
@@ -1468,7 +1506,11 @@ impl SessionOwner {
         };
         self.window_notify.notify_waiters();
         *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        let maybe_tx = self.to_socket_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let maybe_tx = self
+            .to_socket_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let Some(tx) = maybe_tx else {
             self.close();
             bail!("local socket closed");
@@ -1479,7 +1521,11 @@ impl SessionOwner {
                 bail!("local socket closed");
             }
         }
-        Ok(self.dataplane.lock().unwrap_or_else(|e| e.into_inner()).current_ack())
+        Ok(self
+            .dataplane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current_ack())
     }
 
     pub fn set_attaching(&self, v: bool) {
@@ -1494,7 +1540,10 @@ impl SessionOwner {
         self.closed.store(true, Relaxed);
         self.detach_carrier();
         *self.to_socket_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.inbound_queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.inbound_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.close_notify.notify_waiters();
         self.inbound_notify.notify_waiters();
         self.reattached_notify.notify_waiters();
@@ -1537,7 +1586,11 @@ impl SessionRegistry {
     }
 
     pub fn get(&self, id: &SessionId) -> Option<Arc<SessionOwner>> {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
     }
 
     pub fn remove(&self, id: &SessionId) -> Option<Arc<SessionOwner>> {
@@ -1548,7 +1601,10 @@ impl SessionRegistry {
     }
 
     pub fn active_count(&self) -> usize {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn detached_sessions(&self) -> Vec<Arc<SessionOwner>> {
@@ -1573,7 +1629,11 @@ impl SessionRegistry {
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let before = map.len();
         map.retain(|_, s| {
-            let idle = s.last_activity.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+            let idle = s
+                .last_activity
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed();
             let detached = s.is_detached();
             if s.closed.load(Relaxed) || (detached && idle > ttl) {
                 s.close();
@@ -1637,7 +1697,9 @@ mod tests {
 
         let existing = Some((token.as_slice(), entry_pub.as_slice(), false));
         let resume = compute_resume_proof(&token, &exit_pub, &sid, 2);
-        assert!(authorize_attach(&exit_pub, &entry_pub, &token, &sid, 2, &resume, existing).unwrap());
+        assert!(
+            authorize_attach(&exit_pub, &entry_pub, &token, &sid, 2, &resume, existing).unwrap()
+        );
 
         let forged = compute_resume_proof(&attacker_token, &exit_pub, &sid, 3);
         assert!(authorize_attach(
@@ -1652,16 +1714,9 @@ mod tests {
         .is_err());
 
         let stolen = compute_resume_proof(&token, &exit_pub, &sid, 3);
-        assert!(authorize_attach(
-            &exit_pub,
-            &other_entry,
-            &token,
-            &sid,
-            3,
-            &stolen,
-            existing
-        )
-        .is_err());
+        assert!(
+            authorize_attach(&exit_pub, &other_entry, &token, &sid, 3, &stolen, existing).is_err()
+        );
 
         assert!(authorize_attach(&exit_pub, &[], &token, &sid, 3, &proof, None).is_err());
         let zero = [0u8; 32];
@@ -1755,7 +1810,7 @@ mod tests {
         }
         let base = dp.base_rto();
         assert!(base >= Duration::from_millis(200)); // floor
-        // With sends=1, due threshold is base; age just below base → not due.
+                                                     // With sends=1, due threshold is base; age just below base → not due.
         let s = dp.stage_outbound(b"b".to_vec()).unwrap();
         let almost = base.saturating_sub(Duration::from_millis(30));
         if let Some(seg) = dp.unacked.iter_mut().find(|se| se.seq == s) {
@@ -1913,7 +1968,10 @@ mod tests {
                     .unwrap(),
             );
         }
-        assert_eq!(got, vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
+        assert_eq!(
+            got,
+            vec![b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+        );
         sender.close();
         receiver.close();
     }
@@ -1941,7 +1999,11 @@ mod tests {
             other => panic!("expected SeqData, got {other:?}"),
         }
         // Frame never reached the peer. Age it so the RTO fires on the next tick.
-        sender.dataplane.lock().unwrap_or_else(|e| e.into_inner()).test_backdate_unacked(Duration::from_secs(5));
+        sender
+            .dataplane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .test_backdate_unacked(Duration::from_secs(5));
 
         let again = tokio::time::timeout(Duration::from_secs(3), carrier_rx.recv())
             .await
@@ -2019,7 +2081,10 @@ mod tests {
 
         let (c_a_tx, mut c_a_rx) = mpsc::channel::<ResumeFrame>(32);
         owner.reattach_carrier(1, 0, c_a_tx).await.unwrap();
-        owner.deliver_from_carrier(1, 1, 0, b"before-cut-".to_vec()).await.unwrap();
+        owner
+            .deliver_from_carrier(1, 1, 0, b"before-cut-".to_vec())
+            .await
+            .unwrap();
         let f1 = c_a_rx.recv().await.unwrap();
         if let ResumeFrame::SeqData { payload, .. } = f1 {
             assert_eq!(payload, b"before-cut-");
@@ -2030,7 +2095,10 @@ mod tests {
         owner.detach_carrier();
         drop(c_a_rx);
 
-        owner.deliver_from_carrier(1, 2, 1, b"after-reattach".to_vec()).await.unwrap();
+        owner
+            .deliver_from_carrier(1, 2, 1, b"after-reattach".to_vec())
+            .await
+            .unwrap();
         // Echo is async: wait until the reply is staged on the detached session.
         for _ in 0..50 {
             if owner.has_unacked() {
@@ -2038,7 +2106,10 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(owner.has_unacked(), "echo reply should be staged while detached");
+        assert!(
+            owner.has_unacked(),
+            "echo reply should be staged while detached"
+        );
 
         let (c_b_tx, mut c_b_rx) = mpsc::channel::<ResumeFrame>(32);
         owner.reattach_carrier(2, 1, c_b_tx).await.unwrap();
@@ -2094,7 +2165,10 @@ mod tests {
         for seq in 1..=80u64 {
             let mut chunk = vec![(seq & 0xff) as u8; 12 * 1024];
             chunk[0..8].copy_from_slice(&seq.to_be_bytes());
-            assert!(owner.enqueue_from_carrier(1, seq, 0, chunk).unwrap().is_none());
+            assert!(owner
+                .enqueue_from_carrier(1, seq, 0, chunk)
+                .unwrap()
+                .is_none());
         }
         for seq in 1..=80u64 {
             let got = tokio::time::timeout(Duration::from_secs(2), to_sock_rx.recv())

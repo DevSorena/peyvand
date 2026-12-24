@@ -11,9 +11,7 @@ use peyvand::censor::{
     CensorMonitor, CensorRegime,
 };
 use peyvand::sbsx::{self, CauchyRsCodec, SbsxCarrierListener};
-use peyvand::tgbot::{
-    api_config_with_proxy, format_censor, format_sbsx, parse_command, Cmd,
-};
+use peyvand::tgbot::{api_config_with_proxy, format_censor, format_sbsx, parse_command, Cmd};
 use peyvand::transport_engine::{CarrierKind, TransportRegistry};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -35,7 +33,10 @@ fn e2e_censor_forensics_detects_regimes_and_drives_core_countermeasures() {
     };
     let (a_blk, alert_blk) = mon.observe_at(blackout, t0, cd);
     assert_eq!(a_blk.regime, CensorRegime::InternationalBlackout);
-    assert!(alert_blk.is_some(), "blackout must alert Telegram immediately");
+    assert!(
+        alert_blk.is_some(),
+        "blackout must alert Telegram immediately"
+    );
     assert!(alert_blk.unwrap().contains("قطع سراسری"));
 
     // 2. UDP Throttling/Drop with healthy TCP/WSS -> confirms after 2 ticks & boosts WSS
@@ -137,7 +138,9 @@ async fn e2e_sbsx_dual_path_handshake_failover_when_primary_is_dead() {
     let live_addr = live_tmp.local_addr().unwrap();
     drop(live_tmp);
 
-    let mut listener = SbsxCarrierListener::bind(&live_addr.to_string(), key.clone()).await.unwrap();
+    let mut listener = SbsxCarrierListener::bind(&live_addr.to_string(), key.clone())
+        .await
+        .unwrap();
     let srv = tokio::spawn(async move {
         let (mut st, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 2048];
@@ -147,8 +150,10 @@ async fn e2e_sbsx_dual_path_handshake_failover_when_primary_is_dead() {
     });
 
     // Dial dead primary + live secondary -> secondary MUST rescue handshake & carry stream!
-    let uri = format!("sbsx://{}+{}", dead_addr, live_addr);
-    let mut cli = sbsx::connect(&uri, &key, Duration::from_secs(5)).await.unwrap();
+    let uri = format!("sbsx://{dead_addr}+{live_addr}");
+    let mut cli = sbsx::connect(&uri, &key, Duration::from_secs(5))
+        .await
+        .unwrap();
     let payload: Vec<u8> = (0..2048u32).map(|i| (i % 241) as u8).collect();
     cli.write_all(&payload).await.unwrap();
     let mut echoed = vec![0u8; 2048];

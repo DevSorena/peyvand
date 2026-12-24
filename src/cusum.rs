@@ -37,7 +37,14 @@ struct PhChannel {
 
 impl PhChannel {
     fn new(delta: f64, threshold: f64) -> Self {
-        Self { mean: 0.0, cum: 0.0, min_cum: 0.0, samples: 0, delta, threshold }
+        Self {
+            mean: 0.0,
+            cum: 0.0,
+            min_cum: 0.0,
+            samples: 0,
+            delta,
+            threshold,
+        }
     }
 
     fn push_upward(&mut self, x: f64) -> Option<f64> {
@@ -139,7 +146,11 @@ impl CusumDetector {
         }
         // rtt 0 = no measurement (link down), not a super-fast path: feeding it
         // dragged the baseline down and made recovery look like an RTT spike.
-        if let Some(sev) = if s.rtt_ms > 0.0 { self.rtt_ph.push_upward(s.rtt_ms) } else { None } {
+        if let Some(sev) = if s.rtt_ms > 0.0 {
+            self.rtt_ph.push_upward(s.rtt_ms)
+        } else {
+            None
+        } {
             if hit.map_or(true, |(_, cur)| sev > cur) {
                 hit = Some((ShockMetric::RttSpike, sev));
             }
@@ -152,12 +163,20 @@ impl CusumDetector {
             self.goodput_drop_ph.reset();
             self.rst_ph.reset();
             let factor = (0.55 - 0.15 * sev.min(2.5)).clamp(0.15, 0.50);
-            RegimeShock { metric, severity: sev, fast_forget_factor: factor, ts: now }
+            RegimeShock {
+                metric,
+                severity: sev,
+                fast_forget_factor: factor,
+                ts: now,
+            }
         })
     }
 
     pub fn status(&self) -> String {
-        format!("cusum: shocks={} last_ts={}", self.shock_count, self.last_shock_ts)
+        format!(
+            "cusum: shocks={} last_ts={}",
+            self.shock_count, self.last_shock_ts
+        )
     }
 
     /// Persisted in the brain file: baselines learned before a restart must
@@ -179,13 +198,28 @@ impl CusumDetector {
         for line in text.lines() {
             let p: Vec<&str> = line.trim().split('|').collect();
             if p.len() == 7 && p[0] == "cusum" {
-                let f = |i: usize| p[i].parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+                let f = |i: usize| {
+                    p[i].parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                };
                 d.shock_count = p[1].parse().unwrap_or(0);
                 d.last_shock_ts = p[2].parse().unwrap_or(0);
-                if let Some(v) = f(3) { d.rtt_ph.mean = v; d.rtt_ph.samples = 4; }
-                if let Some(v) = f(4) { d.rst_ph.mean = v; d.rst_ph.samples = 4; }
-                if let Some(v) = f(5) { d.goodput_drop_ph.mean = v.min(1.0); d.goodput_drop_ph.samples = 4; }
-                if let Some(v) = f(6) { d.last_goodput_base = v; }
+                if let Some(v) = f(3) {
+                    d.rtt_ph.mean = v;
+                    d.rtt_ph.samples = 4;
+                }
+                if let Some(v) = f(4) {
+                    d.rst_ph.mean = v;
+                    d.rst_ph.samples = 4;
+                }
+                if let Some(v) = f(5) {
+                    d.goodput_drop_ph.mean = v.min(1.0);
+                    d.goodput_drop_ph.samples = 4;
+                }
+                if let Some(v) = f(6) {
+                    d.last_goodput_base = v;
+                }
             }
         }
         d
@@ -195,8 +229,15 @@ impl CusumDetector {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanaryState {
     Idle,
-    Probing { candidate: String, started_at: u64 },
-    ReadyForHotSwap { candidate: String, verified_kbps: u32, verified_at: u64 },
+    Probing {
+        candidate: String,
+        started_at: u64,
+    },
+    ReadyForHotSwap {
+        candidate: String,
+        verified_kbps: u32,
+        verified_at: u64,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -237,11 +278,19 @@ impl ShadowCanary {
         }
         match &self.state {
             CanaryState::Idle => {
-                self.state = CanaryState::Probing { candidate: candidate.to_string(), started_at: now };
+                self.state = CanaryState::Probing {
+                    candidate: candidate.to_string(),
+                    started_at: now,
+                };
                 true
             }
-            CanaryState::Probing { started_at, .. } if now.saturating_sub(*started_at) >= self.probe_timeout_secs => {
-                self.state = CanaryState::Probing { candidate: candidate.to_string(), started_at: now };
+            CanaryState::Probing { started_at, .. }
+                if now.saturating_sub(*started_at) >= self.probe_timeout_secs =>
+            {
+                self.state = CanaryState::Probing {
+                    candidate: candidate.to_string(),
+                    started_at: now,
+                };
                 true
             }
             _ => false,
@@ -256,7 +305,8 @@ impl ShadowCanary {
         measured_kbps: u32,
         now: u64,
     ) -> bool {
-        let matches = matches!(&self.state, CanaryState::Probing { candidate: c, .. } if c == candidate);
+        let matches =
+            matches!(&self.state, CanaryState::Probing { candidate: c, .. } if c == candidate);
         if !matches {
             return false;
         }
@@ -280,11 +330,11 @@ impl ShadowCanary {
 
     pub fn take_ready_swap(&mut self, now: u64) -> Option<String> {
         let ready = match &self.state {
-            CanaryState::ReadyForHotSwap { candidate, verified_at, .. }
-                if now.saturating_sub(*verified_at) <= 30 =>
-            {
-                Some(candidate.clone())
-            }
+            CanaryState::ReadyForHotSwap {
+                candidate,
+                verified_at,
+                ..
+            } if now.saturating_sub(*verified_at) <= 30 => Some(candidate.clone()),
             _ => None,
         };
         if ready.is_some() {
@@ -302,11 +352,29 @@ mod tests {
     fn cusum_catches_sudden_choke_within_five_ticks() {
         let mut d = CusumDetector::new();
         for t in 0..8 {
-            assert!(d.observe(CusumSample { rtt_ms: 85.0, goodput_kbps: 2000.0, rst_per_min: 0.0, streams_active: 2 }, t).is_none());
+            assert!(d
+                .observe(
+                    CusumSample {
+                        rtt_ms: 85.0,
+                        goodput_kbps: 2000.0,
+                        rst_per_min: 0.0,
+                        streams_active: 2
+                    },
+                    t
+                )
+                .is_none());
         }
         let mut triggered_at = None;
         for t in 8..15 {
-            if let Some(shock) = d.observe(CusumSample { rtt_ms: 260.0, goodput_kbps: 60.0, rst_per_min: 5.0, streams_active: 2 }, t) {
+            if let Some(shock) = d.observe(
+                CusumSample {
+                    rtt_ms: 260.0,
+                    goodput_kbps: 60.0,
+                    rst_per_min: 5.0,
+                    streams_active: 2,
+                },
+                t,
+            ) {
                 triggered_at = Some((t - 8, shock));
                 break;
             }
@@ -326,18 +394,42 @@ mod tests {
 
         assert!(sc.arm_probe("masque://good.example:443", 105));
         assert!(sc.finish_probe("masque://good.example:443", true, 65_536, 900, 107));
-        assert_eq!(sc.take_ready_swap(110).as_deref(), Some("masque://good.example:443"));
+        assert_eq!(
+            sc.take_ready_swap(110).as_deref(),
+            Some("masque://good.example:443")
+        );
     }
     #[test]
     fn idle_tunnel_is_not_a_goodput_collapse_and_state_persists() {
         let mut d = CusumDetector::new();
         for t in 0..10u64 {
-            assert!(d.observe(CusumSample { rtt_ms: 60.0, goodput_kbps: 3000.0, rst_per_min: 0.0, streams_active: 3 }, t).is_none());
+            assert!(d
+                .observe(
+                    CusumSample {
+                        rtt_ms: 60.0,
+                        goodput_kbps: 3000.0,
+                        rst_per_min: 0.0,
+                        streams_active: 3
+                    },
+                    t
+                )
+                .is_none());
         }
         // Idle for a long stretch: no demand, no shock.
         for t in 10..80u64 {
-            assert!(d.observe(CusumSample { rtt_ms: 60.0, goodput_kbps: 0.0, rst_per_min: 0.0, streams_active: 0 }, t).is_none(),
-                "idle tick {t} fired a shock");
+            assert!(
+                d.observe(
+                    CusumSample {
+                        rtt_ms: 60.0,
+                        goodput_kbps: 0.0,
+                        rst_per_min: 0.0,
+                        streams_active: 0
+                    },
+                    t
+                )
+                .is_none(),
+                "idle tick {t} fired a shock"
+            );
         }
         let back = CusumDetector::from_text(&d.to_text());
         assert_eq!(back.shock_count, d.shock_count);

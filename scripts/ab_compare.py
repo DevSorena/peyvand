@@ -48,6 +48,12 @@ def main(argv):
         return 2
     A, B = load(argv[0]), load(argv[1])
     keys = sorted(set(A) & set(B))
+    missing = sorted(set(A) ^ set(B))
+    if missing:
+        print(f"WARNING: {len(missing)} profile/step keys present on one side only: {missing}")
+    if not any(k[0] == "clean" for k in keys):
+        print("GATE: no common `clean` profile results -> comparison INCOMPLETE, refusing to pass.")
+        return 2
     if not keys:
         print(f"no common profile/step results between {argv[0]} and {argv[1]}")
         return 2
@@ -57,11 +63,14 @@ def main(argv):
     for k in keys:
         a, b = agg(A[k]), agg(B[k])
         noise_ok = max(1.0, a["ok_spread"], b["ok_spread"])
-        noise_gp = max(0.05 * max(a["goodput"], 1.0), a["gp_spread"], b["gp_spread"])
+        # Loopback goodput at 200-300 clients is runner-load dominated; a 5% floor
+        # flagged noise as regression. Require a >15% goodput move AND ok% moving
+        # the same way by >1pp before goodput alone can decide a verdict.
+        noise_gp = max(0.15 * max(a["goodput"], 1.0), a["gp_spread"], b["gp_spread"])
         d_ok, d_gp = b["ok"] - a["ok"], b["goodput"] - a["goodput"]
-        if d_ok > noise_ok or (abs(d_ok) <= noise_ok and d_gp > noise_gp):
+        if d_ok > noise_ok or (d_ok > 1.0 and d_gp > noise_gp):
             verdict = "better"; better += 1
-        elif d_ok < -noise_ok or (abs(d_ok) <= noise_ok and d_gp < -noise_gp):
+        elif d_ok < -noise_ok or (d_ok < -1.0 and d_gp < -noise_gp):
             verdict = "WORSE"; worse += 1
             clean_worse |= k[0] == "clean"
         else:

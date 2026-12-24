@@ -211,7 +211,10 @@ impl Sig {
             Stage::Handshake => Sig::HandshakeStall,
         };
         for cause in err.chain() {
-            if cause.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+            if cause
+                .downcast_ref::<tokio::time::error::Elapsed>()
+                .is_some()
+            {
                 return timeout_sig;
             }
             if let Some(io) = cause.downcast_ref::<std::io::Error>() {
@@ -220,7 +223,9 @@ impl Sig {
                 }
                 return match io.kind() {
                     ErrorKind::ConnectionRefused => Sig::Refused,
-                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => Sig::EarlyReset,
+                    ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe => Sig::EarlyReset,
                     ErrorKind::UnexpectedEof => Sig::HandshakeClose,
                     ErrorKind::TimedOut => timeout_sig,
                     _ => Sig::Other,
@@ -233,14 +238,25 @@ impl Sig {
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    DialOk { rtt: Duration },
-    DialFail { sig: Sig },
+    DialOk {
+        rtt: Duration,
+    },
+    DialFail {
+        sig: Sig,
+    },
     /// Time a client spent waiting for a pooled link, and whether it got one.
-    Acquire { wait: Duration, ok: bool },
+    Acquire {
+        wait: Duration,
+        ok: bool,
+    },
     /// A pooled link was dead/stale when used (idle-kill evidence).
-    AcquireDead { age: Duration },
+    AcquireDead {
+        age: Duration,
+    },
     /// An in-use link died with a hard tunnel-side error.
-    LinkDied { age: Duration },
+    LinkDied {
+        age: Duration,
+    },
     /// An in-use link ended cleanly.
     LinkClean,
 }
@@ -465,8 +481,24 @@ fn compute_tuning(cfg: &AdaptCfg, g: &Inner) -> Tuning {
     let age0 = cfg.base_max_age;
     let (conn, hs, mut age, bmin, bmax, mut hedge, dl) = match g.cond {
         Condition::Normal => (secs(10), secs(10), age0, ms(500), secs(30), 1u8, secs(20)),
-        Condition::Degraded => (secs(15), secs(15), age0.min(secs(90)), ms(500), secs(15), 1, secs(25)),
-        Condition::Hostile => (secs(6), secs(6), age0.min(secs(45)), ms(250), secs(8), 2, secs(30)),
+        Condition::Degraded => (
+            secs(15),
+            secs(15),
+            age0.min(secs(90)),
+            ms(500),
+            secs(15),
+            1,
+            secs(25),
+        ),
+        Condition::Hostile => (
+            secs(6),
+            secs(6),
+            age0.min(secs(45)),
+            ms(250),
+            secs(8),
+            2,
+            secs(30),
+        ),
         Condition::Blackout => (secs(5), secs(5), age0, secs(1), secs(10), 2, secs(8)),
         Condition::Recovering => (secs(8), secs(8), age0, ms(250), secs(4), 2, secs(20)),
     };
@@ -565,7 +597,10 @@ impl Adapt {
             }
         }
         g.tuning = compute_tuning(&cfg, &g);
-        let a = Arc::new(Adapt { cfg, inner: Mutex::new(g) });
+        let a = Arc::new(Adapt {
+            cfg,
+            inner: Mutex::new(g),
+        });
         a.publish(&a.inner.lock().unwrap_or_else(|e| e.into_inner()));
         a
     }
@@ -677,7 +712,11 @@ impl Adapt {
         let dials = w.dial_ok + w.dial_fail;
         let ended = w.died + w.clean;
         let events = dials + w.acq + w.acq_dead + ended;
-        let rtt_avg = if w.dial_ok > 0 { w.rtt_sum_ms as f64 / w.dial_ok as f64 } else { 0.0 };
+        let rtt_avg = if w.dial_ok > 0 {
+            w.rtt_sum_ms as f64 / w.dial_ok as f64
+        } else {
+            0.0
+        };
         if rtt_avg > 0.0 {
             if g.baseline_rtt_ms == 0.0 || rtt_avg < g.baseline_rtt_ms {
                 g.baseline_rtt_ms = rtt_avg;
@@ -685,20 +724,35 @@ impl Adapt {
                 g.baseline_rtt_ms = g.baseline_rtt_ms * 0.98 + rtt_avg * 0.02;
             }
         }
-        let full_ratio = if dials > 0 { w.dial_fail as f64 / dials as f64 } else { 0.0 };
+        let full_ratio = if dials > 0 {
+            w.dial_fail as f64 / dials as f64
+        } else {
+            0.0
+        };
         let r_dials = rw.dial_ok + rw.dial_fail;
         // Prefer fresh evidence once there is enough of it, so a recent collapse is not diluted by
         // older successes (and a recovery is not dragged down by older failures).
-        let fail_ratio = if r_dials >= 4 { rw.dial_fail as f64 / r_dials as f64 } else { full_ratio };
+        let fail_ratio = if r_dials >= 4 {
+            rw.dial_fail as f64 / r_dials as f64
+        } else {
+            full_ratio
+        };
         let hostile_sigs = w.sig[Sig::HandshakeStall as usize]
             + w.sig[Sig::EarlyReset as usize]
             + w.sig[Sig::HandshakeClose as usize];
-        let died_ratio = if ended > 0 { w.died as f64 / ended as f64 } else { 0.0 };
+        let died_ratio = if ended > 0 {
+            w.died as f64 / ended as f64
+        } else {
+            0.0
+        };
 
         let raw = if rw.dial_ok == 0 && rw.dial_fail >= 3 {
             Condition::Blackout
         } else if (dials >= 4 && fail_ratio >= 0.5)
-            || (w.dial_fail >= 3 && hostile_sigs >= 3 && fail_ratio >= 0.25 && hostile_sigs as f64 >= 0.4 * w.dial_fail as f64)
+            || (w.dial_fail >= 3
+                && hostile_sigs >= 3
+                && fail_ratio >= 0.25
+                && hostile_sigs as f64 >= 0.4 * w.dial_fail as f64)
             || (w.died >= 5 && died_ratio >= 0.3)
         {
             Condition::Hostile
@@ -760,7 +814,11 @@ impl Adapt {
                     } else if raw.severity() < prev.severity() {
                         g.calm += 1;
                         if g.calm >= 3 {
-                            next = if prev == Condition::Hostile { Condition::Degraded } else { Condition::Normal };
+                            next = if prev == Condition::Hostile {
+                                Condition::Degraded
+                            } else {
+                                Condition::Normal
+                            };
                             g.calm = 0;
                         }
                     } else {
@@ -802,14 +860,20 @@ impl Adapt {
         g.cond = next;
 
         // ---- bottleneck detection & resolution --------------------------------------------
-        let wait_avg = if w.acq > 0 { w.acq_wait_ms as f64 / w.acq as f64 } else { 0.0 };
+        let wait_avg = if w.acq > 0 {
+            w.acq_wait_ms as f64 / w.acq as f64
+        } else {
+            0.0
+        };
         // `starved_wait`: clients really waited for a link (scarcity -> grow the pool).
         // Plain acquire failures alone (dead path) are a blackout/hostility symptom, not scarcity.
         let starved_wait = w.acq >= 3 && wait_avg >= 300.0;
         let starved = starved_wait || (w.acq >= 3 && w.acq_fail >= 1);
-        let exit_slow = g.baseline_rtt_ms > 0.0 && w.dial_ok >= 2 && rtt_avg >= 3.0 * g.baseline_rtt_ms;
+        let exit_slow =
+            g.baseline_rtt_ms > 0.0 && w.dial_ok >= 2 && rtt_avg >= 3.0 * g.baseline_rtt_ms;
         let stale = w.acq_dead >= 3;
-        let socks_sat = load.socks_cap > 0 && (load.streams_active as f64) >= 0.85 * load.socks_cap as f64;
+        let socks_sat =
+            load.socks_cap > 0 && (load.streams_active as f64) >= 0.85 * load.socks_cap as f64;
         let mut mask = 0u8;
         if starved {
             mask |= B_POOL_STARVED;
@@ -823,7 +887,10 @@ impl Adapt {
         if socks_sat {
             mask |= B_SOCKS_SATURATED;
         }
-        let growth_ok = next != Condition::Blackout && next != Condition::Recovering && fail_ratio < 0.3 && !exit_slow;
+        let growth_ok = next != Condition::Blackout
+            && next != Condition::Recovering
+            && fail_ratio < 0.3
+            && !exit_slow;
         let extra_before = g.extra_pool;
         if starved_wait && growth_ok {
             let room = maxp.saturating_sub(pool_for(base, next) + g.extra_pool);
@@ -839,7 +906,11 @@ impl Adapt {
             let names = bottleneck_names(mask);
             logs.push(format!(
                 "[adapt] bottleneck: {}",
-                if names.is_empty() { "cleared".to_string() } else { names.join("+") }
+                if names.is_empty() {
+                    "cleared".to_string()
+                } else {
+                    names.join("+")
+                }
             ));
             if mask & B_SOCKS_SATURATED != 0 {
                 logs.push(format!(
@@ -853,9 +924,16 @@ impl Adapt {
         }
         if g.extra_pool != extra_before {
             if g.extra_pool > extra_before {
-                logs.push(format!("[adapt] pool growth +{} (clients waited {:.0} ms for a link)", g.extra_pool - extra_before, wait_avg));
+                logs.push(format!(
+                    "[adapt] pool growth +{} (clients waited {:.0} ms for a link)",
+                    g.extra_pool - extra_before,
+                    wait_avg
+                ));
             } else {
-                logs.push(format!("[adapt] pool shrink -{} (calm)", extra_before - g.extra_pool));
+                logs.push(format!(
+                    "[adapt] pool shrink -{} (calm)",
+                    extra_before - g.extra_pool
+                ));
             }
         }
         g.mask = mask;
@@ -918,7 +996,11 @@ impl Adapt {
 
 /// Links die at a consistent age -> remember it (and forget it if later evidence contradicts it).
 fn learn_age(g: &mut Inner, now: Instant) -> Vec<String> {
-    while g.ages.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > AGE_SAMPLE_TTL) {
+    while g
+        .ages
+        .front()
+        .is_some_and(|(t, _)| now.saturating_duration_since(*t) > AGE_SAMPLE_TTL)
+    {
         g.ages.pop_front();
     }
     let vals: Vec<f64> = g.ages.iter().map(|(_, a)| *a).collect();
@@ -932,8 +1014,13 @@ fn learn_age(g: &mut Inner, now: Instant) -> Vec<String> {
     if g.learned.kill_age_s != before {
         g.dirty = true;
         match g.learned.kill_age_s {
-            Some(k) => logs.push(format!("[adapt] pattern: links are killed at ~{k}s of age -> rotating links at {}s", ((k as f64 * 0.75) as u64).max(15))),
-            None => logs.push("[adapt] pattern: link-kill age pattern no longer holds, forgotten".to_string()),
+            Some(k) => logs.push(format!(
+                "[adapt] pattern: links are killed at ~{k}s of age -> rotating links at {}s",
+                ((k as f64 * 0.75) as u64).max(15)
+            )),
+            None => logs.push(
+                "[adapt] pattern: link-kill age pattern no longer holds, forgotten".to_string(),
+            ),
         }
     }
     logs
@@ -952,8 +1039,13 @@ fn learn_outage(g: &mut Inner) -> Vec<String> {
     }
     if g.episodes.len() >= 3 {
         let starts: Vec<Instant> = g.episodes.iter().map(|e| e.0).collect();
-        let iv: Vec<f64> = starts.windows(2).map(|w| w[1].saturating_duration_since(w[0]).as_secs_f64()).collect();
-        g.learned.outage_period_s = tight_cluster(&iv, 2, 0.25).filter(|p| *p >= 20.0).map(|p| p.round() as u32);
+        let iv: Vec<f64> = starts
+            .windows(2)
+            .map(|w| w[1].saturating_duration_since(w[0]).as_secs_f64())
+            .collect();
+        g.learned.outage_period_s = tight_cluster(&iv, 2, 0.25)
+            .filter(|p| *p >= 20.0)
+            .map(|p| p.round() as u32);
     }
     let mut logs = Vec::new();
     if g.learned != before {
@@ -993,8 +1085,12 @@ fn parse_state(text: &str, now_unix: u64) -> Option<Learned> {
     let mut l = Learned::default();
     let mut saved = 0u64;
     for line in text.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let Ok(n) = v.trim().parse::<u64>() else { continue };
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let Ok(n) = v.trim().parse::<u64>() else {
+            continue;
+        };
         match k.trim() {
             "saved_unix" => saved = n,
             "kill_age_s" if (3..=86_400).contains(&n) => l.kill_age_s = Some(n as u32),
@@ -1027,7 +1123,10 @@ pub fn spawn_ticker(a: Arc<Adapt>, socks_cap: usize) {
         let mut iv = tokio::time::interval(TICK);
         loop {
             iv.tick().await;
-            let load = Load { streams_active: crate::stats::STREAMS_ACTIVE.load(Relaxed), socks_cap };
+            let load = Load {
+                streams_active: crate::stats::STREAMS_ACTIVE.load(Relaxed),
+                socks_cap,
+            };
             for line in a.tick_at(Instant::now(), load) {
                 eprintln!("{line}");
             }
@@ -1048,7 +1147,13 @@ mod tests {
     use super::*;
 
     fn cfg() -> AdaptCfg {
-        AdaptCfg { enabled: true, base_pool: 8, pool_max: 64, base_max_age: secs(120), state_path: None }
+        AdaptCfg {
+            enabled: true,
+            base_pool: 8,
+            pool_max: 64,
+            base_max_age: secs(120),
+            state_path: None,
+        }
     }
     fn at(t0: Instant, s: u64) -> Instant {
         t0 + secs(s)
@@ -1077,23 +1182,46 @@ mod tests {
         assert_eq!(Sig::from_error(&eof, Stage::Handshake), Sig::HandshakeClose);
         let route = anyhow::Error::from(std::io::Error::from_raw_os_error(101));
         assert_eq!(Sig::from_error(&route, Stage::Connect), Sig::Unreachable);
-        let el = tokio::time::timeout(ms(1), std::future::pending::<()>()).await.unwrap_err();
-        assert_eq!(Sig::from_error(&anyhow::Error::from(el), Stage::Connect), Sig::ConnectTimeout);
-        let el = tokio::time::timeout(ms(1), std::future::pending::<()>()).await.unwrap_err();
-        assert_eq!(Sig::from_error(&anyhow::Error::from(el), Stage::Handshake), Sig::HandshakeStall);
-        assert_eq!(Sig::from_error(&anyhow::anyhow!("noise decrypt"), Stage::Handshake), Sig::Other);
+        let el = tokio::time::timeout(ms(1), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            Sig::from_error(&anyhow::Error::from(el), Stage::Connect),
+            Sig::ConnectTimeout
+        );
+        let el = tokio::time::timeout(ms(1), std::future::pending::<()>())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            Sig::from_error(&anyhow::Error::from(el), Stage::Handshake),
+            Sig::HandshakeStall
+        );
+        assert_eq!(
+            Sig::from_error(&anyhow::anyhow!("noise decrypt"), Stage::Handshake),
+            Sig::Other
+        );
     }
 
     #[test]
     fn hard_tunnel_death_needs_marker_and_hard_error() {
         use anyhow::Context;
         let io = |k| -> anyhow::Result<()> { Err(std::io::Error::from(k).into()) };
-        let tunnel = io(ErrorKind::ConnectionReset).context(TunnelSide).unwrap_err();
+        let tunnel = io(ErrorKind::ConnectionReset)
+            .context(TunnelSide)
+            .unwrap_err();
         assert!(is_hard_tunnel_death(&tunnel));
-        let clean_eof = io(ErrorKind::UnexpectedEof).context(TunnelSide).unwrap_err();
-        assert!(!is_hard_tunnel_death(&clean_eof), "destination closing is not a censor kill");
+        let clean_eof = io(ErrorKind::UnexpectedEof)
+            .context(TunnelSide)
+            .unwrap_err();
+        assert!(
+            !is_hard_tunnel_death(&clean_eof),
+            "destination closing is not a censor kill"
+        );
         let client = io(ErrorKind::ConnectionReset).unwrap_err();
-        assert!(!is_hard_tunnel_death(&client), "client-side resets are not tunnel deaths");
+        assert!(
+            !is_hard_tunnel_death(&client),
+            "client-side resets are not tunnel deaths"
+        );
     }
 
     #[test]
@@ -1105,8 +1233,15 @@ mod tests {
         a.tick_at(at(t0, 2), load());
         assert_eq!(a.condition(), Condition::Blackout);
         let t = a.tuning();
-        assert_eq!(t.pool_target, 2, "blackout probes with a tiny pool instead of hammering");
-        assert_eq!(t.acquire_deadline, secs(8), "clients must fail fast during a blackout");
+        assert_eq!(
+            t.pool_target, 2,
+            "blackout probes with a tiny pool instead of hammering"
+        );
+        assert_eq!(
+            t.acquire_deadline,
+            secs(8),
+            "clients must fail fast during a blackout"
+        );
 
         // path comes back
         oks(&a, t0, 5, 3, 80);
@@ -1120,8 +1255,15 @@ mod tests {
             targets.push(a.tuning().pool_target);
             s += 2;
         }
-        assert_eq!(a.condition(), Condition::Normal, "ramp finished: {targets:?}");
-        assert!(targets.windows(2).all(|w| w[1] >= w[0]), "pool must ramp up monotonically: {targets:?}");
+        assert_eq!(
+            a.condition(),
+            Condition::Normal,
+            "ramp finished: {targets:?}"
+        );
+        assert!(
+            targets.windows(2).all(|w| w[1] >= w[0]),
+            "pool must ramp up monotonically: {targets:?}"
+        );
         assert_eq!(targets[0], 2);
         assert_eq!(a.tuning().pool_target, 8);
     }
@@ -1138,13 +1280,26 @@ mod tests {
         for s in 10..=11u64 {
             fails(&a, t0, s, 3, Sig::Refused);
             for _ in 0..6 {
-                a.record_at(Event::Acquire { wait: ms(800), ok: false }, at(t0, s));
+                a.record_at(
+                    Event::Acquire {
+                        wait: ms(800),
+                        ok: false,
+                    },
+                    at(t0, s),
+                );
             }
         }
         a.tick_at(at(t0, 12), load());
         assert_eq!(a.condition(), Condition::Blackout);
-        assert_eq!(a.tuning().pool_target, 2, "no pool growth while the path is dead");
-        assert!(a.tuning().backoff_min >= secs(1), "refused/unreachable -> do not hammer");
+        assert_eq!(
+            a.tuning().pool_target,
+            2,
+            "no pool growth while the path is dead"
+        );
+        assert!(
+            a.tuning().backoff_min >= secs(1),
+            "refused/unreachable -> do not hammer"
+        );
     }
 
     #[test]
@@ -1157,12 +1312,22 @@ mod tests {
         for s in 10..=11u64 {
             fails(&a, t0, s, 2, Sig::CircuitOpen);
             for _ in 0..6 {
-                a.record_at(Event::Acquire { wait: ms(0), ok: false }, at(t0, s));
+                a.record_at(
+                    Event::Acquire {
+                        wait: ms(0),
+                        ok: false,
+                    },
+                    at(t0, s),
+                );
             }
         }
         a.tick_at(at(t0, 12), load());
         assert_eq!(a.condition(), Condition::Blackout);
-        assert_eq!(a.tuning().pool_target, 2, "failed acquires with zero wait are not scarcity");
+        assert_eq!(
+            a.tuning().pool_target,
+            2,
+            "failed acquires with zero wait are not scarcity"
+        );
     }
 
     #[test]
@@ -1187,7 +1352,10 @@ mod tests {
         oks(&a, t0, 1, 4, 80);
         fails(&a, t0, 1, 6, Sig::HandshakeStall);
         a.tick_at(at(t0, 2), load());
-        assert!(a.tuning().handshake_timeout <= secs(5), "waiting on a frozen handshake is wasted time");
+        assert!(
+            a.tuning().handshake_timeout <= secs(5),
+            "waiting on a frozen handshake is wasted time"
+        );
     }
 
     #[test]
@@ -1219,8 +1387,14 @@ mod tests {
         let logs = a.tick_at(at(t0, 10), load());
         let l = a.learned();
         assert_eq!(l.kill_age_s, Some(100), "{logs:?}");
-        assert!(a.tuning().max_age <= secs(75), "rotate links before the kill age");
-        assert!(a.take_dirty_state().is_none(), "no state path configured -> nothing to persist");
+        assert!(
+            a.tuning().max_age <= secs(75),
+            "rotate links before the kill age"
+        );
+        assert!(
+            a.take_dirty_state().is_none(),
+            "no state path configured -> nothing to persist"
+        );
     }
 
     #[test]
@@ -1265,8 +1439,14 @@ mod tests {
         assert_eq!(a.condition(), Condition::Blackout);
         let early = a.next_backoff(secs(8), at(t0, b + 3));
         let dense = a.next_backoff(secs(8), at(t0, b + 2 + 19));
-        assert!(early >= ms(6400), "early in the outage keep exponential backoff, got {early:?}");
-        assert!(dense <= ms(1300), "near the predicted end probe every ~1s, got {dense:?}");
+        assert!(
+            early >= ms(6400),
+            "early in the outage keep exponential backoff, got {early:?}"
+        );
+        assert!(
+            dense <= ms(1300),
+            "near the predicted end probe every ~1s, got {dense:?}"
+        );
         assert!(a.predicted_next_outage_in(at(t0, b + 30)).is_some());
     }
 
@@ -1278,7 +1458,13 @@ mod tests {
         for s in 1..=8u64 {
             oks(&a, t0, s, 4, 60);
             for _ in 0..6 {
-                a.record_at(Event::Acquire { wait: ms(700), ok: true }, at(t0, s));
+                a.record_at(
+                    Event::Acquire {
+                        wait: ms(700),
+                        ok: true,
+                    },
+                    at(t0, s),
+                );
             }
             a.tick_at(at(t0, s), load());
             grown = a.tuning().pool_target;
@@ -1289,7 +1475,13 @@ mod tests {
         for s in 40..=140u64 {
             oks(&a, t0, s, 2, 60);
             for _ in 0..4 {
-                a.record_at(Event::Acquire { wait: ms(2), ok: true }, at(t0, s));
+                a.record_at(
+                    Event::Acquire {
+                        wait: ms(2),
+                        ok: true,
+                    },
+                    at(t0, s),
+                );
             }
             a.tick_at(at(t0, s), load());
         }
@@ -1310,12 +1502,21 @@ mod tests {
         for s in 30..=40u64 {
             oks(&a, t0, s, 3, 600);
             for _ in 0..6 {
-                a.record_at(Event::Acquire { wait: ms(900), ok: true }, at(t0, s));
+                a.record_at(
+                    Event::Acquire {
+                        wait: ms(900),
+                        ok: true,
+                    },
+                    at(t0, s),
+                );
             }
             a.tick_at(at(t0, s), load());
         }
         assert_ne!(a.bottlenecks() & B_EXIT_SLOW, 0);
-        assert!(a.tuning().pool_target <= before + 1, "must not pile more dials onto a slow exit");
+        assert!(
+            a.tuning().pool_target <= before + 1,
+            "must not pile more dials onto a slow exit"
+        );
     }
 
     #[test]
@@ -1323,9 +1524,20 @@ mod tests {
         let t0 = Instant::now();
         let a = Adapt::with_clock(cfg(), t0);
         for i in 0..4u64 {
-            a.record_at(Event::AcquireDead { age: secs(50 + i * 25) }, at(t0, 1));
+            a.record_at(
+                Event::AcquireDead {
+                    age: secs(50 + i * 25),
+                },
+                at(t0, 1),
+            );
         }
-        a.tick_at(at(t0, 2), Load { streams_active: 900, socks_cap: 1024 });
+        a.tick_at(
+            at(t0, 2),
+            Load {
+                streams_active: 900,
+                socks_cap: 1024,
+            },
+        );
         let m = a.bottlenecks();
         assert_ne!(m & B_STALE_POOL, 0);
         assert_ne!(m & B_SOCKS_SATURATED, 0);
@@ -1344,7 +1556,11 @@ mod tests {
             a.record_at(Event::LinkDied { age: secs(10) }, at(t0, 1));
         }
         a.tick_at(at(t0, 2), load());
-        assert_eq!(a.condition(), Condition::Normal, "4 deaths among 204 sessions is noise");
+        assert_eq!(
+            a.condition(),
+            Condition::Normal,
+            "4 deaths among 204 sessions is noise"
+        );
     }
 
     #[test]
@@ -1362,15 +1578,27 @@ mod tests {
 
     #[test]
     fn state_roundtrip_and_rejects_stale_or_garbage() {
-        let l = Learned { kill_age_s: Some(100), outage_period_s: Some(60), outage_len_s: Some(20) };
+        let l = Learned {
+            kill_age_s: Some(100),
+            outage_period_s: Some(60),
+            outage_len_s: Some(20),
+        };
         let text = render_state(&l);
         let now = crate::util::now_unix();
         assert_eq!(parse_state(&text, now), Some(l));
-        assert_eq!(parse_state(&text, now + STATE_MAX_AGE_SECS + 10), None, "old knowledge is dropped");
+        assert_eq!(
+            parse_state(&text, now + STATE_MAX_AGE_SECS + 10),
+            None,
+            "old knowledge is dropped"
+        );
         assert_eq!(parse_state("kill_age_s=999999999\nsaved_unix=1", now), None);
         assert_eq!(parse_state(&"x".repeat(5000), now), None);
         let bad = format!("saved_unix={now}\nkill_age_s=1\noutage_period_s=5\n");
-        assert_eq!(parse_state(&bad, now), Some(Learned::default()), "out-of-range values ignored");
+        assert_eq!(
+            parse_state(&bad, now),
+            Some(Learned::default()),
+            "out-of-range values ignored"
+        );
     }
 
     #[test]
@@ -1378,13 +1606,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peyvand-adapt-{}", crate::util::now_unix()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("adapt.state").to_string_lossy().to_string();
-        let l = Learned { kill_age_s: Some(80), outage_period_s: None, outage_len_s: Some(15) };
+        let l = Learned {
+            kill_age_s: Some(80),
+            outage_period_s: None,
+            outage_len_s: Some(15),
+        };
         write_state_atomic(&p, &render_state(&l)).unwrap();
         let mut c = cfg();
         c.state_path = Some(p);
         let a = Adapt::new(c);
         assert_eq!(a.learned(), l);
-        assert!(a.tuning().max_age <= secs(60), "a restart keeps the knowledge");
+        assert!(
+            a.tuning().max_age <= secs(60),
+            "a restart keeps the knowledge"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -32,7 +32,12 @@ fn run_ok(args: &[&str]) -> bool {
 /// with `-` (which `tc` would read as an option).
 pub fn valid_dev(dev: &str) -> bool {
     let n = dev.len();
-    n >= 1 && n <= 15 && !dev.starts_with('-') && dev.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+    n >= 1
+        && n <= 15
+        && !dev.starts_with('-')
+        && dev
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
 /// tc rate such as `50mbit`, `800kbit`, `1gbit`, `2.5mbit`: starts with a digit, letters/digits/dot only.
@@ -57,8 +62,8 @@ pub fn apply_fq_codel(dev: &str) -> Result<()> {
     }
     let _ = run_ok(&["tc", "qdisc", "del", "dev", dev, "root"]);
     run(&[
-        "tc", "qdisc", "add", "dev", dev, "root", "handle", "1:", "fq_codel",
-        "limit", "10240", "target", "5ms", "interval", "100ms", "ecn",
+        "tc", "qdisc", "add", "dev", dev, "root", "handle", "1:", "fq_codel", "limit", "10240",
+        "target", "5ms", "interval", "100ms", "ecn",
     ])
     .with_context(|| format!("fq_codel on {dev}"))?;
     println!("[+] {dev}: root qdisc = fq_codel (ecn, target 5ms)");
@@ -78,8 +83,17 @@ pub fn apply_cake(dev: &str, bandwidth: Option<&str>) -> Result<()> {
     }
     let _ = run_ok(&["tc", "qdisc", "del", "dev", dev, "root"]);
     let mut args = vec![
-        "tc", "qdisc", "add", "dev", dev, "root", "cake",
-        "diffserv4", "nat", "wash", "ack-filter",
+        "tc",
+        "qdisc",
+        "add",
+        "dev",
+        dev,
+        "root",
+        "cake",
+        "diffserv4",
+        "nat",
+        "wash",
+        "ack-filter",
     ];
     if let Some(bw) = bandwidth {
         if !bw.is_empty() && bw != "0" {
@@ -108,34 +122,33 @@ pub fn apply_htb_limit(dev: &str, rate: &str) -> Result<()> {
     }
     let _ = run_ok(&["tc", "qdisc", "del", "dev", dev, "root"]);
     // root HTB
-    run(&["tc", "qdisc", "add", "dev", dev, "root", "handle", "1:", "htb", "default", "20"])?;
     run(&[
-        "tc", "class", "add", "dev", dev, "parent", "1:", "classid", "1:1",
-        "htb", "rate", rate, "ceil", rate,
+        "tc", "qdisc", "add", "dev", dev, "root", "handle", "1:", "htb", "default", "20",
+    ])?;
+    run(&[
+        "tc", "class", "add", "dev", dev, "parent", "1:", "classid", "1:1", "htb", "rate", rate,
+        "ceil", rate,
     ])?;
     // 1:10 interactive — 30% guaranteed, can borrow
     run(&[
-        "tc", "class", "add", "dev", dev, "parent", "1:1", "classid", "1:10",
-        "htb", "rate", "1mbit", "ceil", rate, "prio", "1",
+        "tc", "class", "add", "dev", dev, "parent", "1:1", "classid", "1:10", "htb", "rate",
+        "1mbit", "ceil", rate, "prio", "1",
     ])?;
     // 1:20 bulk — rest
     run(&[
-        "tc", "class", "add", "dev", dev, "parent", "1:1", "classid", "1:20",
-        "htb", "rate", "1mbit", "ceil", rate, "prio", "3",
+        "tc", "class", "add", "dev", dev, "parent", "1:1", "classid", "1:20", "htb", "rate",
+        "1mbit", "ceil", rate, "prio", "3",
     ])?;
     run(&[
-        "tc", "qdisc", "add", "dev", dev, "parent", "1:10", "handle", "10:",
-        "fq_codel", "ecn",
+        "tc", "qdisc", "add", "dev", dev, "parent", "1:10", "handle", "10:", "fq_codel", "ecn",
     ])?;
     run(&[
-        "tc", "qdisc", "add", "dev", dev, "parent", "1:20", "handle", "20:",
-        "fq_codel", "ecn",
+        "tc", "qdisc", "add", "dev", dev, "parent", "1:20", "handle", "20:", "fq_codel", "ecn",
     ])?;
     // Small packets / SSH-ish → interactive (best-effort u32 match on length)
     let _ = run_ok(&[
-        "tc", "filter", "add", "dev", dev, "protocol", "ip", "parent", "1:", "prio", "1",
-        "u32", "match", "u16", "0x0000", "0xff00", "at", "2",
-        "flowid", "1:10",
+        "tc", "filter", "add", "dev", dev, "protocol", "ip", "parent", "1:", "prio", "1", "u32",
+        "match", "u16", "0x0000", "0xff00", "at", "2", "flowid", "1:10",
     ]);
     println!("[+] {dev}: HTB rate={rate} (1:10 interactive / 1:20 bulk + fq_codel)");
     Ok(())
@@ -212,8 +225,18 @@ mod tests {
     #[test]
     fn dev_and_rate_validation() {
         assert!(valid_dev("gre_0") && valid_dev("peyvand_light0") && valid_dev("wg-1.x"));
-        assert!(!valid_dev("") && !valid_dev("-oops") && !valid_dev("a b") && !valid_dev("sixteen_chars_xx"));
+        assert!(
+            !valid_dev("")
+                && !valid_dev("-oops")
+                && !valid_dev("a b")
+                && !valid_dev("sixteen_chars_xx")
+        );
         assert!(valid_rate("50mbit") && valid_rate("2.5mbit") && valid_rate("1gbit"));
-        assert!(!valid_rate("") && !valid_rate("-1mbit") && !valid_rate("fast") && !valid_rate("10 mbit"));
+        assert!(
+            !valid_rate("")
+                && !valid_rate("-1mbit")
+                && !valid_rate("fast")
+                && !valid_rate("10 mbit")
+        );
     }
 }

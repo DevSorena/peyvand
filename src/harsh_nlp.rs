@@ -96,11 +96,11 @@ impl Default for TelemetrySnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TunnelTuning {
-    pub carrier: String,      // "tcp" | "wss" | "udp+fec" | "ssh" | "spoof" | "ktunnel"
-    pub chunk_bytes: u32,     // 1024..=14336
-    pub pacing_kbps: u32,     // 0 = uncapped, else kbps cap
-    pub fec_parity_pct: u8,   // 0..=40
-    pub mtu: u16,             // 1220..=1420
+    pub carrier: String,    // "tcp" | "wss" | "udp+fec" | "ssh" | "spoof" | "ktunnel"
+    pub chunk_bytes: u32,   // 1024..=14336
+    pub pacing_kbps: u32,   // 0 = uncapped, else kbps cap
+    pub fec_parity_pct: u8, // 0..=40
+    pub mtu: u16,           // 1220..=1420
 }
 
 impl Default for TunnelTuning {
@@ -139,7 +139,10 @@ impl MicroNlpDecision {
     pub fn to_json(&self) -> Json {
         Json::obj()
             .set("regime", self.regime.as_str())
-            .set("confidence", (self.confidence as f64 * 1000.0).round() / 1000.0)
+            .set(
+                "confidence",
+                (self.confidence as f64 * 1000.0).round() / 1000.0,
+            )
             .set("applied", self.applied)
             .set("reason", self.reason.clone())
             .set("recommended", self.recommended.to_json())
@@ -183,19 +186,41 @@ fn extract_features(s: &TelemetrySnapshot) -> [f32; 8] {
 
     let log = s.recent_log.to_ascii_lowercase();
     let mut dpi_kw: f32 = 0.0;
-    for kw in ["connection reset", "rst", "unexpected eof", "tls handshake", "broken pipe", "dpi", "filtered"] {
+    for kw in [
+        "connection reset",
+        "rst",
+        "unexpected eof",
+        "tls handshake",
+        "broken pipe",
+        "dpi",
+        "filtered",
+    ] {
         if log.contains(kw) {
             dpi_kw += 0.5;
         }
     }
     let mut mtu_kw: f32 = 0.0;
-    for kw in ["frag needed", "message too long", "emsgsize", "mtu", "blackhole", "stall"] {
+    for kw in [
+        "frag needed",
+        "message too long",
+        "emsgsize",
+        "mtu",
+        "blackhole",
+        "stall",
+    ] {
         if log.contains(kw) {
             mtu_kw += 0.4;
         }
     }
     let mut thr_kw: f32 = 0.0;
-    for kw in ["throttl", "quota", "timeout", "unreachable", "blackout", "severe"] {
+    for kw in [
+        "throttl",
+        "quota",
+        "timeout",
+        "unreachable",
+        "blackout",
+        "severe",
+    ] {
         if log.contains(kw) {
             thr_kw += 0.5;
         }
@@ -364,7 +389,10 @@ impl HarshNlpController {
                 confidence: conf,
                 recommended: rec,
                 applied: false,
-                reason: format!("locked until {} after previous rollback", self.locked_until_unix),
+                reason: format!(
+                    "locked until {} after previous rollback",
+                    self.locked_until_unix
+                ),
             };
         }
         if conf < self.min_confidence {
@@ -373,7 +401,10 @@ impl HarshNlpController {
                 confidence: conf,
                 recommended: rec,
                 applied: false,
-                reason: format!("abstained: confidence {conf:.2} < {:.2}", self.min_confidence),
+                reason: format!(
+                    "abstained: confidence {conf:.2} < {:.2}",
+                    self.min_confidence
+                ),
             };
         }
         if self.mode == PolicyMode::Shadow {
@@ -411,7 +442,8 @@ impl HarshNlpController {
         let Some((prev_tuning, pre)) = self.previous.clone() else {
             return Ok(false);
         };
-        let goodput_dropped = pre.goodput_kbps > 100.0 && post.goodput_kbps < pre.goodput_kbps * 0.85;
+        let goodput_dropped =
+            pre.goodput_kbps > 100.0 && post.goodput_kbps < pre.goodput_kbps * 0.85;
         let loss_worse = post.loss_pct > pre.loss_pct + 3.0;
         let rtt_worse = pre.rtt_ms > 10.0 && post.rtt_ms > pre.rtt_ms * 1.35;
         if goodput_dropped || loss_worse || rtt_worse {
@@ -505,7 +537,14 @@ mod tests {
         assert_eq!(active.current, orig);
         assert_eq!(active.rollbacks, 1);
         assert!(active.is_locked(1100));
-        assert!(!active.evaluate(&TelemetrySnapshot { ts_unix: 1100, ..harsh.clone() }).applied);
+        assert!(
+            !active
+                .evaluate(&TelemetrySnapshot {
+                    ts_unix: 1100,
+                    ..harsh.clone()
+                })
+                .applied
+        );
         assert!(!active.is_locked(1250));
     }
 }

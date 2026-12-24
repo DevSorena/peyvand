@@ -17,9 +17,13 @@ pub const DEFAULT_BYTES: usize = 64 * 1024;
 pub enum Verdict {
     Healthy,
     /// Data stopped before the full payload moved.
-    Frozen { moved: usize },
+    Frozen {
+        moved: usize,
+    },
     /// Full payload moved but far below a usable rate.
-    Throttled { bytes_per_sec: u64 },
+    Throttled {
+        bytes_per_sec: u64,
+    },
     Unreachable,
 }
 
@@ -83,7 +87,9 @@ pub fn probe(addr: &str, total: usize, timeout: Duration) -> Result<ProbeReport>
     // OS TCP timeout (minutes), far beyond the probe timeout.
     let sock_addr = match addr.parse::<std::net::SocketAddr>() {
         Ok(a) => Some(a),
-        Err(_) => std::net::ToSocketAddrs::to_socket_addrs(&addr).ok().and_then(|mut i| i.next()),
+        Err(_) => std::net::ToSocketAddrs::to_socket_addrs(&addr)
+            .ok()
+            .and_then(|mut i| i.next()),
     };
     let connect_res = match sock_addr {
         Some(a) => TcpStream::connect_timeout(&a, timeout),
@@ -131,7 +137,13 @@ pub fn probe(addr: &str, total: usize, timeout: Duration) -> Result<ProbeReport>
     let sent = handle.join().unwrap_or(0);
     let elapsed = start.elapsed();
     let verdict = classify(received, total, elapsed);
-    Ok(ProbeReport { sent, received, total, elapsed, verdict })
+    Ok(ProbeReport {
+        sent,
+        received,
+        total,
+        elapsed,
+        verdict,
+    })
 }
 
 pub fn report_json(addr: &str, r: &ProbeReport) -> String {
@@ -159,7 +171,10 @@ mod tests {
 
     #[test]
     fn classify_healthy_frozen_throttled_dead() {
-        assert_eq!(classify(65536, 65536, Duration::from_millis(200)), Verdict::Healthy);
+        assert_eq!(
+            classify(65536, 65536, Duration::from_millis(200)),
+            Verdict::Healthy
+        );
         assert_eq!(
             classify(16384, 65536, Duration::from_secs(5)),
             Verdict::Frozen { moved: 16384 }
@@ -168,7 +183,10 @@ mod tests {
             classify(65536, 65536, Duration::from_secs(60)),
             Verdict::Throttled { .. }
         ));
-        assert_eq!(classify(0, 65536, Duration::from_secs(5)), Verdict::Unreachable);
+        assert_eq!(
+            classify(0, 65536, Duration::from_secs(5)),
+            Verdict::Unreachable
+        );
     }
 
     #[test]
@@ -221,6 +239,9 @@ mod tests {
     #[test]
     fn classify_zero_total_is_unreachable() {
         assert_eq!(classify(0, 0, Duration::from_secs(1)), Verdict::Unreachable);
-        assert_eq!(classify(10, 0, Duration::from_secs(1)), Verdict::Unreachable);
+        assert_eq!(
+            classify(10, 0, Duration::from_secs(1)),
+            Verdict::Unreachable
+        );
     }
 }

@@ -61,7 +61,9 @@ pub const DIR_C2S: u8 = 0x01;
 pub const DIR_S2C: u8 = 0x02;
 
 fn hmac_key(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let Ok(mut m) = <HmacSha256 as Mac>::new_from_slice(key) else { return [0u8; 32]; };
+    let Ok(mut m) = <HmacSha256 as Mac>::new_from_slice(key) else {
+        return [0u8; 32];
+    };
     for p in parts {
         m.update(p);
     }
@@ -69,7 +71,14 @@ fn hmac_key(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 }
 
 pub fn derive_keys(secret: &[u8], session_id: u64, dir_label: u8) -> [u8; 32] {
-    hmac_key(secret, &[b"peyvand/tufan/key/v1", &session_id.to_be_bytes(), &[dir_label]])
+    hmac_key(
+        secret,
+        &[
+            b"peyvand/tufan/key/v1",
+            &session_id.to_be_bytes(),
+            &[dir_label],
+        ],
+    )
 }
 
 /// 96-bit per-packet nonce, unique per (session, direction, seq); strictly increasing per direction.
@@ -92,20 +101,48 @@ pub fn shard_aad(session_id: u64, dir: u8, seq: u64) -> Vec<u8> {
     aad
 }
 
-pub fn protect_shard(key: &[u8; 32], session_id: u64, dir: u8, seq: u64, plaintext: &[u8]) -> Option<Vec<u8>> {
+pub fn protect_shard(
+    key: &[u8; 32],
+    session_id: u64,
+    dir: u8,
+    seq: u64,
+    plaintext: &[u8],
+) -> Option<Vec<u8>> {
     let cipher = ChaCha20Poly1305::new(key.into());
     let nonce_bytes = packet_nonce(session_id, dir, seq);
     let nonce = Nonce::from_slice(&nonce_bytes);
     let aad = shard_aad(session_id, dir, seq);
-    cipher.encrypt(nonce, chacha20poly1305::aead::Payload { msg: plaintext, aad: &aad }).ok()
+    cipher
+        .encrypt(
+            nonce,
+            chacha20poly1305::aead::Payload {
+                msg: plaintext,
+                aad: &aad,
+            },
+        )
+        .ok()
 }
 
-pub fn unprotect_shard(key: &[u8; 32], session_id: u64, dir: u8, seq: u64, ciphertext: &[u8]) -> Option<Vec<u8>> {
+pub fn unprotect_shard(
+    key: &[u8; 32],
+    session_id: u64,
+    dir: u8,
+    seq: u64,
+    ciphertext: &[u8],
+) -> Option<Vec<u8>> {
     let cipher = ChaCha20Poly1305::new(key.into());
     let nonce_bytes = packet_nonce(session_id, dir, seq);
     let nonce = Nonce::from_slice(&nonce_bytes);
     let aad = shard_aad(session_id, dir, seq);
-    cipher.decrypt(nonce, chacha20poly1305::aead::Payload { msg: ciphertext, aad: &aad }).ok()
+    cipher
+        .decrypt(
+            nonce,
+            chacha20poly1305::aead::Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -144,7 +181,13 @@ pub fn decode_frame(raw: &[u8]) -> Option<Frame> {
     if kind != KIND_DATA && kind != KIND_FIN {
         return None;
     }
-    Some(Frame { session_id, dir, kind, seq, body: raw[18..].to_vec() })
+    Some(Frame {
+        session_id,
+        dir,
+        kind,
+        seq,
+        body: raw[18..].to_vec(),
+    })
 }
 
 async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame> {
@@ -174,7 +217,10 @@ pub struct ShardReassembly {
 
 impl ShardReassembly {
     pub fn new(max_pending: usize) -> Self {
-        Self { max_pending: max_pending.max(1), ..Default::default() }
+        Self {
+            max_pending: max_pending.max(1),
+            ..Default::default()
+        }
     }
 
     pub fn duplicates(&self) -> u64 {
@@ -216,7 +262,9 @@ impl ShardReassembly {
     }
 
     pub fn skip_gap(&mut self) -> Vec<Vec<u8>> {
-        let Some((&first, _)) = self.pending.iter().next() else { return Vec::new() };
+        let Some((&first, _)) = self.pending.iter().next() else {
+            return Vec::new();
+        };
         self.next = first;
         let mut out = Vec::new();
         while let Some(v) = self.pending.remove(&self.next) {
@@ -255,7 +303,13 @@ async fn send_on_all(
     }
 }
 
-fn spawn_tufan_session(legs: Vec<TcpStream>, secret: Vec<u8>, session_id: u64, dir_out: u8, dir_in: u8) -> BoxRw {
+fn spawn_tufan_session(
+    legs: Vec<TcpStream>,
+    secret: Vec<u8>,
+    session_id: u64,
+    dir_out: u8,
+    dir_in: u8,
+) -> BoxRw {
     let (user, internal) = duplex(512 * 1024);
     let (app_r, app_w) = split(internal);
 
@@ -288,10 +342,18 @@ fn spawn_tufan_session(legs: Vec<TcpStream>, secret: Vec<u8>, session_id: u64, d
                 break;
             }
             let shard = read_buf[..n].to_vec();
-            let Some(ct) = protect_shard(&out_key, session_id, dir_out, seq, &shard) else { break };
+            let Some(ct) = protect_shard(&out_key, session_id, dir_out, seq, &shard) else {
+                break;
+            };
             let frame = encode_frame(session_id, dir_out, KIND_DATA, seq, &ct);
             seq += 1;
-            send_on_all(&mut leg_ws_tx, &mut leg_alive, &frame, Duration::from_secs(10)).await;
+            send_on_all(
+                &mut leg_ws_tx,
+                &mut leg_alive,
+                &frame,
+                Duration::from_secs(10),
+            )
+            .await;
         }
 
         // FIN + total shard count on every live leg.
@@ -312,13 +374,19 @@ fn spawn_tufan_session(legs: Vec<TcpStream>, secret: Vec<u8>, session_id: u64, d
         let active_legs = active_legs.clone();
         tokio::spawn(async move {
             loop {
-                let Ok(frame) = read_frame(&mut net_r).await else { break };
+                let Ok(frame) = read_frame(&mut net_r).await else {
+                    break;
+                };
                 if frame.session_id != session_id || frame.dir != dir_in {
                     continue; // injected / cross-session / wrong-direction frames
                 }
                 match frame.kind {
                     KIND_DATA => {
-                        let Some(plain) = unprotect_shard(&in_key, session_id, dir_in, frame.seq, &frame.body) else { continue };
+                        let Some(plain) =
+                            unprotect_shard(&in_key, session_id, dir_in, frame.seq, &frame.body)
+                        else {
+                            continue;
+                        };
                         let mut out = Vec::new();
                         {
                             let mut r = reasm.lock().unwrap_or_else(|e| e.into_inner());
@@ -356,8 +424,14 @@ fn spawn_tufan_session(legs: Vec<TcpStream>, secret: Vec<u8>, session_id: u64, d
         let start = tokio::time::Instant::now();
         loop {
             let total_opt = *fin_close.lock().unwrap_or_else(|e| e.into_inner());
-            let expected = reasm_close.lock().unwrap_or_else(|e| e.into_inner()).expected();
-            let pending = reasm_close.lock().unwrap_or_else(|e| e.into_inner()).pending_count();
+            let expected = reasm_close
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .expected();
+            let pending = reasm_close
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending_count();
             let active = *active_close.lock().unwrap_or_else(|e| e.into_inner());
 
             if let Some(total) = total_opt {
@@ -455,13 +529,21 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
     let mut legs = Vec::new();
     let want = legs_spec.len();
     for (leg_id, spec) in legs_spec.iter().enumerate() {
-        match timeout(connect_timeout.min(CONNECT_TIMEOUT), crate::util::connect_race(spec, Duration::from_millis(250))).await {
+        match timeout(
+            connect_timeout.min(CONNECT_TIMEOUT),
+            crate::util::connect_race(spec, Duration::from_millis(250)),
+        )
+        .await
+        {
             Ok(Ok(s)) => {
                 crate::link::tune(&s);
                 // Session preamble for server session pairing.
                 let mut s = s;
                 let pre = session_preamble(session_id, leg_id as u8, want as u8);
-                if timeout(Duration::from_secs(5), s.write_all(&pre)).await.is_err() {
+                if timeout(Duration::from_secs(5), s.write_all(&pre))
+                    .await
+                    .is_err()
+                {
                     continue;
                 }
                 legs.push(s);
@@ -474,7 +556,13 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         bail!("tufan: no leg could connect");
     }
 
-    Ok(spawn_tufan_session(legs, secret.to_vec(), session_id, DIR_C2S, DIR_S2C))
+    Ok(spawn_tufan_session(
+        legs,
+        secret.to_vec(),
+        session_id,
+        DIR_C2S,
+        DIR_S2C,
+    ))
 }
 
 fn session_preamble(session_id: u64, leg_id: u8, expected_legs: u8) -> Vec<u8> {
@@ -505,11 +593,14 @@ impl TufanCarrierListener {
         let listener = TcpListener::bind(listen_addr).await?;
         let local_addr = listener.local_addr()?;
         let (tx_acc, rx_accepted) = tokio::sync::mpsc::channel::<(BoxRw, SocketAddr)>(64);
-        let sessions: Arc<StdMutex<HashMap<u64, PendingSession>>> = Arc::new(StdMutex::new(HashMap::new()));
+        let sessions: Arc<StdMutex<HashMap<u64, PendingSession>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
 
         tokio::spawn(async move {
             loop {
-                let Ok((tcp, peer)) = listener.accept().await else { break };
+                let Ok((tcp, peer)) = listener.accept().await else {
+                    break;
+                };
                 crate::link::tune(&tcp);
 
                 let mut tcp = tcp;
@@ -535,7 +626,9 @@ impl TufanCarrierListener {
                     entry.legs.push(tcp);
                     let ready = entry.legs.len() >= entry.expected_legs.max(1).min(MAX_LEGS);
                     if ready {
-                        let pending = g.remove(&sid).unwrap();
+                        let Some(pending) = g.remove(&sid) else {
+                            continue;
+                        };
                         ready_legs = Some(pending.legs);
                         peer0 = pending.peer;
                     }
@@ -574,7 +667,10 @@ impl TufanCarrierListener {
             }
         });
 
-        Ok(Self { rx_accepted, local_addr })
+        Ok(Self {
+            rx_accepted,
+            local_addr,
+        })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -585,7 +681,6 @@ impl TufanCarrierListener {
         self.rx_accepted.recv().await
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -608,7 +703,10 @@ mod tests {
     fn shard_aead_authentication_replay_and_nonce_uniqueness() {
         let key = derive_keys(b"tufan-test", 42, DIR_C2S);
         let ct = protect_shard(&key, 42, DIR_C2S, 0, b"shard-zero").unwrap();
-        assert_eq!(unprotect_shard(&key, 42, DIR_C2S, 0, &ct).unwrap(), b"shard-zero");
+        assert_eq!(
+            unprotect_shard(&key, 42, DIR_C2S, 0, &ct).unwrap(),
+            b"shard-zero"
+        );
         assert!(unprotect_shard(&key, 42, DIR_C2S, 1, &ct).is_none()); // wrong seq nonce
         assert!(unprotect_shard(&key, 42, DIR_S2C, 0, &ct).is_none()); // wrong direction key+nonce+aad
         assert!(unprotect_shard(&key, 43, DIR_C2S, 0, &ct).is_none()); // wrong session
@@ -631,7 +729,14 @@ mod tests {
         assert!(decode_frame(&inner).is_none());
         assert!(unprotect_shard(&[0; 32], 1, DIR_C2S, 0, &[]).is_none());
         let legs = parse_legs("tufan://1.2.3.4:443+1.2.3.4:444+x:9");
-        assert_eq!(legs, vec!["1.2.3.4:443".to_string(), "1.2.3.4:444".to_string(), "x:9".to_string()]);
+        assert_eq!(
+            legs,
+            vec![
+                "1.2.3.4:443".to_string(),
+                "1.2.3.4:444".to_string(),
+                "x:9".to_string()
+            ]
+        );
     }
 
     async fn echo_server(mut listener: TufanCarrierListener, need: usize) -> Vec<u8> {
@@ -654,7 +759,9 @@ mod tests {
     #[tokio::test]
     async fn loopback_single_leg_when_other_leg_blocked() {
         let secret = b"tufan-loopback1".to_vec();
-        let listener = TufanCarrierListener::bind("127.0.0.1:0", secret.clone()).await.unwrap();
+        let listener = TufanCarrierListener::bind("127.0.0.1:0", secret.clone())
+            .await
+            .unwrap();
         let addr = listener.local_addr();
         let need = 50 * 1024 + 13;
         let server = tokio::spawn(echo_server(listener, need));
@@ -665,19 +772,29 @@ mod tests {
         // Leg 1 = valid; leg 2 = blocked address that refuses connection; session proceeds on leg 1.
         let blocked = "127.0.0.1:1"; // nothing listens; connection refused
         let uri = format!("tufan://{addr}+{blocked}");
-        let client = connect(&uri, &secret, Duration::from_secs(5)).await.unwrap();
+        let client = connect(&uri, &secret, Duration::from_secs(5))
+            .await
+            .unwrap();
         let p2 = payload_c.clone();
         let mut reader = client;
-        let writer_done = tokio::spawn(async move { let _ = reader.write_all(&p2).await; reader });
+        let writer_done = tokio::spawn(async move {
+            let _ = reader.write_all(&p2).await;
+            reader
+        });
         let _ = writer_done.await;
-        let got = timeout(Duration::from_secs(30), server).await.unwrap().unwrap();
+        let got = timeout(Duration::from_secs(30), server)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got, payload);
     }
 
     #[tokio::test]
     async fn loopback_two_leg_duplicated_full_duplex() {
         let secret = b"tufan-loopback2".to_vec();
-        let listener = TufanCarrierListener::bind("127.0.0.1:0", secret.clone()).await.unwrap();
+        let listener = TufanCarrierListener::bind("127.0.0.1:0", secret.clone())
+            .await
+            .unwrap();
         let addr = listener.local_addr();
         let need = 50 * 1024 + 13;
         let server = tokio::spawn(echo_server(listener, need));
@@ -685,17 +802,29 @@ mod tests {
         let payload: Vec<u8> = (0..need as u32).map(|i| (i % 251) as u8).collect();
 
         let uri = format!("tufan://{addr}+{addr}");
-        let mut client = connect(&uri, &secret, Duration::from_secs(5)).await.unwrap();
+        let mut client = connect(&uri, &secret, Duration::from_secs(5))
+            .await
+            .unwrap();
         let p2 = payload.clone();
         let payload_len = payload.len();
-        let mut client = tokio::spawn(async move { let _ = client.write_all(&p2).await; client }).await.unwrap();
+        let mut client = tokio::spawn(async move {
+            let _ = client.write_all(&p2).await;
+            client
+        })
+        .await
+        .unwrap();
 
         let mut echoed = vec![0u8; payload_len];
-        let read_res = timeout(Duration::from_secs(30), client.read_exact(&mut echoed)).await.unwrap();
+        let read_res = timeout(Duration::from_secs(30), client.read_exact(&mut echoed))
+            .await
+            .unwrap();
         read_res.unwrap();
         assert_eq!(echoed, payload);
         let _ = client.shutdown().await;
-        let got = timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+        let got = timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(got, payload);
     }
 }

@@ -38,7 +38,9 @@ const WINDOW_MAX: usize = 512;
 
 /// Pure parser for `PEYVAND_UDP_WINDOW` (packets in flight): default 64, clamped to 16..=512.
 fn parse_window(v: Option<&str>) -> usize {
-    v.and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(WINDOW_SIZE).clamp(WINDOW_MIN, WINDOW_MAX)
+    v.and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(WINDOW_SIZE)
+        .clamp(WINDOW_MIN, WINDOW_MAX)
 }
 
 /// Send window / reorder budget. Throughput is capped at roughly `window * 1180 B / RTT`, so the
@@ -206,7 +208,15 @@ fn jittered_handshake_backoff(attempt: u32) -> Duration {
 
 /// Build a bare ACK / keepalive packet (seq 0, no payload).
 fn ack_packet(session_id: u64, flags: u8, ack: u32, ack_bits: u32, ts_ms: u32) -> Packet {
-    Packet { session_id, flags, seq: 0, ack, ack_bits, ts_ms, payload: Vec::new() }
+    Packet {
+        session_id,
+        flags,
+        seq: 0,
+        ack,
+        ack_bits,
+        ts_ms,
+        payload: Vec::new(),
+    }
 }
 
 /// Listener-visible session state shared with the session engine, so the
@@ -369,7 +379,11 @@ pub struct LossEstimator {
 
 impl LossEstimator {
     pub fn new() -> Self {
-        Self { ewma: 0.0, sent: 0, retx: 0 }
+        Self {
+            ewma: 0.0,
+            sent: 0,
+            retx: 0,
+        }
     }
     pub fn record_sent(&mut self) {
         self.sent = self.sent.saturating_add(1);
@@ -983,7 +997,11 @@ pub async fn connect(addr: &str, key: &[u8], connect_timeout: Duration) -> Resul
         .await?
         .next()
         .context("UDP transport: DNS lookup returned no address")?;
-    let bind_addr = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind_addr = if target.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let session_id = u64::from_be_bytes(rand_bytes::<8>());
     let key_vec = key.to_vec();
     let syn_wire = encode_packet(
@@ -1191,7 +1209,8 @@ impl UdpCarrierListener {
                         // forward to the engine so its peer address roams
                         // to the new source immediately.
                         shared.touch_any();
-                        let syn_ack = ack_packet(pkt.session_id, FLAG_SYN | FLAG_ACK, 1, 0, pkt.ts_ms);
+                        let syn_ack =
+                            ack_packet(pkt.session_id, FLAG_SYN | FLAG_ACK, 1, 0, pkt.ts_ms);
                         let _ = sock.send_to(&encode_packet(&key, &syn_ack), src).await;
                         let _ = s_tx.try_send((pkt, src));
                     } else {
@@ -1230,8 +1249,7 @@ impl UdpCarrierListener {
                     let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
                     let now = now_unix();
                     loop {
-                        let per_ip =
-                            guard.values().filter(|e| e.ip == src.ip()).count();
+                        let per_ip = guard.values().filter(|e| e.ip == src.ip()).count();
                         let over_total = guard.len() >= MAX_UDP_SESSIONS_TOTAL;
                         let over_ip = per_ip >= MAX_UDP_SESSIONS_PER_IP;
                         if !over_total && !over_ip {
@@ -1275,9 +1293,7 @@ impl UdpCarrierListener {
                         }
                     }
                     let per_ip = guard.values().filter(|e| e.ip == src.ip()).count();
-                    if guard.len() >= MAX_UDP_SESSIONS_TOTAL
-                        || per_ip >= MAX_UDP_SESSIONS_PER_IP
-                    {
+                    if guard.len() >= MAX_UDP_SESSIONS_TOTAL || per_ip >= MAX_UDP_SESSIONS_PER_IP {
                         continue;
                     }
                 }
@@ -1288,7 +1304,11 @@ impl UdpCarrierListener {
                 let shared = Arc::new(SessionShared::new());
                 sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(
                     sid,
-                    SessionEntry { ip: src.ip(), tx: s_tx, shared: shared.clone() },
+                    SessionEntry {
+                        ip: src.ip(),
+                        tx: s_tx,
+                        shared: shared.clone(),
+                    },
                 );
                 let sessions_rm = sessions.clone();
                 let stream = spawn_session_engine(
@@ -1298,13 +1318,23 @@ impl UdpCarrierListener {
                     src,
                     s_rx,
                     Some(Box::new(move || {
-                        sessions_rm.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                        sessions_rm
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&sid);
                     })),
                     Some(shared),
                 );
                 let syn_ack = ack_packet(sid, FLAG_SYN | FLAG_ACK, 1, 0, pkt.ts_ms);
-                if sock.send_to(&encode_packet(&key, &syn_ack), src).await.is_err() {
-                    sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                if sock
+                    .send_to(&encode_packet(&key, &syn_ack), src)
+                    .await
+                    .is_err()
+                {
+                    sessions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&sid);
                     continue;
                 }
                 if tx_acc.send((stream, src)).await.is_err() {
@@ -1313,7 +1343,9 @@ impl UdpCarrierListener {
             }
         });
 
-        Ok(Self { rx_accepted: rx_acc })
+        Ok(Self {
+            rx_accepted: rx_acc,
+        })
     }
 
     pub async fn accept(&mut self) -> Option<(BoxRw, SocketAddr)> {
@@ -1360,9 +1392,9 @@ mod tests {
         let now = 1_000u64;
         // (id, established, last_data, last_any)
         let cands = vec![
-            (1, true, now - 500, now - 5),   // established, long data-idle
-            (2, false, now - 10, now - 10),  // half-open
-            (3, true, now - 2, now - 2),     // actively transferring
+            (1, true, now - 500, now - 5),  // established, long data-idle
+            (2, false, now - 10, now - 10), // half-open
+            (3, true, now - 2, now - 2),    // actively transferring
         ];
         assert_eq!(pick_eviction_victim(&cands, now, 10), Some(2));
         let cands = vec![(1, true, now - 500, now - 5), (3, true, now - 2, now - 2)];
@@ -1402,8 +1434,7 @@ mod tests {
                 };
                 if let Some(pkt) = decode_packet(&srv_key, &buf[..n]) {
                     if pkt.flags & FLAG_SYN != 0 {
-                        let syn_ack =
-                            ack_packet(pkt.session_id, FLAG_SYN | FLAG_ACK, 1, 0, 0);
+                        let syn_ack = ack_packet(pkt.session_id, FLAG_SYN | FLAG_ACK, 1, 0, 0);
                         let _ = server
                             .send_to(&encode_packet(&srv_key, &syn_ack), src)
                             .await;
@@ -1413,7 +1444,11 @@ mod tests {
         });
         let t0 = Instant::now();
         let cli = connect(&addr.to_string(), &key, Duration::from_secs(6)).await;
-        assert!(cli.is_ok(), "slow SYNACK within budget must connect: {:?}", cli.err());
+        assert!(
+            cli.is_ok(),
+            "slow SYNACK within budget must connect: {:?}",
+            cli.err()
+        );
         assert!(t0.elapsed() >= Duration::from_millis(3_800));
     }
 
@@ -1462,7 +1497,9 @@ mod tests {
         let addr = probe.local_addr().unwrap();
         drop(probe);
 
-        let mut listener = UdpCarrierListener::bind(&addr.to_string(), key.clone()).await.unwrap();
+        let mut listener = UdpCarrierListener::bind(&addr.to_string(), key.clone())
+            .await
+            .unwrap();
         let srv = tokio::spawn(async move {
             let (mut s, _) = listener.accept().await.unwrap();
             let mut got = Vec::new();
@@ -1472,7 +1509,9 @@ mod tests {
             got
         });
 
-        let mut cli = connect(&addr.to_string(), &key, Duration::from_secs(3)).await.unwrap();
+        let mut cli = connect(&addr.to_string(), &key, Duration::from_secs(3))
+            .await
+            .unwrap();
         let payload: Vec<u8> = (0..131_072u32).map(|i| (i % 251) as u8).collect();
         cli.write_all(&payload).await.unwrap();
         cli.shutdown().await.unwrap();
@@ -1502,7 +1541,13 @@ mod fec_v2_tests {
             let parity = encode_fec_parity_k(&refs);
             for miss in 0..k {
                 let present: Vec<Option<&[u8]>> = (0..k)
-                    .map(|i| if i == miss { None } else { Some(sh[i].as_slice()) })
+                    .map(|i| {
+                        if i == miss {
+                            None
+                        } else {
+                            Some(sh[i].as_slice())
+                        }
+                    })
                     .collect();
                 let (idx, rec) = recover_fec_shard_k(&present, &parity).unwrap();
                 assert_eq!(idx, miss);
@@ -1586,7 +1631,10 @@ mod fec_v2_tests {
         assert_eq!(FecMode::parse("nope"), None);
         assert_eq!(FecMode::Off.initial_k(), 0);
         assert_eq!(FecMode::Moderate.initial_k(), FEC_GROUP_SIZE);
-        let levels: Vec<usize> = [0.0, 0.02, 0.06, 0.3].iter().map(|&l| auto_k_for_loss(l)).collect();
+        let levels: Vec<usize> = [0.0, 0.02, 0.06, 0.3]
+            .iter()
+            .map(|&l| auto_k_for_loss(l))
+            .collect();
         assert_eq!(levels, vec![8, 4, 3, 2]);
         // Spike to high loss: protect immediately (k=2).
         assert_eq!(auto_k_for_loss_stable(0.20, 8), 2);

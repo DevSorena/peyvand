@@ -117,9 +117,10 @@ pub fn spawn_signal_handler(ctl: Arc<ControlState>) {
     #[cfg(unix)]
     tokio::spawn(async move {
         use tokio::signal::unix::{signal, SignalKind};
-        let (Ok(mut term), Ok(mut int)) =
-            (signal(SignalKind::terminate()), signal(SignalKind::interrupt()))
-        else {
+        let (Ok(mut term), Ok(mut int)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
             eprintln!("[signal] cannot install SIGTERM/SIGINT handlers; shutdown will not drain");
             return;
         };
@@ -127,7 +128,9 @@ pub fn spawn_signal_handler(ctl: Arc<ControlState>) {
             _ = term.recv() => {}
             _ = int.recv() => {}
         }
-        eprintln!("[signal] shutdown requested: draining active streams (send again to force exit)");
+        eprintln!(
+            "[signal] shutdown requested: draining active streams (send again to force exit)"
+        );
         crate::intelligence::flush_learned_state();
         let deadline = Instant::now() + SIGNAL_DRAIN_DEADLINE;
         loop {
@@ -253,15 +256,19 @@ mod unix_impl {
     }
 
     fn peer_authorized(stream: &UnixStream) -> bool {
-        let Ok(cred) = stream.peer_cred() else { return false };
+        let Ok(cred) = stream.peer_cred() else {
+            return false;
+        };
         let uid = cred.uid();
         uid == 0 || process_euid().map_or(false, |my_uid| uid == my_uid)
     }
 
     fn esc_json(s: &str) -> String {
-        s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r")
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
     }
-
 
     /// SPEC §24 / threat model: control plane is read-only inspection + `drain` only.
     /// Policy-mutating RPCs require `PEYVAND_CONTROL_MUTATE=1` (opt-in for operators).
@@ -293,7 +300,13 @@ mod unix_impl {
                             s.action.as_str(),
                         )
                     }
-                    None => (stats::ADAPTIVE_CHUNK_BYTES.load(Relaxed), 0, 0.0, "healthy", "keep"),
+                    None => (
+                        stats::ADAPTIVE_CHUNK_BYTES.load(Relaxed),
+                        0,
+                        0.0,
+                        "healthy",
+                        "keep",
+                    ),
                 };
                 format!(
                     "{{\"ok\":true,\"role\":\"{}\",\"transport\":\"{}\",\"version\":\"{}\",\"uptime_secs\":{},\"draining\":{},\"links_ready\":{},\"mux_carriers\":{},\"rekeys\":{},\"udp_sessions\":{},\"ktunnel_sessions\":{},\"ktunnel_flows\":{},\"udp_fec_recovered\":{},\"udp_sessions_evicted\":{},\"udp_sessions_dropped_cap\":{},\"udp_half_open_expired\":{},\"udp_channel_drops\":{},\"udp_keepalives_sent\":{},\"fd_soft_limit\":{},\"reverse_exits\":{},\"streams_active\":{},\"streams_total\":{},\"bytes_up\":{},\"bytes_down\":{},\"fallback_active\":{},\"decoy_up\":{},\"chunk_bytes\":{},\"pacing_us\":{},\"loss_pct\":{:.2},\"recovery_pattern\":\"{}\",\"recovery_action\":\"{}\"}}\n",
@@ -336,7 +349,10 @@ mod unix_impl {
             "recovery.status" => {
                 if let Some(a) = &st.adaptive {
                     let s = a.snapshot();
-                    let prob_json = s.degradation_probability.map(|p| format!("{p:.4}")).unwrap_or_else(|| "null".to_string());
+                    let prob_json = s
+                        .degradation_probability
+                        .map(|p| format!("{p:.4}"))
+                        .unwrap_or_else(|| "null".to_string());
                     format!(
                         "{{\"ok\":true,\"pattern\":\"{}\",\"action\":\"{}\",\"confidence\":{},\"chunk_bytes\":{},\"pacing_us\":{},\"concurrency_cap\":{},\"loss_pct\":{:.2},\"recovery_actions\":{},\"clock_skew_dropped\":{},\"keepalive_dropped\":{},\"nlp_intent\":\"{}\",\"nlp_action\":\"{}\",\"nlp_confidence\":{:.3},\"nlp_abstained\":{},\"nlp_online_updates\":{},\"nlp_candidate_updates\":{},\"intelligence_mode\":\"{}\",\"predicted_severity\":{},\"projected_severity\":{},\"degradation_likely\":{},\"degradation_probability\":{},\"intelligence_path_score\":{:.1},\"measured_goodput_kbps\":{:.1},\"measured_jitter_ms\":{:.1},\"calibration_samples\":{},\"nlp_reverts\":{},\"nlp_rate_limited\":{},\"nlp_persist_failures\":{}}}\n",
                         s.pattern.as_str(), s.action.as_str(), s.confidence, s.chunk_bytes, s.pacing_us,
@@ -365,7 +381,11 @@ mod unix_impl {
                         )
                     })
                     .collect();
-                format!("{{\"ok\":true,\"count\":{},\"peers\":[{}]}}\n", items.len(), items.join(","))
+                format!(
+                    "{{\"ok\":true,\"count\":{},\"peers\":[{}]}}\n",
+                    items.len(),
+                    items.join(",")
+                )
             }
             "health.history" => {
                 let mut items = Vec::new();
@@ -417,7 +437,9 @@ mod unix_impl {
                 format!("{{\"ok\":true,\"forwards\":[{}]}}\n", items.join(","))
             }
             "forwards.add" => {
-                if !mutate_allowed() { return deny_mutate("forwards.add"); }
+                if !mutate_allowed() {
+                    return deny_mutate("forwards.add");
+                }
                 let spec_str = extract_json_str(line, "spec").unwrap_or_default();
                 if let Some(fwds) = &st.forwards {
                     match crate::forward::ForwardSpec::parse_many(&spec_str) {
@@ -428,14 +450,19 @@ mod unix_impl {
                             }
                             format!("{{\"ok\":true,\"added\":{added}}}\n")
                         }
-                        Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}\n", esc_json(&e.to_string())),
+                        Err(e) => format!(
+                            "{{\"ok\":false,\"error\":\"{}\"}}\n",
+                            esc_json(&e.to_string())
+                        ),
                     }
                 } else {
                     "{\"ok\":false,\"error\":\"forwards_unavailable\"}\n".to_string()
                 }
             }
             "forwards.remove" => {
-                if !mutate_allowed() { return deny_mutate("forwards.remove"); }
+                if !mutate_allowed() {
+                    return deny_mutate("forwards.remove");
+                }
                 let port = extract_json_str(line, "port").unwrap_or_default();
                 if let Some(fwds) = &st.forwards {
                     let removed = fwds.remove_by_port(&port);
@@ -457,34 +484,66 @@ mod unix_impl {
                 )
             }
             "kani.reset" => {
-                if !mutate_allowed() { return deny_mutate("kani.reset"); }
+                if !mutate_allowed() {
+                    return deny_mutate("kani.reset");
+                }
                 if let Some(a) = &st.adaptive {
                     let persisted = a.reset_nlp_online_weights();
-                    format!("{{\"ok\":true,\"reset\":\"online_delta_cleared\",\"persisted\":{}}}\n", persisted)
+                    format!(
+                        "{{\"ok\":true,\"reset\":\"online_delta_cleared\",\"persisted\":{}}}\n",
+                        persisted
+                    )
                 } else {
                     "{\"ok\":false,\"error\":\"adaptive_unavailable\"}\n".to_string()
                 }
             }
             "kani.reload" => {
-                if !mutate_allowed() { return deny_mutate("kani.reload"); }
-                let ok = st.adaptive.as_ref().map(|a| a.reload_nlp_model()).unwrap_or(false);
+                if !mutate_allowed() {
+                    return deny_mutate("kani.reload");
+                }
+                let ok = st
+                    .adaptive
+                    .as_ref()
+                    .map(|a| a.reload_nlp_model())
+                    .unwrap_or(false);
                 format!("{{\"ok\":{},\"reloaded\":\"nlp_model\"}}\n", ok)
             }
             "intelligence.reload_calibrator" => {
-                if !mutate_allowed() { return deny_mutate("intelligence.reload_calibrator"); }
-                let ok = st.adaptive.as_ref().map(|a| a.reload_risk_calibrator()).unwrap_or(false);
+                if !mutate_allowed() {
+                    return deny_mutate("intelligence.reload_calibrator");
+                }
+                let ok = st
+                    .adaptive
+                    .as_ref()
+                    .map(|a| a.reload_risk_calibrator())
+                    .unwrap_or(false);
                 format!("{{\"ok\":{},\"reloaded\":\"risk_calibrator\"}}\n", ok)
             }
             "kani.rollback" => {
-                if !mutate_allowed() { return deny_mutate("kani.rollback"); }
-                let ok = st.adaptive.as_ref().map(|a| a.rollback_nlp_model()).unwrap_or(false);
+                if !mutate_allowed() {
+                    return deny_mutate("kani.rollback");
+                }
+                let ok = st
+                    .adaptive
+                    .as_ref()
+                    .map(|a| a.rollback_nlp_model())
+                    .unwrap_or(false);
                 format!("{{\"ok\":{},\"rolled_back\":\"nlp_model\"}}\n", ok)
             }
             "intelligence.paths" => {
                 if let Some(a) = &st.adaptive {
-                    let items: Vec<String> = a.ranked_paths().iter().map(|p| {
-                        format!("{{\"path_id\":\"{}\",\"score\":{:.1},\"observations\":{}}}", esc_json(&p.path_id), p.score, p.observations)
-                    }).collect();
+                    let items: Vec<String> = a
+                        .ranked_paths()
+                        .iter()
+                        .map(|p| {
+                            format!(
+                                "{{\"path_id\":\"{}\",\"score\":{:.1},\"observations\":{}}}",
+                                esc_json(&p.path_id),
+                                p.score,
+                                p.observations
+                            )
+                        })
+                        .collect();
                     format!("{{\"ok\":true,\"paths\":[{}]}}\n", items.join(","))
                 } else {
                     "{\"ok\":true,\"paths\":[]}\n".to_string()
@@ -492,7 +551,11 @@ mod unix_impl {
             }
             "intelligence.export_calibration" => {
                 if let Some(a) = &st.adaptive {
-                    format!("{{\"ok\":true,\"samples\":{},\"tsv\":\"{}\"}}\n", a.calibration_samples(), esc_json(&a.export_calibration_tsv()))
+                    format!(
+                        "{{\"ok\":true,\"samples\":{},\"tsv\":\"{}\"}}\n",
+                        a.calibration_samples(),
+                        esc_json(&a.export_calibration_tsv())
+                    )
                 } else {
                     "{\"ok\":false,\"error\":\"adaptive_unavailable\"}\n".to_string()
                 }
@@ -535,7 +598,9 @@ mod unix_impl {
                 None => "{\"ok\":false,\"error\":\"no_exits\"}\n".to_string(),
             },
             "pool.drain" | "pool.undrain" => {
-                if !mutate_allowed() { return deny_mutate(&method); }
+                if !mutate_allowed() {
+                    return deny_mutate(&method);
+                }
                 let addr = extract_json_str(line, "addr").unwrap_or_default();
                 let on = method == "pool.drain";
                 match st.exits.as_ref() {
@@ -544,7 +609,9 @@ mod unix_impl {
                 }
             }
             "pool.failback" => {
-                if !mutate_allowed() { return deny_mutate("pool.failback"); }
+                if !mutate_allowed() {
+                    return deny_mutate("pool.failback");
+                }
                 match st.exits.as_ref() {
                     Some(e) => {
                         e.fail_back_now();
@@ -552,9 +619,11 @@ mod unix_impl {
                     }
                     None => "{\"ok\":false,\"error\":\"no_exits\"}\n".to_string(),
                 }
-            },
+            }
             "carrier.swap" => {
-                if !mutate_allowed() { return deny_mutate("carrier.swap"); }
+                if !mutate_allowed() {
+                    return deny_mutate("carrier.swap");
+                }
                 let target = extract_json_str(line, "addr").unwrap_or_default();
                 match st.exits.as_ref() {
                     Some(e) => {
@@ -626,20 +695,28 @@ mod unix_impl {
                 None => "{\"ok\":false,\"error\":\"dial_router_not_configured\"}\n".to_string(),
             },
             "dial.set" => {
-                if !mutate_allowed() { return deny_mutate("dial.set"); }
+                if !mutate_allowed() {
+                    return deny_mutate("dial.set");
+                }
                 let mode_str = extract_json_str(line, "mode").unwrap_or_default();
                 match (st.dial_router.as_ref(), DialMode::parse(&mode_str)) {
                     (Some(dr), Ok(m)) => {
                         dr.set_mode(m);
                         dr.status_json()
                     }
-                    (None, _) => "{\"ok\":false,\"error\":\"dial_router_not_configured\"}\n".to_string(),
-                    (_, Err(e)) => format!("{{\"ok\":false,\"error\":\"{}\"}}\n", esc_json(&e.to_string())),
+                    (None, _) => {
+                        "{\"ok\":false,\"error\":\"dial_router_not_configured\"}\n".to_string()
+                    }
+                    (_, Err(e)) => format!(
+                        "{{\"ok\":false,\"error\":\"{}\"}}\n",
+                        esc_json(&e.to_string())
+                    ),
                 }
             }
             "health.three_layer" => match st.exits.as_ref() {
                 Some(e) => {
-                    let res = crate::watchdog::check_three_layer_live(e, st.socks_addr.as_deref()).await;
+                    let res =
+                        crate::watchdog::check_three_layer_live(e, st.socks_addr.as_deref()).await;
                     format!(
                         "{{\"ok\":true,\"verdict\":\"{}\",\"service\":{},\"session\":{},\"data\":{},\"rtt_ms\":{:.1},\"detail\":\"{}\"}}\n",
                         res.verdict.as_str(),
@@ -657,7 +734,9 @@ mod unix_impl {
                 None => "{\"ok\":false,\"error\":\"adaptive_disabled\"}\n".to_string(),
             },
             "harsh_nlp.mode" => {
-                if !mutate_allowed() { return deny_mutate("harsh_nlp.mode"); }
+                if !mutate_allowed() {
+                    return deny_mutate("harsh_nlp.mode");
+                }
                 let m = extract_json_str(line, "mode").unwrap_or_else(|| "shadow".into());
                 let parsed = crate::harsh_nlp::PolicyMode::parse(&m);
                 match st.adaptive.as_ref() {
@@ -712,12 +791,16 @@ mod unix_impl {
             tokio::spawn(async move {
                 let _permit = permit;
                 let (rd, mut wr) = stream.into_split();
-                let mut limited = BufReader::new(tokio::io::AsyncReadExt::take(rd, MAX_RPC_LINE as u64));
+                let mut limited =
+                    BufReader::new(tokio::io::AsyncReadExt::take(rd, MAX_RPC_LINE as u64));
                 let mut line = String::new();
-                if let Ok(Ok(n)) = timeout(Duration::from_secs(3), limited.read_line(&mut line)).await {
+                if let Ok(Ok(n)) =
+                    timeout(Duration::from_secs(3), limited.read_line(&mut line)).await
+                {
                     if n > 0 && n <= MAX_RPC_LINE {
                         let resp = dispatch(&line, &st).await;
-                        let _ = timeout(Duration::from_secs(2), wr.write_all(resp.as_bytes())).await;
+                        let _ =
+                            timeout(Duration::from_secs(2), wr.write_all(resp.as_bytes())).await;
                     }
                 }
             });
@@ -740,7 +823,10 @@ mod tests {
     #[test]
     fn json_extractor_handles_escapes_and_embedded_keys() {
         let s = r#"{"symptom":"saw \"method\":\"drain\" inside log","method":"kani.diagnose"}"#;
-        assert_eq!(extract_json_str(s, "method").as_deref(), Some("kani.diagnose"));
+        assert_eq!(
+            extract_json_str(s, "method").as_deref(),
+            Some("kani.diagnose")
+        );
         assert_eq!(
             extract_json_str(s, "symptom").as_deref(),
             Some("saw \"method\":\"drain\" inside log")

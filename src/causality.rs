@@ -96,15 +96,18 @@ impl CausalityProfiler {
 
     pub fn note_handshake(&mut self, prefix16: &str, sni: &str, port: u16, now: u64) {
         if self.recent_handshakes.len() >= 256 {
-            self.recent_handshakes.retain(|_, (ts, _)| now.saturating_sub(*ts) <= 30);
+            self.recent_handshakes
+                .retain(|_, (ts, _)| now.saturating_sub(*ts) <= 30);
         }
-        self.recent_handshakes.insert(prefix16.to_string(), (now, format!("{sni}:{port}")));
+        self.recent_handshakes
+            .insert(prefix16.to_string(), (now, format!("{sni}:{port}")));
     }
 
     pub fn note_active_probe(&mut self, prefix16: &str, now: u64) -> Option<String> {
         let (hs_ts, sni_port) = self.recent_handshakes.get(prefix16)?.clone();
         if now.saturating_sub(hs_ts) <= 10 {
-            self.tainted_sni_ports.insert(sni_port.clone(), now.saturating_add(TAINT_COOLDOWN_SECS));
+            self.tainted_sni_ports
+                .insert(sni_port.clone(), now.saturating_add(TAINT_COOLDOWN_SECS));
             return Some(sni_port);
         }
         None
@@ -112,16 +115,24 @@ impl CausalityProfiler {
 
     pub fn is_tainted(&self, sni: &str, port: u16, now: u64) -> bool {
         let key = format!("{sni}:{port}");
-        self.tainted_sni_ports.get(&key).is_some_and(|until| now < *until)
+        self.tainted_sni_ports
+            .get(&key)
+            .is_some_and(|until| now < *until)
     }
 
     pub fn tainted_count(&self, now: u64) -> usize {
-        self.tainted_sni_ports.values().filter(|&&u| now < u).count()
+        self.tainted_sni_ports
+            .values()
+            .filter(|&&u| now < u)
+            .count()
     }
 
     pub fn diagnose(&self, now: u64) -> (DeathCause, SurgicalFix) {
         if self.tainted_count(now) > 0 && self.deaths.len() < 3 {
-            return (DeathCause::ActiveProbeTainted, SurgicalFix::TaintAndRotateSni);
+            return (
+                DeathCause::ActiveProbeTainted,
+                SurgicalFix::TaintAndRotateSni,
+            );
         }
         if self.deaths.len() < 3 {
             return (DeathCause::Unknown, SurgicalFix::None);
@@ -134,33 +145,61 @@ impl CausalityProfiler {
             .filter(|d| matches!(d.stage, DeathStage::FirstFlight | DeathStage::PostHandshake))
             .count();
         if ff_kills * 2 >= n {
-            let low_ttl_rsts = recent.iter().filter(|d| d.rst_ttl > 0 && d.rst_ttl <= 60).count();
+            let low_ttl_rsts = recent
+                .iter()
+                .filter(|d| d.rst_ttl > 0 && d.rst_ttl <= 60)
+                .count();
             if low_ttl_rsts * 2 >= ff_kills {
-                return (DeathCause::StatelessRstFlood, SurgicalFix::EnableGhostDesync);
+                return (
+                    DeathCause::StatelessRstFlood,
+                    SurgicalFix::EnableGhostDesync,
+                );
             }
-            return (DeathCause::FirstFlightFingerprint, SurgicalFix::RotatePrismAndAnyTls);
+            return (
+                DeathCause::FirstFlightFingerprint,
+                SurgicalFix::RotatePrismAndAnyTls,
+            );
         }
 
-        let mid: Vec<&DeathVector> = recent.iter().copied().filter(|d| d.stage == DeathStage::MidStream).collect();
+        let mid: Vec<&DeathVector> = recent
+            .iter()
+            .copied()
+            .filter(|d| d.stage == DeathStage::MidStream)
+            .collect();
         if mid.len() >= 3 {
-            let vols: Vec<f64> = mid.iter().map(|d| (d.bytes_up + d.bytes_down) as f64).collect();
+            let vols: Vec<f64> = mid
+                .iter()
+                .map(|d| (d.bytes_up + d.bytes_down) as f64)
+                .collect();
             let ages: Vec<f64> = mid.iter().map(|d| d.age_secs as f64).collect();
             let cv_vol = cv(&vols);
             let cv_age = cv(&ages);
             if cv_vol < 0.28 && cv_vol < cv_age {
-                return (DeathCause::VolumeCapTriggered, SurgicalFix::LowerMayflyBytesAndSplit);
+                return (
+                    DeathCause::VolumeCapTriggered,
+                    SurgicalFix::LowerMayflyBytesAndSplit,
+                );
             }
             if cv_age < 0.28 && cv_age <= cv_vol {
-                return (DeathCause::DurationCapTriggered, SurgicalFix::LowerMayflyAge);
+                return (
+                    DeathCause::DurationCapTriggered,
+                    SurgicalFix::LowerMayflyAge,
+                );
             }
-            let small_up = mid.iter().filter(|d| d.bytes_up < 8192 && d.bytes_down < 8192).count();
+            let small_up = mid
+                .iter()
+                .filter(|d| d.bytes_up < 8192 && d.bytes_down < 8192)
+                .count();
             if small_up * 2 >= mid.len() {
                 return (DeathCause::PmtuBlackhole, SurgicalFix::LowerMtuAndChunk);
             }
         }
 
         if self.tainted_count(now) > 0 {
-            return (DeathCause::ActiveProbeTainted, SurgicalFix::TaintAndRotateSni);
+            return (
+                DeathCause::ActiveProbeTainted,
+                SurgicalFix::TaintAndRotateSni,
+            );
         }
         (DeathCause::Unknown, SurgicalFix::None)
     }
@@ -196,7 +235,12 @@ mod tests {
     #[test]
     fn diagnoses_volume_cap_vs_first_flight_and_active_probe_tainting() {
         let mut cp = CausalityProfiler::new();
-        for &(vol, age) in &[(10_000_000u64, 40u64), (10_400_000, 120), (9_800_000, 210), (10_100_000, 75)] {
+        for &(vol, age) in &[
+            (10_000_000u64, 40u64),
+            (10_400_000, 120),
+            (9_800_000, 210),
+            (10_100_000, 75),
+        ] {
             cp.record_death(DeathVector {
                 stage: DeathStage::MidStream,
                 bytes_up: vol / 5,

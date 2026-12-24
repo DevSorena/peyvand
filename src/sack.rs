@@ -65,7 +65,9 @@ pub fn ranges_from_ids(base: u32, ids: &[u32]) -> Vec<(u32, u32)> {
             _ => out.push((o, 1)),
         }
     }
-    out.into_iter().map(|(o, l)| ((base + o) & MASK, l)).collect()
+    out.into_iter()
+        .map(|(o, l)| ((base + o) & MASK, l))
+        .collect()
 }
 
 /// Encodes the ack. Only the `max_ranges` nearest ranges are sent (they unblock the window first).
@@ -164,7 +166,11 @@ mod tests {
     fn roundtrip_random_sets_including_wraparound() {
         let mut r = Rng(5);
         for trial in 0..500 {
-            let base = if trial % 3 == 0 { MASK - (r.next() % 50) as u32 } else { (r.next() as u32) & MASK };
+            let base = if trial % 3 == 0 {
+                MASK - (r.next() % 50) as u32
+            } else {
+                (r.next() as u32) & MASK
+            };
             let mut ids = Vec::new();
             for _ in 0..(r.next() % 60) {
                 ids.push((base + 1 + (r.next() % 120) as u32) & MASK);
@@ -200,7 +206,13 @@ mod tests {
     #[test]
     fn empty_and_truncated() {
         let w = encode(7, &[], MAX_RANGES);
-        assert_eq!(decode(&w).unwrap(), Sack { base: 7, ranges: vec![] });
+        assert_eq!(
+            decode(&w).unwrap(),
+            Sack {
+                base: 7,
+                ranges: vec![]
+            }
+        );
         // 100 isolated ids: only the nearest `max_ranges` are sent
         let ids: Vec<u32> = (0..100).map(|i| 10 + 2 * i).collect();
         let w = encode(5, &ids, 10);
@@ -217,10 +229,22 @@ mod tests {
         assert!(decode(&[0x03, 0, 0, 1, 0]).is_none(), "wrong opcode");
         assert!(decode(&[OP_SACK, 0, 0, 1, 33]).is_none(), "too many ranges");
         assert!(decode(&[OP_SACK, 0, 0, 1, 1]).is_none(), "truncated");
-        assert!(decode(&[OP_SACK, 0, 0, 1, 1, 0, 1]).is_none(), "gap 0 touches base");
-        assert!(decode(&[OP_SACK, 0, 0, 1, 1, 2, 0]).is_none(), "empty range");
-        assert!(decode(&[OP_SACK, 0, 0, 1, 0, 9]).is_none(), "trailing bytes");
-        assert!(decode(&[OP_SACK, 0, 0, 1, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1]).is_none(), "varint too long");
+        assert!(
+            decode(&[OP_SACK, 0, 0, 1, 1, 0, 1]).is_none(),
+            "gap 0 touches base"
+        );
+        assert!(
+            decode(&[OP_SACK, 0, 0, 1, 1, 2, 0]).is_none(),
+            "empty range"
+        );
+        assert!(
+            decode(&[OP_SACK, 0, 0, 1, 0, 9]).is_none(),
+            "trailing bytes"
+        );
+        assert!(
+            decode(&[OP_SACK, 0, 0, 1, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1]).is_none(),
+            "varint too long"
+        );
         // two ranges whose total span exceeds half the id space
         let mut p = vec![OP_SACK, 0, 0, 1, 2];
         put_varint(&mut p, 5);

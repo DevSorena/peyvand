@@ -66,7 +66,9 @@ impl ActiveProbeGuard {
     }
 
     pub fn is_quarantined(&self, prefix16: &str, now: u64) -> bool {
-        self.quarantined.get(prefix16).is_some_and(|&until| now < until)
+        self.quarantined
+            .get(prefix16)
+            .is_some_and(|&until| now < until)
     }
 
     pub fn quarantined_count(&self, now: u64) -> usize {
@@ -82,7 +84,10 @@ impl ActiveProbeGuard {
         now: u64,
     ) -> (ProbeVerdict, DecoyAction) {
         if self.is_quarantined(prefix16, now) {
-            return (ProbeVerdict::ActiveProbeConfirmed, DecoyAction::MirrorDecoyRstLinger0);
+            return (
+                ProbeVerdict::ActiveProbeConfirmed,
+                DecoyAction::MirrorDecoyRstLinger0,
+            );
         }
 
         if let Some(&prev_ts) = self.seen.get(&first_flight_hash) {
@@ -94,7 +99,10 @@ impl ActiveProbeGuard {
                     self.quarantined
                         .insert(prefix16.to_string(), now.saturating_add(QUARANTINE_SECS));
                     self.taint_triggers = self.taint_triggers.saturating_add(1);
-                    return (ProbeVerdict::ActiveProbeConfirmed, DecoyAction::TaintAndRotate);
+                    return (
+                        ProbeVerdict::ActiveProbeConfirmed,
+                        DecoyAction::TaintAndRotate,
+                    );
                 }
                 return (ProbeVerdict::SuspiciousReplay, DecoyAction::MirrorDecoyFin);
             }
@@ -116,7 +124,10 @@ impl ActiveProbeGuard {
                 self.quarantined
                     .insert(prefix16.to_string(), now.saturating_add(QUARANTINE_SECS));
                 self.taint_triggers = self.taint_triggers.saturating_add(1);
-                return (ProbeVerdict::ActiveProbeConfirmed, DecoyAction::TaintAndRotate);
+                return (
+                    ProbeVerdict::ActiveProbeConfirmed,
+                    DecoyAction::TaintAndRotate,
+                );
             }
             let action = if bytes_len < 16 {
                 DecoyAction::MirrorDecoyRstLinger0
@@ -171,10 +182,19 @@ mod tests {
         assert_eq!((v0, a0), (ProbeVerdict::Legitimate, DecoyAction::Allow));
 
         let (v1, a1) = g.inspect("198.51.0.0/16", 0xABCD_1234, 128, true, 1005);
-        assert_eq!((v1, a1), (ProbeVerdict::SuspiciousReplay, DecoyAction::MirrorDecoyFin));
+        assert_eq!(
+            (v1, a1),
+            (ProbeVerdict::SuspiciousReplay, DecoyAction::MirrorDecoyFin)
+        );
 
         let (v2, a2) = g.inspect("198.51.0.0/16", 0xABCD_1234, 128, true, 1010);
-        assert_eq!((v2, a2), (ProbeVerdict::ActiveProbeConfirmed, DecoyAction::TaintAndRotate));
+        assert_eq!(
+            (v2, a2),
+            (
+                ProbeVerdict::ActiveProbeConfirmed,
+                DecoyAction::TaintAndRotate
+            )
+        );
         assert!(g.is_quarantined("198.51.0.0/16", 1020));
     }
 }

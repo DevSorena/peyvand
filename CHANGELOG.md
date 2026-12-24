@@ -1,3 +1,63 @@
+## v0.53.0 (2026-12-24) — quality/CI hardening + carrier fail-loud
+
+A hardening release: no new tunnel methods, but the safety nets that were
+supposed to catch regressions now actually run, and a silent carrier
+downgrade is fixed.
+
+- **Carrier scheme fail-loud (bug fix):** an unknown or non-dialable carrier
+  scheme (`baran://`, `kavir://`, a typo like `zalzla://`, ...) used to fall
+  through to a plain TCP dial of the literal `scheme://host` string — a
+  confusing DNS error at best, a silent covert-to-bare-TCP downgrade at
+  worst. It now errors explicitly and points at `peyvand transports`.
+  `CarrierKind::is_dialable()` (34 of 46 registered kinds) is locked to
+  `transport::needs_multi_transport()` by tests, so a carrier the registry
+  recommends can never route as bare TCP.
+- **CI actually checks what ships:** CI now runs `cargo fmt --check`,
+  `cargo clippy --features full --all-targets -- -D clippy::correctness`,
+  full-feature unit tests and a full-feature release build (previously CI
+  tested/built without `--features full` and installed clippy/rustfmt
+  without running them; only the release workflow built full). The whole
+  tree was rustfmt-formatted (one mechanical commit's worth of diff) and
+  machine-applicable clippy fixes applied.
+- **Weekly stress gate fixed + alarmed:** the scheduled stress workflow had
+  failed every run since 2026-11-28 (5/5) unnoticed. Root cause: any single
+  repetition of 90 cells/side dipping below its threshold failed the whole
+  side, which the completeness check then reported as INCOMPLETE, masking
+  the A/B verdict. Now each cell is judged by the median of its repetitions
+  (tunnel-up and post-storm recovery stay hard failures), completeness is
+  the exact expected cell count, FAIL vs INCOMPLETE are distinguished, the
+  gate emits a `::error::` annotation with the verdict, run logs are
+  uploaded with the artifact, and a scheduled failure opens/comments a
+  single deduped GitHub issue. `ab_compare.py` refuses to pass without a
+  common `clean` profile (exit 2) and a goodput-only move no longer fails
+  the gate unless ok% also drops (loopback goodput is runner-load noise).
+- **Identical branches fixed:** `deadman_mesh` blackout conditions merged;
+  `nafas` FEC repairs `loss<1%`/`loss<5%` both-1 merged with the rule
+  documented; `sadaf` session-id XOR/shift parenthesized.
+- **Hot-path panic audit:** production `unwrap`/`expect`/`panic` sites
+  audited (the ~852 raw count is almost all tests; 102 production sites,
+  mostly provably-safe HMAC-any-key and length-guarded fixed slices). The
+  riskiest were converted to graceful errors (join-code fields, pool/health/
+  cluster-lb selection, zalzal full-rank solve, ktunnel/tufan session
+  removal, ws length marker, recovery/intelligence empties): 102 -> 91
+  sites, and CI now ratchets the count (`audit_hot_paths.py
+  --max-panic-sites 91`) so it can only shrink. Release keeps
+  `panic = "abort"`.
+- **Rust 1.85 -> 1.88** (toolchain pin, `rust-version`, CI/release/stress
+  workflows) and **17 dependency updates** (tokio 1.55, rustls 0.23.49,
+  libc, mio, socket2, time 0.3.55 which required 1.88, ...). Full test
+  suite re-run on 1.88 with identical results.
+- **Helpers exercised locally (loopback):** `pathtest serve`+`run` end to
+  end (tcp/camo/ws/wss/ktunnel ok; udp rows fail only where the sandbox
+  blocks UDP), `ghost-plan`, `rescue check`, `revpath check`. Live
+  Iran<->Exit pair-test, ghost/mesh/lb/rescue/revpath on real servers and a
+  real Telegram event-bot send still need owner-supplied servers for this
+  release and are reported as pending, not passed.
+
+Tests: `cargo test --features full` 733 passed, 6 failed (pre-existing
+sandbox UDP-loopback block: nafas/sbsx/udp_transport/pair-test matrix),
+1 ignored. `tests/scripts_selftest.sh` 13/13. Clippy correctness clean.
+
 ## v0.52.0 (2026-12-18) — advanced FRP variants fixed and really deployable
 
 Live audit (Iran <-> foreign Exit, frp 0.72.1) found none of the 7 advanced

@@ -82,7 +82,12 @@ pub struct LaneCfg {
 
 impl LaneCfg {
     pub fn new(name: &str, kind: LaneKind, exit: &str, weight: f64) -> LaneCfg {
-        LaneCfg { name: name.to_string(), kind, exit: exit.to_string(), weight }
+        LaneCfg {
+            name: name.to_string(),
+            kind,
+            exit: exit.to_string(),
+            weight,
+        }
     }
 }
 
@@ -141,11 +146,16 @@ impl Hydra {
     }
 
     pub fn is_quarantined(&self, i: usize, now_ms: u64) -> bool {
-        self.lanes.get(i).map_or(false, |l| now_ms < l.quarantined_until_ms)
+        self.lanes
+            .get(i)
+            .map_or(false, |l| now_ms < l.quarantined_until_ms)
     }
 
     pub fn live_lanes(&self, now_ms: u64) -> usize {
-        self.lanes.iter().filter(|l| now_ms >= l.quarantined_until_ms).count()
+        self.lanes
+            .iter()
+            .filter(|l| now_ms >= l.quarantined_until_ms)
+            .count()
     }
 
     /// Normalised share of traffic per lane right now (sums to 1 unless there are no lanes).
@@ -241,7 +251,9 @@ impl Hydra {
     /// Fold the receiver's cumulative per-lane counts into loss estimates and quarantine state.
     pub fn apply_report(&mut self, recv_counts: &[u32], now_ms: u64) {
         for (i, l) in self.lanes.iter_mut().enumerate() {
-            let Some(&recv) = recv_counts.get(i) else { continue };
+            let Some(&recv) = recv_counts.get(i) else {
+                continue;
+            };
             let d_sent = l.sent_total.wrapping_sub(l.sent_at_report);
             if d_sent < MIN_SAMPLE {
                 continue;
@@ -251,7 +263,11 @@ impl Hydra {
             let sample = 1.0 - ratio;
             l.sent_at_report = l.sent_total;
             l.recv_at_report = recv;
-            l.loss = if l.samples == 0 { sample } else { l.loss * 0.5 + sample * 0.5 };
+            l.loss = if l.samples == 0 {
+                sample
+            } else {
+                l.loss * 0.5 + sample * 0.5
+            };
             l.samples = l.samples.saturating_add(1);
             if sample < 0.5 {
                 l.bad_streak = 0;
@@ -274,7 +290,11 @@ impl Hydra {
     /// Share-weighted loss across the live lanes.
     pub fn aggregate_loss(&self, now_ms: u64) -> f64 {
         let sh = self.shares(now_ms);
-        self.lanes.iter().zip(sh.iter()).map(|(l, s)| l.loss * *s).sum()
+        self.lanes
+            .iter()
+            .zip(sh.iter())
+            .map(|(l, s)| l.loss * *s)
+            .sum()
     }
 
     pub fn status(&self, now_ms: u64) -> String {
@@ -313,7 +333,9 @@ pub struct Tally {
 
 impl Tally {
     pub fn new(lanes: usize) -> Tally {
-        Tally { counts: vec![0; lanes.min(MAX_LANES)] }
+        Tally {
+            counts: vec![0; lanes.min(MAX_LANES)],
+        }
     }
 
     pub fn on_packet(&mut self, lane: usize) {
@@ -403,7 +425,10 @@ pub struct HydraRx {
 
 impl HydraRx {
     pub fn new(lanes: usize) -> HydraRx {
-        HydraRx { rx: Receiver::new(), tally: Tally::new(lanes) }
+        HydraRx {
+            rx: Receiver::new(),
+            tally: Tally::new(lanes),
+        }
     }
 
     /// Feed a packet that arrived on `lane`; returns bytes delivered in order (maybe empty).
@@ -519,7 +544,10 @@ mod tests {
         let recv = vec![h.lanes[0].sent_total, h.lanes[1].sent_total, 0];
         h.apply_report(&recv, now + 1000);
         let second_until = h.lanes[2].quarantined_until_ms;
-        assert!(second_until - (now + 1000) > first_until - 2000, "backoff must grow");
+        assert!(
+            second_until - (now + 1000) > first_until - 2000,
+            "backoff must grow"
+        );
         // now it recovers: everything sent on lane 2 in this window arrives
         now = second_until + 1;
         let before = h.lanes[2].sent_total;
@@ -566,7 +594,9 @@ mod tests {
         let mut rng = Rng(7);
         let mut tx = HydraTx::new(Sender::new(1100, 32, 8, 200), three_lanes());
         let mut rx = HydraRx::new(3);
-        let data: Vec<u8> = (0..320_000usize).map(|i| (i.wrapping_mul(31) % 251) as u8).collect();
+        let data: Vec<u8> = (0..320_000usize)
+            .map(|i| (i.wrapping_mul(31) % 251) as u8)
+            .collect();
         let mut pushed = 0usize;
         let mut next_push = 0u64;
         let one_way = 40u64;
@@ -632,9 +662,19 @@ mod tests {
             }
             now += 5;
         }
-        assert!(got == data, "stream not delivered: {} of {} bytes at {} ms", got.len(), data.len(), now);
+        assert!(
+            got == data,
+            "stream not delivered: {} of {} bytes at {} ms",
+            got.len(),
+            data.len(),
+            now
+        );
         assert!(saw_quarantine, "dead lane was never quarantined");
         let c = rx.tally.counts();
-        assert!(c[0] > c[2], "healthy lane should carry more than the dead one: {:?}", c);
+        assert!(
+            c[0] > c[2],
+            "healthy lane should carry more than the dead one: {:?}",
+            c
+        );
     }
 }

@@ -54,7 +54,10 @@ impl PathTestCode {
                 parts.push(format!("h6={h6}"));
             }
         }
-        format!("{PT_CODE_PREFIX}{}", b64url_encode(parts.join("&").as_bytes()))
+        format!(
+            "{PT_CODE_PREFIX}{}",
+            b64url_encode(parts.join("&").as_bytes())
+        )
     }
 
     pub fn decode(raw: &str) -> Result<Self> {
@@ -70,7 +73,9 @@ impl PathTestCode {
                 m.insert(k.to_string(), v.to_string());
             }
         }
-        let host = m.remove("h").context("missing host 'h' in path test code")?;
+        let host = m
+            .remove("h")
+            .context("missing host 'h' in path test code")?;
         let base_port: u16 = m
             .remove("p")
             .context("missing base port 'p'")?
@@ -78,10 +83,20 @@ impl PathTestCode {
             .context("invalid base port")?;
         let ssh_port: u16 = m.remove("ssh").and_then(|v| v.parse().ok()).unwrap_or(22);
         let secret_hex = m.remove("t").context("missing secret 't'")?;
-        let sni = m.remove("sni").unwrap_or_else(|| "www.cloudflare.com".to_string());
+        let sni = m
+            .remove("sni")
+            .unwrap_or_else(|| "www.cloudflare.com".to_string());
         let minutes: u16 = m.remove("m").and_then(|v| v.parse().ok()).unwrap_or(5);
         let host6 = m.remove("h6").filter(|v| !v.is_empty());
-        Ok(Self { host, host6, base_port, ssh_port, secret_hex, sni, minutes })
+        Ok(Self {
+            host,
+            host6,
+            base_port,
+            ssh_port,
+            secret_hex,
+            sni,
+            minutes,
+        })
     }
 }
 
@@ -103,12 +118,24 @@ pub fn calculate_score(loss_pct: f64, rtt_ms: f64, jitter_ms: f64) -> u8 {
     // A probe that produced no usable numbers must never score as healthy:
     // NaN comparisons are all false, so without this guard a NaN RTT/jitter
     // used to sail through with a near-perfect score.
-    let loss = if loss_pct.is_finite() { loss_pct.clamp(0.0, 100.0) } else { 100.0 };
+    let loss = if loss_pct.is_finite() {
+        loss_pct.clamp(0.0, 100.0)
+    } else {
+        100.0
+    };
     if loss >= 100.0 {
         return 0;
     }
-    let rtt = if rtt_ms.is_finite() { rtt_ms.max(0.0) } else { 5_000.0 };
-    let jitter = if jitter_ms.is_finite() { jitter_ms.max(0.0) } else { 1_000.0 };
+    let rtt = if rtt_ms.is_finite() {
+        rtt_ms.max(0.0)
+    } else {
+        5_000.0
+    };
+    let jitter = if jitter_ms.is_finite() {
+        jitter_ms.max(0.0)
+    } else {
+        1_000.0
+    };
     let mut score = 100.0;
     score -= loss * 3.0;
     if rtt > 50.0 {
@@ -241,7 +268,14 @@ pub async fn serve(
         });
     }
 
-    let ws_l = Arc::new(WsCarrierListener::bind(&format!("0.0.0.0:{}", base_port + OFF_WS), secret.clone(), None).await?);
+    let ws_l = Arc::new(
+        WsCarrierListener::bind(
+            &format!("0.0.0.0:{}", base_port + OFF_WS),
+            secret.clone(),
+            None,
+        )
+        .await?,
+    );
     {
         let wl = ws_l.clone();
         tokio::spawn(async move {
@@ -278,21 +312,31 @@ pub async fn serve(
         });
     }
 
-    let mut u_l = UdpCarrierListener::bind(&format!("0.0.0.0:{}", base_port + OFF_UDP_FEC), secret.clone()).await?;
+    let mut u_l = UdpCarrierListener::bind(
+        &format!("0.0.0.0:{}", base_port + OFF_UDP_FEC),
+        secret.clone(),
+    )
+    .await?;
     tokio::spawn(async move {
         while let Some((st, _)) = u_l.accept().await {
             tokio::spawn(echo_stream(st));
         }
     });
 
-    let mut k_l = KtunnelListener::bind(&format!("0.0.0.0:{}", base_port + OFF_KTUNNEL), secret.clone()).await?;
+    let mut k_l = KtunnelListener::bind(
+        &format!("0.0.0.0:{}", base_port + OFF_KTUNNEL),
+        secret.clone(),
+    )
+    .await?;
     tokio::spawn(async move {
         while let Some((st, _)) = k_l.accept().await {
             tokio::spawn(echo_stream(st));
         }
     });
 
-    let mut sbsx_l = SbsxCarrierListener::bind(&format!("0.0.0.0:{}", base_port + OFF_SBSX), secret.clone()).await?;
+    let mut sbsx_l =
+        SbsxCarrierListener::bind(&format!("0.0.0.0:{}", base_port + OFF_SBSX), secret.clone())
+            .await?;
     tokio::spawn(async move {
         while let Some((st, _)) = sbsx_l.accept().await {
             tokio::spawn(echo_stream(st));
@@ -300,9 +344,16 @@ pub async fn serve(
     });
 
     println!("pathtest-code: {}", code.encode());
-    println!("ports:         {}..={} (TCP/UDP, Camo, WS, WSS, UDP+FEC, Ktunnel, SBS-X)", base_port, base_port + OFF_SBSX);
+    println!(
+        "ports:         {}..={} (TCP/UDP, Camo, WS, WSS, UDP+FEC, Ktunnel, SBS-X)",
+        base_port,
+        base_port + OFF_SBSX
+    );
     println!("expires-in:    {} minute(s)", minutes);
-    println!("Run on the other server:\n  peyvand pathtest run {}", code.encode());
+    println!(
+        "Run on the other server:\n  peyvand pathtest run {}",
+        code.encode()
+    );
 
     tokio::time::sleep(Duration::from_secs((minutes as u64) * 60)).await;
     Ok(())
@@ -391,7 +442,11 @@ async fn probe_raw_udp(addr: &str) -> Result<(f64, f64, f64)> {
 }
 
 async fn probe_ssh_banner(host: &str, port: u16) -> Result<f64> {
-    let addr = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let addr = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
     let t0 = Instant::now();
     let mut s = timeout(Duration::from_secs(4), TcpStream::connect(&addr)).await??;
     let mut buf = [0u8; 32];
@@ -417,192 +472,444 @@ pub async fn run_client(code_str: &str) -> Result<Vec<CarrierProbeResult>> {
     let mut out = Vec::new();
 
     let tcp_addr = format!("{host}:{}", base + OFF_TCP_UDP);
-    out.push(match timeout(Duration::from_secs(6), TcpStream::connect(&tcp_addr)).await {
-        Ok(Ok(s)) => match measure_stream_echo(Box::new(s)).await {
-            Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                id: "tcp", name: "TCP", proto: "tcp", status: "ok",
-                rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score_full(0.0, rtt, jit, mbps), note: "clean".into(),
+    out.push(
+        match timeout(Duration::from_secs(6), TcpStream::connect(&tcp_addr)).await {
+            Ok(Ok(s)) => match measure_stream_echo(Box::new(s)).await {
+                Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                    id: "tcp",
+                    name: "TCP",
+                    proto: "tcp",
+                    status: "ok",
+                    rtt_ms: rtt,
+                    jitter_ms: jit,
+                    loss_pct: 0.0,
+                    mbps,
+                    score: calculate_score_full(0.0, rtt, jit, mbps),
+                    note: "clean".into(),
+                },
+                Err(e) => CarrierProbeResult {
+                    id: "tcp",
+                    name: "TCP",
+                    proto: "tcp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
+                },
             },
-            Err(e) => CarrierProbeResult {
-                id: "tcp", name: "TCP", proto: "tcp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
+            _ => CarrierProbeResult {
+                id: "tcp",
+                name: "TCP",
+                proto: "tcp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: "connect failed".into(),
             },
         },
-        _ => CarrierProbeResult {
-            id: "tcp", name: "TCP", proto: "tcp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: "connect failed".into(),
-        },
-    });
+    );
 
     out.push(match probe_raw_udp(&tcp_addr).await {
         Ok((rtt, jit, loss)) => CarrierProbeResult {
-            id: "udp", name: "UDP (raw)", proto: "udp", status: "ok",
-            rtt_ms: rtt, jitter_ms: jit, loss_pct: loss, mbps: 0.0,
-            score: calculate_score(loss, rtt, jit), note: format!("loss {loss:.0}%"),
+            id: "udp",
+            name: "UDP (raw)",
+            proto: "udp",
+            status: "ok",
+            rtt_ms: rtt,
+            jitter_ms: jit,
+            loss_pct: loss,
+            mbps: 0.0,
+            score: calculate_score(loss, rtt, jit),
+            note: format!("loss {loss:.0}%"),
         },
         Err(e) => CarrierProbeResult {
-            id: "udp", name: "UDP (raw)", proto: "udp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
+            id: "udp",
+            name: "UDP (raw)",
+            proto: "udp",
+            status: "fail",
+            rtt_ms: 0.0,
+            jitter_ms: 0.0,
+            loss_pct: 100.0,
+            mbps: 0.0,
+            score: 0,
+            note: e.to_string(),
         },
     });
 
     let camo_addr = format!("{host}:{}", base + OFF_CAMO);
-    out.push(match timeout(Duration::from_secs(6), TcpStream::connect(&camo_addr)).await {
-        Ok(Ok(s)) => match camo::client(s, &camo_cfg).await {
-            Ok(st) => match measure_stream_echo(st).await {
-                Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                    id: "camo", name: "TCP+Camo TLS", proto: "tcp", status: "ok",
-                    rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                    score: calculate_score_full(0.0, rtt, jit, mbps), note: format!("sni={}", code.sni),
+    out.push(
+        match timeout(Duration::from_secs(6), TcpStream::connect(&camo_addr)).await {
+            Ok(Ok(s)) => match camo::client(s, &camo_cfg).await {
+                Ok(st) => match measure_stream_echo(st).await {
+                    Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                        id: "camo",
+                        name: "TCP+Camo TLS",
+                        proto: "tcp",
+                        status: "ok",
+                        rtt_ms: rtt,
+                        jitter_ms: jit,
+                        loss_pct: 0.0,
+                        mbps,
+                        score: calculate_score_full(0.0, rtt, jit, mbps),
+                        note: format!("sni={}", code.sni),
+                    },
+                    Err(e) => CarrierProbeResult {
+                        id: "camo",
+                        name: "TCP+Camo TLS",
+                        proto: "tcp",
+                        status: "fail",
+                        rtt_ms: 0.0,
+                        jitter_ms: 0.0,
+                        loss_pct: 100.0,
+                        mbps: 0.0,
+                        score: 0,
+                        note: e.to_string(),
+                    },
                 },
                 Err(e) => CarrierProbeResult {
-                    id: "camo", name: "TCP+Camo TLS", proto: "tcp", status: "fail",
-                    rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-                },
-            },
-            Err(e) => CarrierProbeResult {
-                id: "camo", name: "TCP+Camo TLS", proto: "tcp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-            },
-        },
-        _ => CarrierProbeResult {
-            id: "camo", name: "TCP+Camo TLS", proto: "tcp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: "connect failed".into(),
-        },
-    });
-
-    let ws_addr = format!("{host}:{}", base + OFF_WS);
-    out.push(match ws_transport::connect_ws(&ws_addr, &secret, Duration::from_secs(6)).await {
-        Ok(st) => match measure_stream_echo(st).await {
-            Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                id: "ws", name: "WebSocket (ws://)", proto: "tcp", status: "ok",
-                rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score_full(0.0, rtt, jit, mbps), note: "RFC 6455".into(),
-            },
-            Err(e) => CarrierProbeResult {
-                id: "ws", name: "WebSocket (ws://)", proto: "tcp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-            },
-        },
-        Err(e) => CarrierProbeResult {
-            id: "ws", name: "WebSocket (ws://)", proto: "tcp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-        },
-    });
-
-    let wss_addr = format!("{host}:{}", base + OFF_WSS);
-    out.push(match ws_transport::connect_wss(&wss_addr, &camo_cfg, Duration::from_secs(6)).await {
-        Ok(st) => match measure_stream_echo(st).await {
-            Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                id: "wss", name: "WSS (wss://)", proto: "tcp", status: "ok",
-                rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score_full(0.0, rtt, jit, mbps), note: "TLS+WS".into(),
-            },
-            Err(e) => CarrierProbeResult {
-                id: "wss", name: "WSS (wss://)", proto: "tcp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-            },
-        },
-        Err(e) => CarrierProbeResult {
-            id: "wss", name: "WSS (wss://)", proto: "tcp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-        },
-    });
-
-    let udp_fec_addr = format!("{host}:{}", base + OFF_UDP_FEC);
-    out.push(match udp_transport::connect(&udp_fec_addr, &secret, Duration::from_secs(6)).await {
-        Ok(st) => match measure_stream_echo(st).await {
-            Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                id: "udp+fec", name: "UDP+ARQ+FEC (udp://)", proto: "udp", status: "ok",
-                rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score_full(0.0, rtt, jit, mbps), note: "0-RTT FEC".into(),
-            },
-            Err(e) => CarrierProbeResult {
-                id: "udp+fec", name: "UDP+ARQ+FEC (udp://)", proto: "udp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-            },
-        },
-        Err(e) => CarrierProbeResult {
-            id: "udp+fec", name: "UDP+ARQ+FEC (udp://)", proto: "udp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-        },
-    });
-
-    let ktun_addr = format!("{host}:{}", base + OFF_KTUNNEL);
-    out.push(match ktunnel::connect(&ktun_addr, &secret, ktunnel::DEFAULT_KTUN_FLOWS, Duration::from_secs(6)).await {
-        Ok(st) => match measure_stream_echo(st).await {
-            Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                id: "ktunnel", name: "Ktunnel Mux (ktunnel://)", proto: "tcp", status: "ok",
-                rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score_full(0.0, rtt, jit, mbps), note: "8 flows".into(),
-            },
-            Err(e) => CarrierProbeResult {
-                id: "ktunnel", name: "Ktunnel Mux (ktunnel://)", proto: "tcp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-            },
-        },
-        Err(e) => CarrierProbeResult {
-            id: "ktunnel", name: "Ktunnel Mux (ktunnel://)", proto: "tcp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-        },
-    });
-
-    let sbsx_addr = format!("{host}:{}", base + OFF_SBSX);
-    out.push(match sbsx::connect(&sbsx_addr, &secret, Duration::from_secs(6)).await {
-        Ok(st) => match measure_stream_echo(st).await {
-            Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                id: "sbsx", name: "SBS-X Radio/Stealth (sbsx://)", proto: "udp", status: "ok",
-                rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                score: calculate_score_full(0.0, rtt, jit, mbps), note: "RS-FEC+0fp".into(),
-            },
-            Err(e) => CarrierProbeResult {
-                id: "sbsx", name: "SBS-X Radio/Stealth (sbsx://)", proto: "udp", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-            },
-        },
-        Err(e) => CarrierProbeResult {
-            id: "sbsx", name: "SBS-X Radio/Stealth (sbsx://)", proto: "udp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
-        },
-    });
-
-    if let Some(h6) = &code.host6 {
-        let v6_addr = format!("[{h6}]:{}", base + OFF_TCP_UDP);
-        out.push(match timeout(Duration::from_secs(5), TcpStream::connect(&v6_addr)).await {
-            Ok(Ok(s)) => match measure_stream_echo(Box::new(s)).await {
-                Ok((rtt, jit, mbps)) => CarrierProbeResult {
-                    id: "tcp6", name: "TCP over IPv6 (4in6 ready)", proto: "tcp6", status: "ok",
-                    rtt_ms: rtt, jitter_ms: jit, loss_pct: 0.0, mbps,
-                    score: calculate_score_full(0.0, rtt, jit, mbps), note: h6.clone(),
-                },
-                Err(e) => CarrierProbeResult {
-                    id: "tcp6", name: "TCP over IPv6", proto: "tcp6", status: "fail",
-                    rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
+                    id: "camo",
+                    name: "TCP+Camo TLS",
+                    proto: "tcp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
                 },
             },
             _ => CarrierProbeResult {
-                id: "tcp6", name: "TCP over IPv6", proto: "tcp6", status: "fail",
-                rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: "IPv6 unreachable".into(),
+                id: "camo",
+                name: "TCP+Camo TLS",
+                proto: "tcp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: "connect failed".into(),
             },
-        });
+        },
+    );
+
+    let ws_addr = format!("{host}:{}", base + OFF_WS);
+    out.push(
+        match ws_transport::connect_ws(&ws_addr, &secret, Duration::from_secs(6)).await {
+            Ok(st) => match measure_stream_echo(st).await {
+                Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                    id: "ws",
+                    name: "WebSocket (ws://)",
+                    proto: "tcp",
+                    status: "ok",
+                    rtt_ms: rtt,
+                    jitter_ms: jit,
+                    loss_pct: 0.0,
+                    mbps,
+                    score: calculate_score_full(0.0, rtt, jit, mbps),
+                    note: "RFC 6455".into(),
+                },
+                Err(e) => CarrierProbeResult {
+                    id: "ws",
+                    name: "WebSocket (ws://)",
+                    proto: "tcp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
+                },
+            },
+            Err(e) => CarrierProbeResult {
+                id: "ws",
+                name: "WebSocket (ws://)",
+                proto: "tcp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: e.to_string(),
+            },
+        },
+    );
+
+    let wss_addr = format!("{host}:{}", base + OFF_WSS);
+    out.push(
+        match ws_transport::connect_wss(&wss_addr, &camo_cfg, Duration::from_secs(6)).await {
+            Ok(st) => match measure_stream_echo(st).await {
+                Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                    id: "wss",
+                    name: "WSS (wss://)",
+                    proto: "tcp",
+                    status: "ok",
+                    rtt_ms: rtt,
+                    jitter_ms: jit,
+                    loss_pct: 0.0,
+                    mbps,
+                    score: calculate_score_full(0.0, rtt, jit, mbps),
+                    note: "TLS+WS".into(),
+                },
+                Err(e) => CarrierProbeResult {
+                    id: "wss",
+                    name: "WSS (wss://)",
+                    proto: "tcp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
+                },
+            },
+            Err(e) => CarrierProbeResult {
+                id: "wss",
+                name: "WSS (wss://)",
+                proto: "tcp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: e.to_string(),
+            },
+        },
+    );
+
+    let udp_fec_addr = format!("{host}:{}", base + OFF_UDP_FEC);
+    out.push(
+        match udp_transport::connect(&udp_fec_addr, &secret, Duration::from_secs(6)).await {
+            Ok(st) => match measure_stream_echo(st).await {
+                Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                    id: "udp+fec",
+                    name: "UDP+ARQ+FEC (udp://)",
+                    proto: "udp",
+                    status: "ok",
+                    rtt_ms: rtt,
+                    jitter_ms: jit,
+                    loss_pct: 0.0,
+                    mbps,
+                    score: calculate_score_full(0.0, rtt, jit, mbps),
+                    note: "0-RTT FEC".into(),
+                },
+                Err(e) => CarrierProbeResult {
+                    id: "udp+fec",
+                    name: "UDP+ARQ+FEC (udp://)",
+                    proto: "udp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
+                },
+            },
+            Err(e) => CarrierProbeResult {
+                id: "udp+fec",
+                name: "UDP+ARQ+FEC (udp://)",
+                proto: "udp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: e.to_string(),
+            },
+        },
+    );
+
+    let ktun_addr = format!("{host}:{}", base + OFF_KTUNNEL);
+    out.push(
+        match ktunnel::connect(
+            &ktun_addr,
+            &secret,
+            ktunnel::DEFAULT_KTUN_FLOWS,
+            Duration::from_secs(6),
+        )
+        .await
+        {
+            Ok(st) => match measure_stream_echo(st).await {
+                Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                    id: "ktunnel",
+                    name: "Ktunnel Mux (ktunnel://)",
+                    proto: "tcp",
+                    status: "ok",
+                    rtt_ms: rtt,
+                    jitter_ms: jit,
+                    loss_pct: 0.0,
+                    mbps,
+                    score: calculate_score_full(0.0, rtt, jit, mbps),
+                    note: "8 flows".into(),
+                },
+                Err(e) => CarrierProbeResult {
+                    id: "ktunnel",
+                    name: "Ktunnel Mux (ktunnel://)",
+                    proto: "tcp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
+                },
+            },
+            Err(e) => CarrierProbeResult {
+                id: "ktunnel",
+                name: "Ktunnel Mux (ktunnel://)",
+                proto: "tcp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: e.to_string(),
+            },
+        },
+    );
+
+    let sbsx_addr = format!("{host}:{}", base + OFF_SBSX);
+    out.push(
+        match sbsx::connect(&sbsx_addr, &secret, Duration::from_secs(6)).await {
+            Ok(st) => match measure_stream_echo(st).await {
+                Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                    id: "sbsx",
+                    name: "SBS-X Radio/Stealth (sbsx://)",
+                    proto: "udp",
+                    status: "ok",
+                    rtt_ms: rtt,
+                    jitter_ms: jit,
+                    loss_pct: 0.0,
+                    mbps,
+                    score: calculate_score_full(0.0, rtt, jit, mbps),
+                    note: "RS-FEC+0fp".into(),
+                },
+                Err(e) => CarrierProbeResult {
+                    id: "sbsx",
+                    name: "SBS-X Radio/Stealth (sbsx://)",
+                    proto: "udp",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: e.to_string(),
+                },
+            },
+            Err(e) => CarrierProbeResult {
+                id: "sbsx",
+                name: "SBS-X Radio/Stealth (sbsx://)",
+                proto: "udp",
+                status: "fail",
+                rtt_ms: 0.0,
+                jitter_ms: 0.0,
+                loss_pct: 100.0,
+                mbps: 0.0,
+                score: 0,
+                note: e.to_string(),
+            },
+        },
+    );
+
+    if let Some(h6) = &code.host6 {
+        let v6_addr = format!("[{h6}]:{}", base + OFF_TCP_UDP);
+        out.push(
+            match timeout(Duration::from_secs(5), TcpStream::connect(&v6_addr)).await {
+                Ok(Ok(s)) => match measure_stream_echo(Box::new(s)).await {
+                    Ok((rtt, jit, mbps)) => CarrierProbeResult {
+                        id: "tcp6",
+                        name: "TCP over IPv6 (4in6 ready)",
+                        proto: "tcp6",
+                        status: "ok",
+                        rtt_ms: rtt,
+                        jitter_ms: jit,
+                        loss_pct: 0.0,
+                        mbps,
+                        score: calculate_score_full(0.0, rtt, jit, mbps),
+                        note: h6.clone(),
+                    },
+                    Err(e) => CarrierProbeResult {
+                        id: "tcp6",
+                        name: "TCP over IPv6",
+                        proto: "tcp6",
+                        status: "fail",
+                        rtt_ms: 0.0,
+                        jitter_ms: 0.0,
+                        loss_pct: 100.0,
+                        mbps: 0.0,
+                        score: 0,
+                        note: e.to_string(),
+                    },
+                },
+                _ => CarrierProbeResult {
+                    id: "tcp6",
+                    name: "TCP over IPv6",
+                    proto: "tcp6",
+                    status: "fail",
+                    rtt_ms: 0.0,
+                    jitter_ms: 0.0,
+                    loss_pct: 100.0,
+                    mbps: 0.0,
+                    score: 0,
+                    note: "IPv6 unreachable".into(),
+                },
+            },
+        );
     } else {
         out.push(CarrierProbeResult {
-            id: "tcp6", name: "TCP over IPv6", proto: "tcp6", status: "skip",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 0.0, mbps: 0.0, score: 0,
+            id: "tcp6",
+            name: "TCP over IPv6",
+            proto: "tcp6",
+            status: "skip",
+            rtt_ms: 0.0,
+            jitter_ms: 0.0,
+            loss_pct: 0.0,
+            mbps: 0.0,
+            score: 0,
             note: "server has no public IPv6".into(),
         });
     }
 
     out.push(match probe_ssh_banner(&host, code.ssh_port).await {
         Ok(rtt) => CarrierProbeResult {
-            id: "ssh", name: "Bagher SSH (ssh://)", proto: "tcp", status: "ok",
-            rtt_ms: rtt, jitter_ms: 0.0, loss_pct: 0.0, mbps: 0.0,
-            score: calculate_score(0.0, rtt, 0.0), note: format!("port {}", code.ssh_port),
+            id: "ssh",
+            name: "Bagher SSH (ssh://)",
+            proto: "tcp",
+            status: "ok",
+            rtt_ms: rtt,
+            jitter_ms: 0.0,
+            loss_pct: 0.0,
+            mbps: 0.0,
+            score: calculate_score(0.0, rtt, 0.0),
+            note: format!("port {}", code.ssh_port),
         },
         Err(e) => CarrierProbeResult {
-            id: "ssh", name: "Bagher SSH (ssh://)", proto: "tcp", status: "fail",
-            rtt_ms: 0.0, jitter_ms: 0.0, loss_pct: 100.0, mbps: 0.0, score: 0, note: e.to_string(),
+            id: "ssh",
+            name: "Bagher SSH (ssh://)",
+            proto: "tcp",
+            status: "fail",
+            rtt_ms: 0.0,
+            jitter_ms: 0.0,
+            loss_pct: 100.0,
+            mbps: 0.0,
+            score: 0,
+            note: e.to_string(),
         },
     });
 
@@ -629,7 +936,11 @@ pub fn format_table(results: &[CarrierProbeResult]) -> String {
     if let Some(b) = best {
         s.push_str(&format!(
             "\nRecommended carrier: {} (score {}/100, status={}, rtt={:.1}ms, {:.1} Mbps)\n",
-            b.name, b.score, determine_status(b.score, b.loss_pct), b.rtt_ms, b.mbps
+            b.name,
+            b.score,
+            determine_status(b.score, b.loss_pct),
+            b.rtt_ms,
+            b.mbps
         ));
     } else {
         s.push_str("\nRecommended carrier: NONE (try Bridge mode, Reverse-Dial, or Spoof)\n");
@@ -666,7 +977,11 @@ mod tests {
         assert_eq!(calculate_score(f64::NAN, 20.0, 1.0), 0);
         assert_eq!(calculate_score(0.0, f64::NAN, 1.0), 0);
         assert_eq!(calculate_score(0.0, 20.0, f64::INFINITY), 0);
-        assert_eq!(calculate_score(-5.0, -10.0, -1.0), 100, "negatives clamp, not bonus");
+        assert_eq!(
+            calculate_score(-5.0, -10.0, -1.0),
+            100,
+            "negatives clamp, not bonus"
+        );
     }
 
     #[test]
@@ -684,7 +999,10 @@ mod tests {
         let clean_frozen = calculate_score_full(0.0, 40.0, 2.0, 0.0);
         let clean_slow = calculate_score_full(0.0, 40.0, 2.0, 0.8);
         assert!(clean_fast > 90, "{clean_fast}");
-        assert!(clean_frozen < clean_fast - 40, "{clean_frozen} vs {clean_fast}");
+        assert!(
+            clean_frozen < clean_fast - 40,
+            "{clean_frozen} vs {clean_fast}"
+        );
         assert!(clean_slow < clean_fast && clean_slow > clean_frozen);
         assert_eq!(calculate_score_full(0.0, 40.0, 2.0, f64::NAN), 0);
     }

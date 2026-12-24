@@ -311,10 +311,17 @@ pub fn classify_filtering(ev_in: &CensorEvidence) -> CensorAssessment {
 
     // Earliest regime wins ties (scores are ordered most-severe first);
     // max_by_key would return the *last* maximum, e.g. route-flap over blackout.
-    let (best_regime, best_score) = scores
-        .iter()
-        .copied()
-        .fold((CensorRegime::Clean, 0u8), |best, cur| if cur.1 > best.1 { cur } else { best });
+    let (best_regime, best_score) =
+        scores
+            .iter()
+            .copied()
+            .fold((CensorRegime::Clean, 0u8), |best, cur| {
+                if cur.1 > best.1 {
+                    cur
+                } else {
+                    best
+                }
+            });
 
     let (regime, confidence) = if best_score >= 58 {
         (best_regime, best_score)
@@ -461,7 +468,12 @@ pub fn apply_countermeasures(a: &CensorAssessment) {
             reg.record_outcome(CarrierKind::Sangar, true, a.evidence.rtt_ms.min(125.0), 10);
             reg.record_outcome(CarrierKind::Sbsx, true, a.evidence.rtt_ms.min(120.0), 20);
             reg.record_outcome(CarrierKind::Baran, true, a.evidence.rtt_ms.min(120.0), 15);
-            reg.record_outcome(CarrierKind::Fountain, true, a.evidence.rtt_ms.min(120.0), 18);
+            reg.record_outcome(
+                CarrierKind::Fountain,
+                true,
+                a.evidence.rtt_ms.min(120.0),
+                18,
+            );
             reg.record_outcome(CarrierKind::Sarab, true, a.evidence.rtt_ms.min(130.0), 15);
             reg.record_outcome(CarrierKind::Simorgh, true, a.evidence.rtt_ms.min(125.0), 12);
             reg.record_outcome(CarrierKind::Fhss, true, a.evidence.rtt_ms.min(130.0), 15);
@@ -481,10 +493,30 @@ pub fn apply_countermeasures(a: &CensorAssessment) {
         // outcomes) still decides, and BADSABA only joins `auto://` when a zone is configured.
         CensorRegime::InternationalBlackout => {
             reg.ingest_intelligence_context(950, a.evidence.rtt_ms.clamp(150.0, 800.0), 0.99);
-            reg.record_outcome(CarrierKind::Badsaba, true, a.evidence.rtt_ms.clamp(150.0, 600.0), 80);
-            reg.record_outcome(CarrierKind::Shabnam, true, a.evidence.rtt_ms.clamp(120.0, 500.0), 120);
-            reg.record_outcome(CarrierKind::Sangar, true, a.evidence.rtt_ms.clamp(120.0, 500.0), 120);
-            reg.record_outcome(CarrierKind::Peygham, true, a.evidence.rtt_ms.clamp(150.0, 600.0), 90);
+            reg.record_outcome(
+                CarrierKind::Badsaba,
+                true,
+                a.evidence.rtt_ms.clamp(150.0, 600.0),
+                80,
+            );
+            reg.record_outcome(
+                CarrierKind::Shabnam,
+                true,
+                a.evidence.rtt_ms.clamp(120.0, 500.0),
+                120,
+            );
+            reg.record_outcome(
+                CarrierKind::Sangar,
+                true,
+                a.evidence.rtt_ms.clamp(120.0, 500.0),
+                120,
+            );
+            reg.record_outcome(
+                CarrierKind::Peygham,
+                true,
+                a.evidence.rtt_ms.clamp(150.0, 600.0),
+                90,
+            );
         }
         CensorRegime::BandwidthThrottle => {
             reg.record_outcome(CarrierKind::Ktunnel, true, a.evidence.rtt_ms.min(150.0), 15);
@@ -545,7 +577,11 @@ impl CensorMonitor {
     }
 
     /// Collects live fused evidence from `AdaptiveRuntime`, `Exits` snapshots, and `stats`.
-    pub fn collect_evidence(&mut self, snaps: &[Snap], adaptive: &AdaptiveRuntime) -> CensorEvidence {
+    pub fn collect_evidence(
+        &mut self,
+        snaps: &[Snap],
+        adaptive: &AdaptiveRuntime,
+    ) -> CensorEvidence {
         let s = adaptive.snapshot();
         let (ctx_loss_pm, ctx_rtt, _) = adaptive.network_context();
         let cur_camo_fb = stats::CAMO_FALLBACK.load(Relaxed);
@@ -565,7 +601,11 @@ impl CensorMonitor {
         let exits_timeout_fails: u32 = snaps.iter().map(|x| x.timeout_fails).sum();
 
         let ratio_opt = |pm: i64| -> Option<f64> {
-            if pm < 0 { None } else { Some((pm as f64) / 1000.0) }
+            if pm < 0 {
+                None
+            } else {
+                Some((pm as f64) / 1000.0)
+            }
         };
         let wss_r = ratio_opt(stats::RANK_OK_PM_WSS.load(Relaxed));
         let tcp_r = ratio_opt(stats::RANK_OK_PM_TCP.load(Relaxed));
@@ -579,7 +619,11 @@ impl CensorMonitor {
         let rtt_live = stats::NLP_LINK_RTT_MS.load(Relaxed) as f64;
         let base_live = stats::NLP_LINK_BASE_RTT_MS.load(Relaxed) as f64;
         let rtt_ms = if rtt_live > 0.0 { rtt_live } else { ctx_rtt };
-        let baseline_rtt_ms = if base_live > 0.0 { base_live } else { rtt_ms.max(20.0) };
+        let baseline_rtt_ms = if base_live > 0.0 {
+            base_live
+        } else {
+            rtt_ms.max(20.0)
+        };
 
         CensorEvidence {
             rtt_ms,
@@ -623,7 +667,8 @@ impl CensorMonitor {
         }
 
         // Immediate escalation for clear international blackout or high-confidence severe DPI RST
-        let immediate = (assessment.regime == CensorRegime::InternationalBlackout && assessment.confidence >= 85)
+        let immediate = (assessment.regime == CensorRegime::InternationalBlackout
+            && assessment.confidence >= 85)
             || (assessment.regime == CensorRegime::TcpRstInjection && assessment.confidence >= 88);
         let needed_streak = if immediate { 1 } else { 2 };
 
@@ -650,9 +695,12 @@ impl CensorMonitor {
             self.last_countermeasure_at = Some(now);
 
             let same_regime_cooling = self.last_alert_regime == Some(self.confirmed)
-                && self.last_alert_at.map_or(false, |t| now.saturating_duration_since(t) < cooldown);
+                && self
+                    .last_alert_at
+                    .map_or(false, |t| now.saturating_duration_since(t) < cooldown);
             let is_recovery = prev != CensorRegime::Clean && self.confirmed == CensorRegime::Clean;
-            let should_alert = !same_regime_cooling && (self.confirmed != CensorRegime::Clean || is_recovery);
+            let should_alert =
+                !same_regime_cooling && (self.confirmed != CensorRegime::Clean || is_recovery);
 
             if should_alert {
                 self.last_alert_at = Some(now);
@@ -667,9 +715,9 @@ impl CensorMonitor {
             // every 30 s tick (and with a not-yet-confirmed assessment) poisoned
             // the ranker with fabricated wins. Refresh at most every 10 min and
             // only when the assessment matches the confirmed regime.
-            let due = self
-                .last_countermeasure_at
-                .map_or(true, |t| now.saturating_duration_since(t) >= Duration::from_secs(600));
+            let due = self.last_countermeasure_at.map_or(true, |t| {
+                now.saturating_duration_since(t) >= Duration::from_secs(600)
+            });
             if self.confirmed != CensorRegime::Clean && assessment.regime == self.confirmed && due {
                 apply_countermeasures(&assessment);
                 self.last_countermeasure_at = Some(now);
@@ -768,8 +816,13 @@ impl CensorMonitor {
 
 /// Evaluates live network & filtering state on the global monitor and returns an alert text if a
 /// confirmed regime shift / recovery occurred.
-pub fn evaluate_live(snaps: &[Snap], adaptive: &AdaptiveRuntime) -> (CensorAssessment, Option<String>) {
-    let mut g = CensorMonitor::global().lock().unwrap_or_else(|e| e.into_inner());
+pub fn evaluate_live(
+    snaps: &[Snap],
+    adaptive: &AdaptiveRuntime,
+) -> (CensorAssessment, Option<String>) {
+    let mut g = CensorMonitor::global()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ev = g.collect_evidence(snaps, adaptive);
     g.observe_at(ev, Instant::now(), alert_cooldown())
 }
@@ -862,7 +915,10 @@ mod tests {
             exits_reset_fails: 3,
             ..Default::default()
         };
-        assert_eq!(classify_filtering(&rst).regime, CensorRegime::TcpRstInjection);
+        assert_eq!(
+            classify_filtering(&rst).regime,
+            CensorRegime::TcpRstInjection
+        );
 
         // 4. UDP Throttling/Drop while TCP/WSS healthy
         let udp_drop = CensorEvidence {
@@ -886,7 +942,10 @@ mod tests {
             loss_pct: 8.0,
             ..Default::default()
         };
-        assert_eq!(classify_filtering(&pmtu).regime, CensorRegime::PmtuFragmentBlackhole);
+        assert_eq!(
+            classify_filtering(&pmtu).regime,
+            CensorRegime::PmtuFragmentBlackhole
+        );
 
         // 6. Radio Burst Fading
         let radio = CensorEvidence {

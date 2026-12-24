@@ -103,7 +103,10 @@ pub fn conn_cap_for_fd_limit(fd_soft: Option<u64>, desired: usize) -> usize {
         None => desired,
         Some(limit) => {
             let by_fd = limit.saturating_sub(256).max(64);
-            usize::try_from(by_fd).unwrap_or(usize::MAX).min(desired).max(1)
+            usize::try_from(by_fd)
+                .unwrap_or(usize::MAX)
+                .min(desired)
+                .max(1)
         }
     }
 }
@@ -112,11 +115,18 @@ pub fn conn_cap_for_fd_limit(fd_soft: Option<u64>, desired: usize) -> usize {
 /// `u64::MAX`.
 #[cfg(unix)]
 pub fn fd_soft_limit() -> Option<u64> {
-    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
         return None;
     }
-    Some(if lim.rlim_cur == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_cur as u64 })
+    Some(if lim.rlim_cur == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        lim.rlim_cur as u64
+    })
 }
 
 #[cfg(not(unix))]
@@ -130,13 +140,24 @@ pub fn fd_soft_limit() -> Option<u64> {
 /// is still below `FD_SOFT_MIN_HEALTHY` (fix: `LimitNOFILE=` in the unit).
 #[cfg(unix)]
 pub fn raise_fd_soft_limit() -> Option<u64> {
-    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
         eprintln!("[fd] WARNING: getrlimit(RLIMIT_NOFILE) failed; FD limit unknown, EMFILE risk");
         return None;
     }
-    let soft = if lim.rlim_cur == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_cur as u64 };
-    let hard = if lim.rlim_max == libc::RLIM_INFINITY { u64::MAX } else { lim.rlim_max as u64 };
+    let soft = if lim.rlim_cur == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        lim.rlim_cur as u64
+    };
+    let hard = if lim.rlim_max == libc::RLIM_INFINITY {
+        u64::MAX
+    } else {
+        lim.rlim_max as u64
+    };
     let target = fd_raise_target(soft, hard);
     if target > soft {
         let new_lim = libc::rlimit {
@@ -185,7 +206,10 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 /// 6-char UI quick label (`XXX-XXX`, ~30 bits) — visual UI tag ONLY, never security proof.
@@ -248,7 +272,9 @@ pub fn addr_len(b: &[u8]) -> Option<usize> {
 }
 
 pub fn parse_addr(b: &[u8]) -> Result<(String, u16, usize)> {
-    let Some(n) = addr_len(b) else { bail!("bad address") };
+    let Some(n) = addr_len(b) else {
+        bail!("bad address")
+    };
     let host = match b[0] {
         1 => IpAddr::from([b[1], b[2], b[3], b[4]]).to_string(),
         4 => {
@@ -291,7 +317,7 @@ fn is_prohibited_v4(a: Ipv4Addr) -> bool {
         || (o[0] == 100 && (o[1] & 0xc0) == 64)       // CGNAT 100.64.0.0/10
         || (o[0] == 192 && o[1] == 0 && o[2] == 0)    // IETF 192.0.0.0/24
         || (o[0] == 198 && (o[1] & 0xfe) == 18)       // Benchmarking 198.18.0.0/15
-        || o[0] >= 240                                // Reserved 240.0.0.0/4
+        || o[0] >= 240 // Reserved 240.0.0.0/4
 }
 
 /// Comprehensive destination policy (SPEC §1.2, §4.1). Compatible with rustc 1.75.
@@ -303,14 +329,8 @@ pub fn is_prohibited_destination(ip: IpAddr, extra_nat64_96: &[[u16; 6]]) -> boo
             if a.is_loopback() || a.is_unspecified() || a.is_multicast() {
                 return true;
             }
-            let embedded_v4 = || {
-                Ipv4Addr::new(
-                    (s[6] >> 8) as u8,
-                    s[6] as u8,
-                    (s[7] >> 8) as u8,
-                    s[7] as u8,
-                )
-            };
+            let embedded_v4 =
+                || Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
             if s[0..5] == [0, 0, 0, 0, 0] && (s[5] == 0xffff || s[5] == 0) {
                 return is_prohibited_v4(embedded_v4());
             }
@@ -339,7 +359,10 @@ pub fn is_private(ip: IpAddr) -> bool {
 
 /// Validates a resolved address set atomically against DNS rebinding:
 /// if `!allow_private` and ANY resolved IP is prohibited, the entire set is rejected (SPEC §1.1).
-pub fn validate_resolved_addrs(addrs: Vec<SocketAddr>, allow_private: bool) -> Result<Vec<SocketAddr>> {
+pub fn validate_resolved_addrs(
+    addrs: Vec<SocketAddr>,
+    allow_private: bool,
+) -> Result<Vec<SocketAddr>> {
     if addrs.is_empty() {
         bail!("no addresses resolved");
     }
@@ -372,7 +395,8 @@ pub async fn resolve_validated_uncached(
 }
 
 type DnsKey = (String, u16, bool);
-type DnsCache = std::sync::Mutex<std::collections::HashMap<DnsKey, (std::time::Instant, Vec<SocketAddr>)>>;
+type DnsCache =
+    std::sync::Mutex<std::collections::HashMap<DnsKey, (std::time::Instant, Vec<SocketAddr>)>>;
 
 const DNS_CACHE_DEFAULT_TTL_SECS: u64 = 30;
 const DNS_CACHE_MAX_ENTRIES: usize = 1024;
@@ -465,7 +489,12 @@ pub async fn connect_race(addr: &str, stagger: Duration) -> std::io::Result<toki
     let mut addrs = interleave_families(resolved);
     addrs.truncate(8);
     match addrs.len() {
-        0 => return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no addresses resolved")),
+        0 => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no addresses resolved",
+            ))
+        }
         1 => return TcpStream::connect(addrs[0]).await,
         _ => {}
     }
@@ -486,7 +515,8 @@ pub async fn connect_race(addr: &str, stagger: Duration) -> std::io::Result<toki
             Err(_) => {}
         }
     }
-    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "all addresses failed")))
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "all addresses failed")))
 }
 
 /// Pause policy for `accept()` errors.
@@ -497,11 +527,18 @@ pub async fn connect_race(addr: &str, stagger: Duration) -> std::io::Result<toki
 /// 100% while the condition lasts. Per-connection errors just yield; resource errors back off 100 ms
 /// (log-rate-limited) so in-flight streams can finish and release descriptors.
 pub async fn accept_error_pause(e: &std::io::Error) {
-    use std::io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted, TimedOut, WouldBlock};
-    if matches!(e.kind(), ConnectionAborted | ConnectionReset | Interrupted | TimedOut | WouldBlock) {
+    use std::io::ErrorKind::{
+        ConnectionAborted, ConnectionReset, Interrupted, TimedOut, WouldBlock,
+    };
+    if matches!(
+        e.kind(),
+        ConnectionAborted | ConnectionReset | Interrupted | TimedOut | WouldBlock
+    ) {
         tokio::task::yield_now().await;
     } else {
-        crate::stats::log_err_rl(&format!("[accept] {e} (resource pressure? backing off 100 ms)"));
+        crate::stats::log_err_rl(&format!(
+            "[accept] {e} (resource pressure? backing off 100 ms)"
+        ));
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -625,7 +662,10 @@ mod pacer_tests {
         let mut free_chunks = 0;
         while p.account(500).is_none() {
             free_chunks += 1;
-            assert!(free_chunks <= 8, "burst of {free_chunks} chunks without pacing");
+            assert!(
+                free_chunks <= 8,
+                "burst of {free_chunks} chunks without pacing"
+            );
         }
     }
 
@@ -684,7 +724,10 @@ pub fn detect_tz_offset_min() -> i64 {
     // in any way that matters for hour-of-day learning.
     static CACHED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *CACHED.get_or_init(|| {
-        if let Some(v) = std::env::var("PEYVAND_TZ_OFFSET_MIN").ok().and_then(|v| v.trim().parse::<i64>().ok()) {
+        if let Some(v) = std::env::var("PEYVAND_TZ_OFFSET_MIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+        {
             return v.clamp(-14 * 60, 14 * 60);
         }
         std::process::Command::new("date")
@@ -725,7 +768,8 @@ mod durability_and_dns_tests {
 
     #[test]
     fn write_atomic_replaces_content_and_leaves_no_temp_file() {
-        let dir = std::env::temp_dir().join(format!("peyvand-wa-{}-{}", std::process::id(), now_unix()));
+        let dir =
+            std::env::temp_dir().join(format!("peyvand-wa-{}-{}", std::process::id(), now_unix()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("state").to_string_lossy().to_string();
         write_atomic(&path, b"one", 0o600).unwrap();
@@ -736,7 +780,10 @@ mod durability_and_dns_tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
-        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -744,7 +791,10 @@ mod durability_and_dns_tests {
     async fn cached_resolver_still_rejects_private_targets() {
         for _ in 0..3 {
             let r = resolve_validated("localhost", 80, false, Duration::from_secs(2)).await;
-            assert!(r.is_err(), "private destination must stay rejected on cache hits too");
+            assert!(
+                r.is_err(),
+                "private destination must stay rejected on cache hits too"
+            );
         }
     }
 

@@ -45,9 +45,21 @@ pub struct BbrLitePacer {
 
 impl BbrLitePacer {
     pub fn new(initial_bps: f64, min_bps: f64, max_bps: f64, now: Instant) -> Self {
-        let min_bps = if min_bps.is_finite() { min_bps.max(8_000.0) } else { 8_000.0 };
-        let max_bps = if max_bps.is_finite() { max_bps.max(min_bps) } else { min_bps.max(50_000_000.0) };
-        let init = if initial_bps.is_finite() { initial_bps.clamp(min_bps, max_bps) } else { min_bps };
+        let min_bps = if min_bps.is_finite() {
+            min_bps.max(8_000.0)
+        } else {
+            8_000.0
+        };
+        let max_bps = if max_bps.is_finite() {
+            max_bps.max(min_bps)
+        } else {
+            min_bps.max(50_000_000.0)
+        };
+        let init = if initial_bps.is_finite() {
+            initial_bps.clamp(min_bps, max_bps)
+        } else {
+            min_bps
+        };
         Self {
             est_bps: init,
             min_bps,
@@ -62,7 +74,13 @@ impl BbrLitePacer {
         self.est_bps
     }
 
-    pub fn observe(&mut self, delivered_bytes: usize, window: Duration, loss_frac: f64, now: Instant) {
+    pub fn observe(
+        &mut self,
+        delivered_bytes: usize,
+        window: Duration,
+        loss_frac: f64,
+        now: Instant,
+    ) {
         let secs = window.as_secs_f64();
         if !secs.is_finite() || secs <= 1e-4 {
             return;
@@ -72,7 +90,8 @@ impl BbrLitePacer {
             if loss_frac.is_finite() && loss_frac > 0.15 {
                 self.est_bps = (self.est_bps * 0.80).clamp(self.min_bps, self.max_bps);
             } else {
-                self.est_bps = (0.75 * self.est_bps + 0.25 * sample).clamp(self.min_bps, self.max_bps);
+                self.est_bps =
+                    (0.75 * self.est_bps + 0.25 * sample).clamp(self.min_bps, self.max_bps);
             }
         }
         if now.duration_since(self.last_probe) >= Duration::from_secs(8) {
@@ -91,7 +110,11 @@ impl BbrLitePacer {
         let eff = (self.est_bps * self.gain * boost).clamp(self.min_bps, self.max_bps * 1.5);
         let wait = self.next_send.saturating_duration_since(now);
         let tx = Duration::from_secs_f64(wire_bytes as f64 / eff);
-        let base = if now > self.next_send { now } else { self.next_send };
+        let base = if now > self.next_send {
+            now
+        } else {
+            self.next_send
+        };
         self.next_send = base + tx;
         wait
     }
@@ -109,9 +132,18 @@ pub struct MicroSurvivalProfile {
 
 impl MicroSurvivalProfile {
     pub fn evaluate(mode: NetworkMode, loss_pct: f64, goodput_kbps: f64) -> Self {
-        let loss = if loss_pct.is_finite() { loss_pct.clamp(0.0, 100.0) } else { 0.0 };
-        let gp = if goodput_kbps.is_finite() && goodput_kbps >= 0.0 { goodput_kbps } else { 0.0 };
-        let extreme = matches!(mode, NetworkMode::Critical) || loss >= 45.0 || (gp > 0.0 && gp < 220.0);
+        let loss = if loss_pct.is_finite() {
+            loss_pct.clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let gp = if goodput_kbps.is_finite() && goodput_kbps >= 0.0 {
+            goodput_kbps
+        } else {
+            0.0
+        };
+        let extreme =
+            matches!(mode, NetworkMode::Critical) || loss >= 45.0 || (gp > 0.0 && gp < 220.0);
         if extreme {
             Self {
                 active: true,
@@ -149,12 +181,18 @@ mod tests {
 
     #[test]
     fn uep_prioritizes_small_and_tls_handshake_frames() {
-        assert_eq!(classify_payload_uep(&[0u8; 64]), FramePriority::CriticalInteractive);
+        assert_eq!(
+            classify_payload_uep(&[0u8; 64]),
+            FramePriority::CriticalInteractive
+        );
         let mut tls_hello = vec![0u8; 512];
         tls_hello[0] = 0x16;
         tls_hello[1] = 0x03;
         tls_hello[2] = 0x01;
-        assert_eq!(classify_payload_uep(&tls_hello), FramePriority::CriticalInteractive);
+        assert_eq!(
+            classify_payload_uep(&tls_hello),
+            FramePriority::CriticalInteractive
+        );
         assert_eq!(classify_payload_uep(&[0xAAu8; 1024]), FramePriority::Bulk);
         assert_eq!(FramePriority::CriticalInteractive.fec_multiplier(), 2);
     }
@@ -163,10 +201,24 @@ mod tests {
     fn pacer_backs_off_under_loss_and_probes_bw() {
         let t0 = Instant::now();
         let mut p = BbrLitePacer::new(1_000_000.0, 50_000.0, 20_000_000.0, t0);
-        p.observe(500_000, Duration::from_secs(1), 0.30, t0 + Duration::from_secs(1));
+        p.observe(
+            500_000,
+            Duration::from_secs(1),
+            0.30,
+            t0 + Duration::from_secs(1),
+        );
         assert!(p.estimated_bps() < 900_000.0);
-        assert_eq!(p.delay_for(1200, FramePriority::Bulk, t0 + Duration::from_secs(1)), Duration::ZERO);
-        assert!(p.delay_for(1200, FramePriority::CriticalInteractive, t0 + Duration::from_secs(1)) > Duration::ZERO);
+        assert_eq!(
+            p.delay_for(1200, FramePriority::Bulk, t0 + Duration::from_secs(1)),
+            Duration::ZERO
+        );
+        assert!(
+            p.delay_for(
+                1200,
+                FramePriority::CriticalInteractive,
+                t0 + Duration::from_secs(1)
+            ) > Duration::ZERO
+        );
     }
 
     #[test]

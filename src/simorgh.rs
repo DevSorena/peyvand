@@ -27,7 +27,8 @@ const TELEPORT_BODY_LEN: usize = 44; // 4 + 16 + 4 + 8 + 8 + 1 + 1 + 2
 const TELEPORT_TAG_LEN: usize = 16;
 pub const TELEPORT_WIRE_LEN: usize = TELEPORT_BODY_LEN + TELEPORT_TAG_LEN; // 60 bytes
 pub const TELEPORT_V2_NONCE_LEN: usize = 8;
-pub const TELEPORT_V2_WIRE_LEN: usize = TELEPORT_V2_NONCE_LEN + TELEPORT_BODY_LEN + TELEPORT_TAG_LEN; // 68 bytes
+pub const TELEPORT_V2_WIRE_LEN: usize =
+    TELEPORT_V2_NONCE_LEN + TELEPORT_BODY_LEN + TELEPORT_TAG_LEN; // 68 bytes
 
 const COVER_MARKER: &[u8] = b"POST /api/v2/sync HTTP/1.1\r\nHost: cdn.edge-static.net\r\nContent-Type: application/octet-stream\r\nX-Req: ";
 const COVER_SEP: &[u8] = b"\r\n\r\n";
@@ -112,9 +113,18 @@ impl FlowLifeController {
 
     fn roll_limits(&mut self) {
         let b_span = self.max_bytes.saturating_sub(self.min_bytes);
-        self.byte_limit = self.min_bytes + if b_span == 0 { 0 } else { self.rng.next_u64() % (b_span + 1) };
+        self.byte_limit = self.min_bytes
+            + if b_span == 0 {
+                0
+            } else {
+                self.rng.next_u64() % (b_span + 1)
+            };
         let t_span = self.max_age.saturating_sub(self.min_age).as_millis() as u64;
-        let extra_ms = if t_span == 0 { 0 } else { self.rng.next_u64() % (t_span + 1) };
+        let extra_ms = if t_span == 0 {
+            0
+        } else {
+            self.rng.next_u64() % (t_span + 1)
+        };
         self.age_limit = self.min_age + Duration::from_millis(extra_ms);
     }
 
@@ -321,7 +331,10 @@ impl TeleportSyncFrame {
         })
     }
 
-    fn v2_keystream(session_key: &[u8], nonce: &[u8; TELEPORT_V2_NONCE_LEN]) -> [u8; TELEPORT_BODY_LEN] {
+    fn v2_keystream(
+        session_key: &[u8],
+        nonce: &[u8; TELEPORT_V2_NONCE_LEN],
+    ) -> [u8; TELEPORT_BODY_LEN] {
         let b0 = hmac_sha256(session_key, &[b"peyvand/simorgh/tp-v2-ks/0", nonce]);
         let b1 = hmac_sha256(session_key, &[b"peyvand/simorgh/tp-v2-ks/1", nonce]);
         let mut out = [0u8; TELEPORT_BODY_LEN];
@@ -348,10 +361,14 @@ impl TeleportSyncFrame {
         for i in 0..TELEPORT_BODY_LEN {
             body[i] ^= ks[i];
         }
-        let tag = hmac_sha256(session_key, &[b"peyvand/simorgh/teleport/v2", &nonce, &body]);
+        let tag = hmac_sha256(
+            session_key,
+            &[b"peyvand/simorgh/teleport/v2", &nonce, &body],
+        );
         let mut wire = [0u8; TELEPORT_V2_WIRE_LEN];
         wire[..TELEPORT_V2_NONCE_LEN].copy_from_slice(&nonce);
-        wire[TELEPORT_V2_NONCE_LEN..TELEPORT_V2_NONCE_LEN + TELEPORT_BODY_LEN].copy_from_slice(&body);
+        wire[TELEPORT_V2_NONCE_LEN..TELEPORT_V2_NONCE_LEN + TELEPORT_BODY_LEN]
+            .copy_from_slice(&body);
         wire[TELEPORT_V2_NONCE_LEN + TELEPORT_BODY_LEN..].copy_from_slice(&tag[..TELEPORT_TAG_LEN]);
         wire
     }
@@ -461,7 +478,9 @@ impl EntropyBudgetShaper {
             return out;
         }
         let id_str = format!("{req_id:08x}");
-        let mut out = Vec::with_capacity(1 + COVER_MARKER.len() + id_str.len() + COVER_SEP.len() + payload.len());
+        let mut out = Vec::with_capacity(
+            1 + COVER_MARKER.len() + id_str.len() + COVER_SEP.len() + payload.len(),
+        );
         out.push(0x01);
         out.extend_from_slice(COVER_MARKER);
         out.extend_from_slice(id_str.as_bytes());
@@ -510,13 +529,22 @@ mod tests {
         );
         assert_eq!(fc.evaluate(t0), FlowAction::Keep);
         fc.record_tx(86_000);
-        assert_eq!(fc.evaluate(t0 + Duration::from_secs(1)), FlowAction::PrewarmNext);
+        assert_eq!(
+            fc.evaluate(t0 + Duration::from_secs(1)),
+            FlowAction::PrewarmNext
+        );
         fc.record_tx(20_000);
-        assert_eq!(fc.evaluate(t0 + Duration::from_secs(2)), FlowAction::RotateNow);
+        assert_eq!(
+            fc.evaluate(t0 + Duration::from_secs(2)),
+            FlowAction::RotateNow
+        );
         let next_id = fc.commit_rotation(t0 + Duration::from_secs(2));
         assert_eq!(next_id, 2);
         assert_eq!(fc.evaluate(t0 + Duration::from_secs(3)), FlowAction::Keep);
-        assert_eq!(fc.evaluate(t0 + Duration::from_secs(65)), FlowAction::RotateNow);
+        assert_eq!(
+            fc.evaluate(t0 + Duration::from_secs(65)),
+            FlowAction::RotateNow
+        );
     }
 
     #[test]
@@ -538,7 +566,10 @@ mod tests {
                 fired += 1;
             }
         }
-        assert!(fired > 0 && fired <= 5, "hedges must be strictly bounded to <=10%: {fired}");
+        assert!(
+            fired > 0 && fired <= 5,
+            "hedges must be strictly bounded to <=10%: {fired}"
+        );
     }
 
     #[test]
@@ -560,13 +591,19 @@ mod tests {
         let mut rng = SplitMix(0xCAFE_BABE);
         let high_ent: Vec<u8> = (0..256).map(|_| rng.next_u64() as u8).collect();
         let raw_e = shannon_entropy(&high_ent[..128]);
-        assert!(raw_e > 6.5, "random prefix should have high entropy: {raw_e}");
+        assert!(
+            raw_e > 6.5,
+            "random prefix should have high entropy: {raw_e}"
+        );
 
         let shaper = EntropyBudgetShaper::new(6.2, 128);
         let wrapped = shaper.shape(&high_ent, 0x1234_5678);
         assert_eq!(wrapped[0], 0x01);
         let shaped_e = shannon_entropy(&wrapped[1..129]);
-        assert!(shaped_e < raw_e - 1.0, "HTTP cover preamble must cut prefix entropy: {raw_e} -> {shaped_e}");
+        assert!(
+            shaped_e < raw_e - 1.0,
+            "HTTP cover preamble must cut prefix entropy: {raw_e} -> {shaped_e}"
+        );
         assert_eq!(shaper.unshape(&wrapped), Some(high_ent.as_slice()));
 
         let low_ent = vec![b'A'; 200];

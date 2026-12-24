@@ -1,11 +1,16 @@
-use peyvand::{
-    alerts, autopilot, backup, bootstrap, brain, bridge, covert_pulse, entropy_guard, mirage_edge, siphon, spectral_shape, world_oracle, camo, carrier_swap, cluster_lb, cluster_mesh, dial_route,
-    engines, entry, exit, fleet, forward, harsh_nlp, kani_nlp, l3, l3_wraps, link, ltm, node_cluster,
-    freeze, g6, netdiag, ops_suite, pathtest, pool, rescue, revpath, setup_bundle, spoof_carrier, sshfwd, stats, sysrun,
-    tgbot, transport, transport_engine, util, xray_engine,
+use peyvand::intelligence::{
+    simulate_packet_twin, AdaptiveExperimentManager, CalibrationExample, DigitalTwinConfig,
+    HardResourceBudget, NetworkSample, RiskCalibrator, TwinScenario,
 };
-use peyvand::intelligence::{simulate_packet_twin, AdaptiveExperimentManager, CalibrationExample, DigitalTwinConfig, HardResourceBudget, NetworkSample, RiskCalibrator, TwinScenario};
 use peyvand::kani_nlp::{CandidatePromotionDecision, NetIntent, NlpAdvisor};
+use peyvand::{
+    alerts, autopilot, backup, bootstrap, brain, bridge, camo, carrier_swap, cluster_lb,
+    cluster_mesh, covert_pulse, dial_route, engines, entropy_guard, entry, exit, fleet, forward,
+    freeze, g6, harsh_nlp, kani_nlp, l3, l3_wraps, link, ltm, mirage_edge, netdiag, node_cluster,
+    ops_suite, pathtest, pool, rescue, revpath, setup_bundle, siphon, spectral_shape,
+    spoof_carrier, sshfwd, stats, sysrun, tgbot, transport, transport_engine, util, world_oracle,
+    xray_engine,
+};
 
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
@@ -77,19 +82,31 @@ impl Args {
             .collect()
     }
     fn camo(&self, client: bool) -> Result<Option<camo::CamoCfg>> {
-        let Some(h) = self.get("camo-secret").or_else(|| std::env::var("PEYVAND_CAMO_SECRET").ok()) else {
+        let Some(h) = self
+            .get("camo-secret")
+            .or_else(|| std::env::var("PEYVAND_CAMO_SECRET").ok())
+        else {
             return Ok(None);
         };
         let secret = unhex(&h)?;
         if secret.len() < 16 {
             bail!("--camo-secret must be at least 16 bytes of hex (generate one with `peyvand secret`)");
         }
-        let sni = if client { self.req("camo-sni")? } else { self.get("camo-sni").unwrap_or_default() };
+        let sni = if client {
+            self.req("camo-sni")?
+        } else {
+            self.get("camo-sni").unwrap_or_default()
+        };
         let pad_max = self.num("camo-pad", 48);
         if pad_max > 1000 {
             bail!("--camo-pad too large (max 1000)");
         }
-        Ok(Some(camo::CamoCfg { secret, sni, fallback: self.get("camo-fallback"), pad_max }))
+        Ok(Some(camo::CamoCfg {
+            secret,
+            sni,
+            fallback: self.get("camo-fallback"),
+            pad_max,
+        }))
     }
 }
 
@@ -126,7 +143,9 @@ pub fn decode_join_code(code: &str) -> Result<HashMap<String, String>> {
         .context("invalid join code (expected 'peyvand://v1?...')")?;
     let mut out = HashMap::new();
     for pair in body.split('&').filter(|s| !s.is_empty()) {
-        let (k, v) = pair.split_once('=').context("malformed join code parameter")?;
+        let (k, v) = pair
+            .split_once('=')
+            .context("malformed join code parameter")?;
         out.insert(k.to_string(), v.to_string());
     }
     if !out.contains_key("ep") || !out.contains_key("pk") {
@@ -344,7 +363,11 @@ async fn main() -> Result<()> {
     match cmd.as_str() {
         "ui" | "tui" | "menu" | "dashboard" => {
             // `peyvand ui` -> live dashboard, `peyvand menu` -> peyvand-manager or built-in v0.38 Control Center
-            let tool = if cmd == "menu" { "peyvand-manager" } else { "peyvand-tui" };
+            let tool = if cmd == "menu" {
+                "peyvand-manager"
+            } else {
+                "peyvand-tui"
+            };
             let rest: Vec<String> = argv[1..].to_vec();
             let st = std::process::Command::new(tool).args(&rest).status();
             match st {
@@ -388,8 +411,11 @@ sha256:     {}",
             ltm::auto_cleanup(true);
         }
         "light" => {
-            let cfg_path = a.get("config").unwrap_or_else(|| ltm::config::PEYVAND_LIGHT_CONFIG.to_string());
-            let cfg = ltm::peyvand_light::PeyvandLightConfig::load(std::path::Path::new(&cfg_path))?;
+            let cfg_path = a
+                .get("config")
+                .unwrap_or_else(|| ltm::config::PEYVAND_LIGHT_CONFIG.to_string());
+            let cfg =
+                ltm::peyvand_light::PeyvandLightConfig::load(std::path::Path::new(&cfg_path))?;
             ltm::peyvand_light::Link::run(cfg)?;
         }
         "tunnels-qos" | "ltm-qos" => {
@@ -407,7 +433,9 @@ sha256:     {}",
                     "cake" => ltm::qos::QosProfile::Cake,
                     "cake-limit" | "cake_limited" => ltm::qos::QosProfile::CakeLimited,
                     "htb" | "rate" | "limit" => ltm::qos::QosProfile::RateLimit,
-                    other => bail!("unknown --profile {other} (host|low-latency|cake|cake-limit|htb)"),
+                    other => {
+                        bail!("unknown --profile {other} (host|low-latency|cake|cake-limit|htb)")
+                    }
                 };
                 ltm::qos::apply_profile(&dev, p, rate.as_deref())?;
             }
@@ -447,7 +475,9 @@ sha256:     {}",
             }
         }
         "check-code" => {
-            let h = argv.get(1).context("usage: peyvand check-code <HEX_PUBKEY>")?;
+            let h = argv
+                .get(1)
+                .context("usage: peyvand check-code <HEX_PUBKEY>")?;
             let raw = unhex(h)?;
             println!(
                 "ui-tag:     {}
@@ -468,10 +498,12 @@ sha256:     {}",
             println!("{}", encode_join_code(&ep, &pk, &tr, &sni, &sec, &fwd));
         }
         "parse-join" => {
-            let code = argv.get(1).context("usage: peyvand parse-join <peyvand://v1?...>")?;
+            let code = argv
+                .get(1)
+                .context("usage: peyvand parse-join <peyvand://v1?...>")?;
             let m = decode_join_code(code)?;
-            let ep = m.get("ep").unwrap();
-            let pk = m.get("pk").unwrap();
+            let ep = m.get("ep").context("join code missing 'ep'")?;
+            let pk = m.get("pk").context("join code missing 'pk'")?;
             let tr = m.get("tr").map(|s| s.as_str()).unwrap_or("auto");
             let exit_uri = match tr {
                 "auto" => format!("auto://{ep}"),
@@ -507,7 +539,9 @@ sha256:     {}",
         "status" => {
             #[cfg(unix)]
             {
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
                 let resp = send_control_rpc(&sock, "{\"method\":\"status\"}").await?;
                 print!("{resp}");
             }
@@ -517,7 +551,9 @@ sha256:     {}",
         "brief" | "live" => {
             #[cfg(unix)]
             {
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
                 // The control plane registers this as intel.brief; "brief" alone used
                 // to come back unknown_method (the server now aliases it too).
                 let resp = send_control_rpc(&sock, "{\"method\":\"intel.brief\"}").await?;
@@ -537,22 +573,31 @@ sha256:     {}",
             #[cfg(unix)]
             {
                 let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("ls");
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
                 match sub {
                     "add" => {
                         let spec = argv.get(2).context("usage: peyvand forward add <SPEC>")?;
-                        let rpc = format!("{{\"method\":\"forwards.add\",\"spec\":\"{}\"}}", spec.replace('"', "\\\""));
+                        let rpc = format!(
+                            "{{\"method\":\"forwards.add\",\"spec\":\"{}\"}}",
+                            spec.replace('"', "\\\"")
+                        );
                         let resp = send_control_rpc(&sock, &rpc).await?;
                         print!("{resp}");
                     }
                     "rm" | "remove" | "del" => {
                         let port = argv.get(2).context("usage: peyvand forward rm <PORT>")?;
-                        let rpc = format!("{{\"method\":\"forwards.remove\",\"port\":\"{}\"}}", port.replace('"', "\\\""));
+                        let rpc = format!(
+                            "{{\"method\":\"forwards.remove\",\"port\":\"{}\"}}",
+                            port.replace('"', "\\\"")
+                        );
                         let resp = send_control_rpc(&sock, &rpc).await?;
                         print!("{resp}");
                     }
                     "ls" | "list" => {
-                        let resp = send_control_rpc(&sock, "{\"method\":\"forwards.list\"}").await?;
+                        let resp =
+                            send_control_rpc(&sock, "{\"method\":\"forwards.list\"}").await?;
                         print!("{resp}");
                     }
                     _ => bail!("usage: peyvand forward add <SPEC> | ls | rm <PORT>"),
@@ -562,20 +607,28 @@ sha256:     {}",
             bail!("forward CLI requires Unix domain sockets");
         }
         "autopilot" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             print!("{}", autopilot::status_text(&path));
         }
         "apex" | "omega" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             print!("{}", brain::omega_status_text(Some(&path)));
         }
         "flight-report" | "flight" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             let limit = a.num("limit", 40);
             print!("{}", brain::flight_report_text(Some(&path), limit));
         }
         "chrono-slot" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let now = util::now_unix();
             if let Some(ep_s) = a.get("epoch") {
@@ -596,7 +649,9 @@ sha256:     {}",
             );
         }
         "vanguard" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let st = brain::with_vanguard(|v| v.status());
             println!("{st}");
@@ -604,12 +659,16 @@ sha256:     {}",
             println!("recommended order: {prio}");
         }
         "sentinel" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let now = util::now_unix();
             if argv.get(1).map(|s| s.as_str()) == Some("reset-breakers") {
                 brain::with_thrash(|t| *t = peyvand::thrash_guard::ThrashGuard::new());
-                brain::with_flight(|f| f.record(now, "cli", "reset_breakers", "all carrier breakers closed"));
+                brain::with_flight(|f| {
+                    f.record(now, "cli", "reset_breakers", "all carrier breakers closed")
+                });
                 brain::save_now();
                 println!("all carrier circuit breakers reset");
             }
@@ -631,19 +690,30 @@ sha256:     {}",
                 None => {
                     // demo: a random first flight, and the same flight behind a printable cover prefix
                     let rnd: Vec<u8> = (0..700).map(|_| util::rand_bytes::<1>()[0]).collect();
-                    println!("random first flight:        {}", entropy_guard::analyze(&rnd).explain());
-                    let cloaked = entropy_guard::with_cover_prefix(&util::rand_bytes::<32>(), 1, 12, &rnd);
-                    println!("with 12-byte cover prefix:  {}", entropy_guard::analyze(&cloaked).explain());
+                    println!(
+                        "random first flight:        {}",
+                        entropy_guard::analyze(&rnd).explain()
+                    );
+                    let cloaked =
+                        entropy_guard::with_cover_prefix(&util::rand_bytes::<32>(), 1, 12, &rnd);
+                    println!(
+                        "with 12-byte cover prefix:  {}",
+                        entropy_guard::analyze(&cloaked).explain()
+                    );
                 }
             }
         }
         "mirage" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("status");
             match sub {
                 "add" => {
-                    let uri = argv.get(2).context("usage: peyvand mirage add <masque://...|media://...>")?;
+                    let uri = argv
+                        .get(2)
+                        .context("usage: peyvand mirage add <masque://...|media://...>")?;
                     let added = brain::with_mirage(|m| m.add_uri(uri));
                     if added {
                         brain::save_now();
@@ -667,7 +737,9 @@ sha256:     {}",
             }
         }
         "spectral" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("status");
             match sub {
@@ -690,7 +762,9 @@ sha256:     {}",
             }
         }
         "playbook" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let now = util::now_unix();
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("status");
@@ -709,7 +783,9 @@ sha256:     {}",
                 }
                 "clear-tabu" => {
                     let n = brain::with_arbitrator(|ar| ar.clear_tabu());
-                    brain::with_flight(|f| f.record(now, "cli", "clear_tabu", &format!("cleared {n}")));
+                    brain::with_flight(|f| {
+                        f.record(now, "cli", "clear_tabu", &format!("cleared {n}"))
+                    });
                     brain::save_now();
                     println!("cleared {n} tabu playbook entries");
                 }
@@ -720,13 +796,18 @@ sha256:     {}",
             }
         }
         "world" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let now = util::now_unix();
             if argv.get(1).map(|s| s.as_str()) == Some("set") {
-                let dom = world_oracle::ZoneState::parse(argv.get(2).map(|s| s.as_str()).unwrap_or("up"));
-                let edge = world_oracle::ZoneState::parse(argv.get(3).map(|s| s.as_str()).unwrap_or("up"));
-                let intl = world_oracle::ZoneState::parse(argv.get(4).map(|s| s.as_str()).unwrap_or("up"));
+                let dom =
+                    world_oracle::ZoneState::parse(argv.get(2).map(|s| s.as_str()).unwrap_or("up"));
+                let edge =
+                    world_oracle::ZoneState::parse(argv.get(3).map(|s| s.as_str()).unwrap_or("up"));
+                let intl =
+                    world_oracle::ZoneState::parse(argv.get(4).map(|s| s.as_str()).unwrap_or("up"));
                 let _ = brain::observe_zones(dom, edge, intl, now);
                 brain::save_now();
             }
@@ -752,7 +833,9 @@ sha256:     {}",
             );
         }
         "siphon" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("status");
             let now_ms = util::now_unix().saturating_mul(1000);
@@ -779,7 +862,12 @@ sha256:     {}",
                         let added = brain::with_siphon(|s| s.add_resolver(addr, qps, kind));
                         if added {
                             brain::save_now();
-                            println!("added siphon resolver {} ({}, {} qps)", addr, kind.as_str(), qps);
+                            println!(
+                                "added siphon resolver {} ({}, {} qps)",
+                                addr,
+                                kind.as_str(),
+                                qps
+                            );
                         } else {
                             println!("resolver already exists or pool full");
                         }
@@ -794,7 +882,9 @@ sha256:     {}",
             }
         }
         "ghost-plan" => {
-            let path = a.get("state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+            let path = a
+                .get("state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
             brain::init(Some(&path));
             let range = argv.get(1).map(|s| s.as_str()).unwrap_or("default");
             if let Some(plan) = brain::with_ghost(|g| g.plan_for(range, true, true)) {
@@ -813,15 +903,24 @@ sha256:     {}",
             #[cfg(unix)]
             {
                 let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("status");
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".to_string());
                 let rpc = match sub {
                     "status" | "ls" => "{\"method\":\"pool.status\"}".to_string(),
                     "drain" | "undrain" => {
-                        let addr = argv.get(2).context("usage: peyvand pool drain|undrain <EXIT_ADDR>")?;
-                        format!("{{\"method\":\"pool.{sub}\",\"addr\":\"{}\"}}", addr.replace('"', ""))
+                        let addr = argv
+                            .get(2)
+                            .context("usage: peyvand pool drain|undrain <EXIT_ADDR>")?;
+                        format!(
+                            "{{\"method\":\"pool.{sub}\",\"addr\":\"{}\"}}",
+                            addr.replace('"', "")
+                        )
                     }
                     "failback" => "{\"method\":\"pool.failback\"}".to_string(),
-                    _ => bail!("usage: peyvand pool status | drain <ADDR> | undrain <ADDR> | failback"),
+                    _ => bail!(
+                        "usage: peyvand pool status | drain <ADDR> | undrain <ADDR> | failback"
+                    ),
                 };
                 print!("{}", send_control_rpc(&sock, &rpc).await?);
             }
@@ -856,7 +955,15 @@ sha256:     {}",
             let peer_pub = a.get("peer-pub").unwrap_or_default();
             let ctrl_port = a.num("ctrl-port", 443) as u16;
             let wss_port = a.get("wss-port").and_then(|v| v.parse::<u16>().ok());
-            let diag = revpath::run_live_check(&iface, &local_inner, &peer_inner, &peer_pub, ctrl_port, wss_port).await;
+            let diag = revpath::run_live_check(
+                &iface,
+                &local_inner,
+                &peer_inner,
+                &peer_pub,
+                ctrl_port,
+                wss_port,
+            )
+            .await;
             println!("verdict:      {}", diag.verdict.as_str());
             println!("confidence:   {}", diag.confidence);
             println!("auto_fixable: {}", diag.auto_fixable);
@@ -872,11 +979,22 @@ sha256:     {}",
             }
             if sub == "fix" && a.flag("apply") {
                 if !diag.auto_fixable || diag.fix_commands.is_empty() {
-                    println!("No automatic fix available for verdict {}", diag.verdict.as_str());
+                    println!(
+                        "No automatic fix available for verdict {}",
+                        diag.verdict.as_str()
+                    );
                 } else {
                     for c in &diag.fix_commands {
                         let st = std::process::Command::new(&c[0]).args(&c[1..]).status();
-                        println!("  applied [{}]: {}", if st.map(|s| s.success()).unwrap_or(false) { "OK" } else { "WARN" }, c.join(" "));
+                        println!(
+                            "  applied [{}]: {}",
+                            if st.map(|s| s.success()).unwrap_or(false) {
+                                "OK"
+                            } else {
+                                "WARN"
+                            },
+                            c.join(" ")
+                        );
                     }
                 }
             }
@@ -887,20 +1005,35 @@ sha256:     {}",
                 "wrap" => {
                     let kind = argv.get(2).context("usage: peyvand carrier wrap direct|wss|6to4|4in6 --iface IF --local-inner IP --peer-inner IP ...")?;
                     let iface = a.get("iface").unwrap_or_else(|| "gre-tunnel".into());
-                    let inner_local: Ipv4Addr = a.req("local-inner")?.parse().context("invalid --local-inner")?;
-                    let inner_remote: Ipv4Addr = a.req("peer-inner")?.parse().context("invalid --peer-inner")?;
+                    let inner_local: Ipv4Addr = a
+                        .req("local-inner")?
+                        .parse()
+                        .context("invalid --local-inner")?;
+                    let inner_remote: Ipv4Addr = a
+                        .req("peer-inner")?
+                        .parse()
+                        .context("invalid --peer-inner")?;
                     let wrap = match kind.as_str() {
                         "direct" => l3_wraps::GreWrapKind::Direct {
                             local_v4: a.req("local-v4")?.parse().context("invalid --local-v4")?,
-                            remote_v4: a.req("remote-v4")?.parse().context("invalid --remote-v4")?,
+                            remote_v4: a
+                                .req("remote-v4")?
+                                .parse()
+                                .context("invalid --remote-v4")?,
                         },
                         "6to4" => l3_wraps::GreWrapKind::SixToFour {
                             local_v4: a.req("local-v4")?.parse().context("invalid --local-v4")?,
-                            remote_v4: a.req("remote-v4")?.parse().context("invalid --remote-v4")?,
+                            remote_v4: a
+                                .req("remote-v4")?
+                                .parse()
+                                .context("invalid --remote-v4")?,
                         },
                         "4in6" => l3_wraps::GreWrapKind::FourInSix {
                             local_v6: a.req("local-v6")?.parse().context("invalid --local-v6")?,
-                            remote_v6: a.req("remote-v6")?.parse().context("invalid --remote-v6")?,
+                            remote_v6: a
+                                .req("remote-v6")?
+                                .parse()
+                                .context("invalid --remote-v6")?,
                         },
                         "wss" => l3_wraps::GreWrapKind::Wss {
                             remote_host: a.get("remote").unwrap_or_default(),
@@ -910,8 +1043,15 @@ sha256:     {}",
                         other => bail!("unknown wrap '{other}' (expected direct|wss|6to4|4in6)"),
                     };
                     let mtu = a.num("mtu", wrap.recommended_mtu() as usize) as u16;
-                    let cmds = wrap.render_apply_commands(&iface, inner_local, inner_remote, mtu)?;
-                    println!("carrier wrap={} iface={} mtu={} mss={}:", wrap.name(), iface, mtu, mtu.saturating_sub(40));
+                    let cmds =
+                        wrap.render_apply_commands(&iface, inner_local, inner_remote, mtu)?;
+                    println!(
+                        "carrier wrap={} iface={} mtu={} mss={}:",
+                        wrap.name(),
+                        iface,
+                        mtu,
+                        mtu.saturating_sub(40)
+                    );
                     for c in &cmds {
                         println!("  $ {}", c.join(" "));
                     }
@@ -923,11 +1063,16 @@ sha256:     {}",
                     }
                 }
                 "mtu" => {
-                    let state = a.get("file").unwrap_or_else(|| l3_wraps::DEFAULT_MTU_FILE.into());
+                    let state = a
+                        .get("file")
+                        .unwrap_or_else(|| l3_wraps::DEFAULT_MTU_FILE.into());
                     let keeper = l3_wraps::PathMtuKeeper::new(state, l3_wraps::MTU_DIRECT_GRE);
                     match argv.get(2).map(|s| s.as_str()) {
                         Some("set") => {
-                            let val: u16 = argv.get(3).context("usage: peyvand carrier mtu set <1280..1420>")?.parse()?;
+                            let val: u16 = argv
+                                .get(3)
+                                .context("usage: peyvand carrier mtu set <1280..1420>")?
+                                .parse()?;
                             let saved = keeper.set(val)?;
                             println!("mtu={saved} mss={}", keeper.mss_clamp_value());
                         }
@@ -942,21 +1087,32 @@ sha256:     {}",
                     let mut used = Vec::new();
                     for raw in a.all("used") {
                         if let Some((ip_s, pfx_s)) = raw.split_once('/') {
-                            if let (Ok(ip), Ok(pfx)) = (ip_s.parse::<Ipv4Addr>(), pfx_s.parse::<u8>()) {
+                            if let (Ok(ip), Ok(pfx)) =
+                                (ip_s.parse::<Ipv4Addr>(), pfx_s.parse::<u8>())
+                            {
                                 used.push((ip, pfx));
                             }
                         }
                     }
                     let (a_ip, b_ip) = l3_wraps::GrePairAllocator::allocate_free(&used)?;
-                    println!("iran_inner:    {a_ip}/30
-foreign_inner: {b_ip}/30");
+                    println!(
+                        "iran_inner:    {a_ip}/30
+foreign_inner: {b_ip}/30"
+                    );
                 }
                 "swap" => {
                     #[cfg(unix)]
                     {
-                        let target = argv.get(2).context("usage: peyvand carrier swap <EXIT_ADDR|auto>")?;
-                        let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".into());
-                        let rpc = format!("{{\"method\":\"carrier.swap\",\"addr\":\"{}\"}}", target.replace('"', ""));
+                        let target = argv
+                            .get(2)
+                            .context("usage: peyvand carrier swap <EXIT_ADDR|auto>")?;
+                        let sock = a
+                            .get("control")
+                            .unwrap_or_else(|| "/run/peyvand/entry.sock".into());
+                        let rpc = format!(
+                            "{{\"method\":\"carrier.swap\",\"addr\":\"{}\"}}",
+                            target.replace('"', "")
+                        );
                         print!("{}", send_control_rpc(&sock, &rpc).await?);
                     }
                     #[cfg(not(unix))]
@@ -964,12 +1120,15 @@ foreign_inner: {b_ip}/30");
                 }
                 "swap-bundle" => {
                     let to = carrier_swap::CarrierChoice::parse(&a.req("to")?)?;
-                    let raw_ports = setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_default());
+                    let raw_ports =
+                        setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_default());
                     let t = carrier_swap::SwapTunnel {
                         id: a.num("id", 0) as u32,
                         name: a.get("name").unwrap_or_else(|| "main".into()),
                         main: a.num("id", 0) == 0,
-                        current: carrier_swap::CarrierChoice::parse(&a.get("from").unwrap_or_else(|| "frp:tcp".into()))?,
+                        current: carrier_swap::CarrierChoice::parse(
+                            &a.get("from").unwrap_or_else(|| "frp:tcp".into()),
+                        )?,
                         gre_ok: !a.flag("no-gre"),
                         ctrl_port: a.num("ctrl-port", 7000) as u16,
                         remote_pub: a.get("remote-pub").unwrap_or_default(),
@@ -1026,19 +1185,28 @@ foreign_inner: {b_ip}/30");
                     println!("ForeignSwapAgent listening on {bind}");
                     agent.serve_listener(listener).await?;
                 }
-                _ => bail!("usage: peyvand carrier wrap|mtu|pair|swap|swap-bundle|swap-foreign-serve ..."),
+                _ => bail!(
+                    "usage: peyvand carrier wrap|mtu|pair|swap|swap-bundle|swap-foreign-serve ..."
+                ),
             }
         }
         "dial" => {
             #[cfg(unix)]
             {
                 let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("status");
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".into());
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".into());
                 let rpc = match sub {
                     "status" => "{\"method\":\"dial.status\"}".to_string(),
                     "set" => {
-                        let m = argv.get(2).context("usage: peyvand dial set auto|gre|public")?;
-                        format!("{{\"method\":\"dial.set\",\"mode\":\"{}\"}}", m.replace('"', ""))
+                        let m = argv
+                            .get(2)
+                            .context("usage: peyvand dial set auto|gre|public")?;
+                        format!(
+                            "{{\"method\":\"dial.set\",\"mode\":\"{}\"}}",
+                            m.replace('"', "")
+                        )
                     }
                     _ => bail!("usage: peyvand dial status | set auto|gre|public"),
                 };
@@ -1050,9 +1218,17 @@ foreign_inner: {b_ip}/30");
         "health" => {
             #[cfg(unix)]
             {
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".into());
-                print!("{}", send_control_rpc(&sock, "{\"method\":\"health.three_layer\"}").await?);
-                print!("{}", send_control_rpc(&sock, "{\"method\":\"carriers.summary\"}").await?);
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".into());
+                print!(
+                    "{}",
+                    send_control_rpc(&sock, "{\"method\":\"health.three_layer\"}").await?
+                );
+                print!(
+                    "{}",
+                    send_control_rpc(&sock, "{\"method\":\"carriers.summary\"}").await?
+                );
             }
             #[cfg(not(unix))]
             bail!("health CLI requires Unix domain sockets");
@@ -1085,36 +1261,57 @@ foreign_inner: {b_ip}/30");
             }
             match sub {
                 "gen" => {
-                    let role = spoof_carrier::SpoofRole::parse(&a.get("role").unwrap_or_else(|| "local".into()))?;
+                    let role = spoof_carrier::SpoofRole::parse(
+                        &a.get("role").unwrap_or_else(|| "local".into()),
+                    )?;
                     let local_ip = a.req("local-ip")?;
                     let peer_ip = a.req("peer-ip")?;
                     let mut cfg = spoof_carrier::SpoofConfig::new_default(role, local_ip, peer_ip);
                     cfg.ensure_keys()?;
                     cfg.ensure_peer_keypair()?;
-                    cfg.spoof_ips = spoof_carrier::SpoofConfig::clean_spoof_ips(&[a.req("spoof-ips")?]);
-                    if let Some(st) = a.get("send") { cfg.send_transport = spoof_carrier::SpoofTransport::parse(&st)?; }
-                    if let Some(rt) = a.get("recv") { cfg.recv_transport = spoof_carrier::SpoofTransport::parse(&rt)?; }
+                    cfg.spoof_ips =
+                        spoof_carrier::SpoofConfig::clean_spoof_ips(&[a.req("spoof-ips")?]);
+                    if let Some(st) = a.get("send") {
+                        cfg.send_transport = spoof_carrier::SpoofTransport::parse(&st)?;
+                    }
+                    if let Some(rt) = a.get("recv") {
+                        cfg.recv_transport = spoof_carrier::SpoofTransport::parse(&rt)?;
+                    }
                     if let Some(fp) = a.get("forward") {
                         cfg.set_forward_ports(&fp, &[])?;
                     }
                     cfg.validate()?;
-                    println!("=== /etc/spoof/config.json ===\n{}", cfg.render_spoof_core_json());
-                    println!("=== /etc/wireguard/wg-spoof.conf ===\n{}", cfg.render_wg_conf());
+                    println!(
+                        "=== /etc/spoof/config.json ===\n{}",
+                        cfg.render_spoof_core_json()
+                    );
+                    println!(
+                        "=== /etc/wireguard/wg-spoof.conf ===\n{}",
+                        cfg.render_wg_conf()
+                    );
                     let nft = cfg.render_forward_nft();
                     if !nft.is_empty() {
                         println!("=== /etc/spoof/forward.nft ===\n{nft}");
                     }
                     if cfg.role == spoof_carrier::SpoofRole::Local {
-                        println!("=== Peyvand Bundle (spf1_) ===\n{}", cfg.make_peyvand_bundle()?);
+                        println!(
+                            "=== Peyvand Bundle (spf1_) ===\n{}",
+                            cfg.make_peyvand_bundle()?
+                        );
                     }
-                    println!("=== Remote Bundle ===\n{}", cfg.encode_remote_bundle(&cfg.wg_peer_priv));
+                    println!(
+                        "=== Remote Bundle ===\n{}",
+                        cfg.encode_remote_bundle(&cfg.wg_peer_priv)
+                    );
                     if a.flag("save") {
                         cfg.save_state(&paths)?;
                         println!("Saved state to {}", paths.state_path());
                     }
                 }
                 "parse" => {
-                    let b = argv.get(2).context("usage: peyvand spoof parse <spf1_...|SPOOF1:...>")?;
+                    let b = argv
+                        .get(2)
+                        .context("usage: peyvand spoof parse <spf1_...|SPOOF1:...>")?;
                     let m = spoof_carrier::SpoofConfig::decode_remote_bundle(b)?;
                     let mut keys: Vec<_> = m.keys().collect();
                     keys.sort();
@@ -1123,16 +1320,28 @@ foreign_inner: {b_ip}/30");
                     }
                 }
                 "import" => {
-                    let b = argv.get(2).context("usage: peyvand spoof import <spf1_...|SPOOF1:...> [--spoof-ips IP1,IP2]")?;
-                    let mut prev = spoof_carrier::SpoofConfig::load_state(&paths)?
-                        .unwrap_or_else(|| spoof_carrier::SpoofConfig::new_default(spoof_carrier::SpoofRole::Remote, String::new(), String::new()));
+                    let b = argv.get(2).context(
+                        "usage: peyvand spoof import <spf1_...|SPOOF1:...> [--spoof-ips IP1,IP2]",
+                    )?;
+                    let mut prev =
+                        spoof_carrier::SpoofConfig::load_state(&paths)?.unwrap_or_else(|| {
+                            spoof_carrier::SpoofConfig::new_default(
+                                spoof_carrier::SpoofRole::Remote,
+                                String::new(),
+                                String::new(),
+                            )
+                        });
                     if let Some(ips) = a.get("spoof-ips") {
                         prev.spoof_ips = spoof_carrier::SpoofConfig::clean_spoof_ips(&[ips]);
                     }
                     let imported = spoof_carrier::SpoofConfig::import_bundle(b, &prev)?;
                     imported.save_state(&paths)?;
-                    println!("Imported remote spoof config (peer={}, send={}, recv={})",
-                        imported.peer_public_ip, imported.send_transport.as_str(), imported.recv_transport.as_str());
+                    println!(
+                        "Imported remote spoof config (peer={}, send={}, recv={})",
+                        imported.peer_public_ip,
+                        imported.send_transport.as_str(),
+                        imported.recv_transport.as_str()
+                    );
                 }
                 "apply" => {
                     let cfg = spoof_carrier::SpoofConfig::load_state(&paths)?
@@ -1150,11 +1359,19 @@ foreign_inner: {b_ip}/30");
                     println!("Spoof tunnel stopped.");
                 }
                 "status" => {
-                    let cfg = spoof_carrier::SpoofConfig::load_state(&paths)?
-                        .unwrap_or_else(|| spoof_carrier::SpoofConfig::new_default(spoof_carrier::SpoofRole::Local, String::new(), String::new()));
+                    let cfg =
+                        spoof_carrier::SpoofConfig::load_state(&paths)?.unwrap_or_else(|| {
+                            spoof_carrier::SpoofConfig::new_default(
+                                spoof_carrier::SpoofRole::Local,
+                                String::new(),
+                                String::new(),
+                            )
+                        });
                     let h = spoof_carrier::spoof_runtime_health(&cfg);
-                    println!("core_active={} wg_active={} peer_ping={} handshake_age={:?}",
-                        h.core_active, h.wg_active, h.peer_ping, h.handshake_age_secs);
+                    println!(
+                        "core_active={} wg_active={} peer_ping={} handshake_age={:?}",
+                        h.core_active, h.wg_active, h.peer_ping, h.handshake_age_secs
+                    );
                 }
                 "run-native" => {
                     let state_cfg = spoof_carrier::SpoofConfig::load_state(&paths)?
@@ -1168,24 +1385,36 @@ foreign_inner: {b_ip}/30");
                     let req = spoof_carrier::SpoofTesterRequest {
                         mode: a.get("mode").unwrap_or_else(|| "receiver".into()),
                         protocol: a.get("protocol").unwrap_or_else(|| "icmp".into()),
-                        sources: a.req("sources")?.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+                        sources: a
+                            .req("sources")?
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
                         dst_ip: a.get("dst-ip").unwrap_or_default(),
                         dst_port: a.num("dst-port", 80) as u16,
                         timeout_secs: a.num("timeout", 30) as u32,
                         packet_count: a.num("packet-count", 10) as u32,
-                        max_loss_pct: a.get("max-loss").and_then(|v| v.parse().ok()).unwrap_or(20.0),
+                        max_loss_pct: a
+                            .get("max-loss")
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(20.0),
                     };
                     let res = spoof_carrier::run_spoof_tester(req, &paths)?;
                     for r in res {
                         println!("{} {}/{} {:.1}%", r.ip, r.received, r.sent, r.loss_pct);
                     }
                 }
-                _ => bail!("usage: peyvand spoof gen|parse|import|apply|stop|status|run-native|tester ..."),
+                _ => bail!(
+                    "usage: peyvand spoof gen|parse|import|apply|stop|status|run-native|tester ..."
+                ),
             }
         }
         "mesh" => {
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("hub-fwd");
-            let state_path = a.get("state").unwrap_or_else(|| "/etc/peyvand/hubs.json".into());
+            let state_path = a
+                .get("state")
+                .unwrap_or_else(|| "/etc/peyvand/hubs.json".into());
             match sub {
                 "hub-fwd" => {
                     let port = a.num("port", 443) as u16;
@@ -1200,7 +1429,9 @@ foreign_inner: {b_ip}/30");
                     let cfg = match cluster_mesh::ClusterMeshConfig::load(&state_path)? {
                         Some(c) => c,
                         None => cluster_mesh::ClusterMeshConfig {
-                            node_id: a.get("id").unwrap_or_else(|| format!("hub-{}", &hex(&util::rand_bytes::<4>()))),
+                            node_id: a.get("id").unwrap_or_else(|| {
+                                format!("hub-{}", &hex(&util::rand_bytes::<4>()))
+                            }),
                             name: a.get("name").unwrap_or_else(|| "Iran-Hub".into()),
                             public_ip: a.req("public-ip")?,
                             public_ip6: a.get("public-ip6").unwrap_or_default(),
@@ -1208,7 +1439,9 @@ foreign_inner: {b_ip}/30");
                             secret: a.get("secret").unwrap_or_default(),
                             weight: a.num("weight", 1) as u32,
                             master: a.flag("master"),
-                            healthy_pools: setup_bundle::parse_numeric_ports(&a.get("pools").unwrap_or_else(|| "443".into())),
+                            healthy_pools: setup_bundle::parse_numeric_ports(
+                                &a.get("pools").unwrap_or_else(|| "443".into()),
+                            ),
                             hubs: Vec::new(),
                         },
                     };
@@ -1218,23 +1451,29 @@ foreign_inner: {b_ip}/30");
                 "serve" => {
                     let cfg = cluster_mesh::ClusterMeshConfig::load(&state_path)?
                         .context("no hubs.json state found (run `peyvand mesh join-code` first)")?;
-                    let bind = a.get("bind").unwrap_or_else(|| format!("0.0.0.0:{}", cfg.listen_port));
+                    let bind = a
+                        .get("bind")
+                        .unwrap_or_else(|| format!("0.0.0.0:{}", cfg.listen_port));
                     let node = cluster_mesh::MeshNode::new(cfg, Some(state_path));
                     let listener = tokio::net::TcpListener::bind(&bind).await?;
                     println!("Cluster Mesh listening on {bind} (prefix /_hc)");
                     let hb_node = node.clone();
                     tokio::spawn(async move {
                         loop {
-                            tokio::time::sleep(Duration::from_secs(cluster_mesh::MESH_EVERY_SECS)).await;
+                            tokio::time::sleep(Duration::from_secs(cluster_mesh::MESH_EVERY_SECS))
+                                .await;
                             hb_node.beat_once().await;
                         }
                     });
                     node.serve_listener(listener).await?;
                 }
                 "add" => {
-                    let code = argv.get(2).context("usage: peyvand mesh add <hc1_...> --state hubs.json")?;
-                    let cfg = cluster_mesh::ClusterMeshConfig::load(&state_path)?
-                        .context("no local hubs.json state found (run `peyvand mesh join-code` first)")?;
+                    let code = argv
+                        .get(2)
+                        .context("usage: peyvand mesh add <hc1_...> --state hubs.json")?;
+                    let cfg = cluster_mesh::ClusterMeshConfig::load(&state_path)?.context(
+                        "no local hubs.json state found (run `peyvand mesh join-code` first)",
+                    )?;
                     let node = cluster_mesh::MeshNode::new(cfg, Some(state_path));
                     let peer = node.add_hub(code).await?;
                     println!("Linked hub {} ({}) at {}", peer.name, peer.id, peer.url);
@@ -1257,7 +1496,9 @@ foreign_inner: {b_ip}/30");
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("parse");
             match sub {
                 "parse" => {
-                    let raw = argv.get(2).context("usage: peyvand bundle parse <hsh1_...|bh1_...|gh1_...>")?;
+                    let raw = argv
+                        .get(2)
+                        .context("usage: peyvand bundle parse <hsh1_...|bh1_...|gh1_...>")?;
                     let b = setup_bundle::parse_bundle(raw)?;
                     println!(
                         "engine={} transport={} udp={} udp_port={} iran_pub={} ctrl_port={} iran_gre={} foreign_gre={} token={} ports={:?} raw_ports={:?} fou_ports={:?}",
@@ -1266,7 +1507,8 @@ foreign_inner: {b_ip}/30");
                     );
                 }
                 "make-frp" => {
-                    let ports = setup_bundle::parse_numeric_ports(&a.get("ports").unwrap_or_default());
+                    let ports =
+                        setup_bundle::parse_numeric_ports(&a.get("ports").unwrap_or_default());
                     println!(
                         "{}",
                         setup_bundle::make_frp_bundle(
@@ -1283,7 +1525,8 @@ foreign_inner: {b_ip}/30");
                     );
                 }
                 "make-backhaul" => {
-                    let raw_ports = setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_default());
+                    let raw_ports =
+                        setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_default());
                     let tr = setup_bundle::backhaul_bundle_transport(
                         &a.get("transport").unwrap_or_else(|| "tcpmux".into()),
                         a.num("udp-port", 0) as u16,
@@ -1300,7 +1543,8 @@ foreign_inner: {b_ip}/30");
                     );
                 }
                 "make-gre-backhaul" => {
-                    let raw_ports = setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_default());
+                    let raw_ports =
+                        setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_default());
                     let tr = setup_bundle::backhaul_bundle_transport(
                         &a.get("transport").unwrap_or_else(|| "tcpmux".into()),
                         a.num("udp-port", 0) as u16,
@@ -1318,7 +1562,9 @@ foreign_inner: {b_ip}/30");
                         )
                     );
                 }
-                _ => bail!("usage: peyvand bundle parse|make-frp|make-backhaul|make-gre-backhaul ..."),
+                _ => bail!(
+                    "usage: peyvand bundle parse|make-frp|make-backhaul|make-gre-backhaul ..."
+                ),
             }
         }
         "setup" => {
@@ -1340,8 +1586,12 @@ foreign_inner: {b_ip}/30");
                         ctrl_port: a.num("ctrl-port", 7000) as u16,
                         local_gre: a.get("local-gre").unwrap_or_default(),
                         peer_gre: a.get("peer-gre").unwrap_or_default(),
-                        token: a.get("token").unwrap_or_else(|| hex(&util::rand_bytes::<16>())),
-                        raw_ports: setup_bundle::parse_raw_ports(&a.get("ports").unwrap_or_else(|| "443".into())),
+                        token: a
+                            .get("token")
+                            .unwrap_or_else(|| hex(&util::rand_bytes::<16>())),
+                        raw_ports: setup_bundle::parse_raw_ports(
+                            &a.get("ports").unwrap_or_else(|| "443".into()),
+                        ),
                         accept_udp: a.flag("accept-udp") || a.num("udp-port", 0) > 0,
                         udp_companion_port: a.num("udp-port", 0) as u16,
                         connection_pool: a.num("pool", engines::BH_POOL_DEFAULT as usize) as u32,
@@ -1372,7 +1622,10 @@ foreign_inner: {b_ip}/30");
                     let extra = a.get("ports");
                     let req = engines::SetupRequest::from_bundle(&b, extra.as_deref());
                     let out = engines::apply_setup(&req, &paths)?;
-                    println!("Applied foreign bundle: units={:?} configs={:?}", out.unit_names, out.config_paths);
+                    println!(
+                        "Applied foreign bundle: units={:?} configs={:?}",
+                        out.unit_names, out.config_paths
+                    );
                     if sysrun::is_dry_run() {
                         for l in sysrun::take_log() {
                             println!("  [plan] {l}");
@@ -1421,7 +1674,9 @@ foreign_inner: {b_ip}/30");
         }
         "node" => {
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("probe");
-            let fleet_path = a.get("fleet").unwrap_or_else(|| "/etc/peyvand/nodes.json".into());
+            let fleet_path = a
+                .get("fleet")
+                .unwrap_or_else(|| "/etc/peyvand/nodes.json".into());
             match sub {
                 "probe" => {
                     let addr = a.req("addr")?;
@@ -1539,7 +1794,10 @@ foreign_inner: {b_ip}/30");
             // Token comes from the environment only, never argv/logs.
             let mut cfg = alerts::AlertCfg::from_env();
             if let Some(t) = a.get("alert-telegram") {
-                cfg.telegram = Some(alerts::AlertCfg::parse_telegram(&t).context("--alert-telegram must be BOT_TOKEN:CHAT_ID")?);
+                cfg.telegram = Some(
+                    alerts::AlertCfg::parse_telegram(&t)
+                        .context("--alert-telegram must be BOT_TOKEN:CHAT_ID")?,
+                );
             }
             if let Some(px) = a.get("alert-proxy") {
                 cfg.proxy = Some(px);
@@ -1556,12 +1814,16 @@ foreign_inner: {b_ip}/30");
                     .get("token")
                     .or_else(|| std::env::var("PEYVAND_TG_TOKEN").ok())
                     .or_else(|| std::env::var("PEYVAND_TGBOT_TOKEN").ok())
-                    .context("--token BOT_TOKEN (or PEYVAND_TG_TOKEN / PEYVAND_TGBOT_TOKEN) is required")?;
+                    .context(
+                        "--token BOT_TOKEN (or PEYVAND_TG_TOKEN / PEYVAND_TGBOT_TOKEN) is required",
+                    )?;
                 let admins: Vec<i64> = a
                     .get("admin")
                     .or_else(|| std::env::var("PEYVAND_TG_ADMIN").ok())
                     .or_else(|| std::env::var("PEYVAND_TGBOT_ADMIN").ok())
-                    .context("--admin CHAT_ID[,CHAT_ID] is required (only these chats are answered)")?
+                    .context(
+                        "--admin CHAT_ID[,CHAT_ID] is required (only these chats are answered)",
+                    )?
                     .split(',')
                     .filter_map(|x| x.trim().parse().ok())
                     .collect();
@@ -1573,24 +1835,38 @@ foreign_inner: {b_ip}/30");
                     .or_else(|| std::env::var("PEYVAND_TG_PROXY").ok())
                     .or_else(|| std::env::var("PEYVAND_ALERT_PROXY").ok())
                     .filter(|s| !s.trim().is_empty());
-                let sock = a.get("control").unwrap_or_else(|| "/run/peyvand/entry.sock".into());
-                let ap_state = a.get("ap-state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
-                let bdir = a.get("dir").unwrap_or_else(|| "/var/backups/peyvand".into());
+                let sock = a
+                    .get("control")
+                    .unwrap_or_else(|| "/run/peyvand/entry.sock".into());
+                let ap_state = a
+                    .get("ap-state")
+                    .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into());
+                let bdir = a
+                    .get("dir")
+                    .unwrap_or_else(|| "/var/backups/peyvand".into());
                 tgbot::run_with_proxy(token, admins, proxy, move |cmd| {
                     let (sock, ap_state, bdir) = (sock.clone(), ap_state.clone(), bdir.clone());
                     async move {
                         use tgbot::Cmd;
                         let rpc = |m: String| {
                             let s = sock.clone();
-                            async move { send_control_rpc(&s, &m).await.unwrap_or_else(|e| format!("control socket error: {e}")) }
+                            async move {
+                                send_control_rpc(&s, &m)
+                                    .await
+                                    .unwrap_or_else(|e| format!("control socket error: {e}"))
+                            }
                         };
                         let q = |s: &str| s.replace(['"', '\\', '\n'], "");
                         match cmd {
                             Cmd::Help => tgbot::help_text(),
                             Cmd::Status => rpc("{\"method\":\"status\"}".into()).await,
-                            Cmd::Pool => tgbot::format_pool(&rpc("{\"method\":\"pool.status\"}".into()).await),
+                            Cmd::Pool => tgbot::format_pool(
+                                &rpc("{\"method\":\"pool.status\"}".into()).await,
+                            ),
                             Cmd::Health => rpc("{\"method\":\"health.three_layer\"}".into()).await,
-                            Cmd::Censor => tgbot::format_censor(&rpc("{\"method\":\"censor.status\"}".into()).await),
+                            Cmd::Censor => tgbot::format_censor(
+                                &rpc("{\"method\":\"censor.status\"}".into()).await,
+                            ),
                             Cmd::Intel => {
                                 let raw = rpc("{\"method\":\"intel.brief\"}".into()).await;
                                 peyvand::hjson::Json::parse(raw.trim())
@@ -1599,14 +1875,35 @@ foreign_inner: {b_ip}/30");
                                     .filter(|b| !b.is_empty())
                                     .unwrap_or(raw)
                             }
-                            Cmd::Sbsx => tgbot::format_sbsx(&rpc("{\"method\":\"sbsx.status\"}".into()).await),
+                            Cmd::Sbsx => tgbot::format_sbsx(
+                                &rpc("{\"method\":\"sbsx.status\"}".into()).await,
+                            ),
                             Cmd::Autopilot => autopilot::status_text(&ap_state),
                             Cmd::Backups => {
                                 let l = backup::list(&bdir);
-                                if l.is_empty() { "no backups".into() } else { l.iter().map(|(n, sz, _)| format!("{n}  {sz} bytes")).collect::<Vec<_>>().join("\n") }
+                                if l.is_empty() {
+                                    "no backups".into()
+                                } else {
+                                    l.iter()
+                                        .map(|(n, sz, _)| format!("{n}  {sz} bytes"))
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                }
                             }
-                            Cmd::Drain(a) => rpc(format!("{{\"method\":\"pool.drain\",\"addr\":\"{}\"}}", q(&a))).await,
-                            Cmd::Undrain(a) => rpc(format!("{{\"method\":\"pool.undrain\",\"addr\":\"{}\"}}", q(&a))).await,
+                            Cmd::Drain(a) => {
+                                rpc(format!(
+                                    "{{\"method\":\"pool.drain\",\"addr\":\"{}\"}}",
+                                    q(&a)
+                                ))
+                                .await
+                            }
+                            Cmd::Undrain(a) => {
+                                rpc(format!(
+                                    "{{\"method\":\"pool.undrain\",\"addr\":\"{}\"}}",
+                                    q(&a)
+                                ))
+                                .await
+                            }
                             Cmd::Failback => rpc("{\"method\":\"pool.failback\"}".into()).await,
                             Cmd::Unknown(_) => format!("unknown command\n\n{}", tgbot::help_text()),
                         }
@@ -1619,12 +1916,18 @@ foreign_inner: {b_ip}/30");
         }
         "backup" => {
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("list");
-            let dir = a.get("dir").unwrap_or_else(|| "/var/backups/peyvand".into());
+            let dir = a
+                .get("dir")
+                .unwrap_or_else(|| "/var/backups/peyvand".into());
             let pass = || -> Result<String> {
                 if let Some(f) = a.get("pass-file") {
-                    return Ok(std::fs::read_to_string(&f).with_context(|| format!("reading {f}"))?.trim().to_string());
+                    return Ok(std::fs::read_to_string(&f)
+                        .with_context(|| format!("reading {f}"))?
+                        .trim()
+                        .to_string());
                 }
-                std::env::var("PEYVAND_BACKUP_PASS").context("give --pass-file FILE or set PEYVAND_BACKUP_PASS")
+                std::env::var("PEYVAND_BACKUP_PASS")
+                    .context("give --pass-file FILE or set PEYVAND_BACKUP_PASS")
             };
             match sub {
                 "run" => {
@@ -1701,7 +2004,10 @@ foreign_inner: {b_ip}/30");
         }
         "up" | "down" => {
             let action = if cmd == "up" { "start" } else { "stop" };
-            let target = argv.get(1).map(|r| format!("peyvand-{r}")).unwrap_or_else(|| "peyvand-entry".to_string());
+            let target = argv
+                .get(1)
+                .map(|r| format!("peyvand-{r}"))
+                .unwrap_or_else(|| "peyvand-entry".to_string());
             let st = std::process::Command::new("systemctl")
                 .args([action, &target])
                 .status()
@@ -1718,7 +2024,13 @@ foreign_inner: {b_ip}/30");
             let nlp = kani_nlp::TinyNetNlp::load_configured_or_pretrained();
             for line in std::io::stdin().lock().lines() {
                 let p = nlp.classify(&line.unwrap_or_default());
-                println!("{}\t{:.3}\t{}\t{}", p.intent.as_str(), p.confidence, p.abstained, p.action.as_str());
+                println!(
+                    "{}\t{:.3}\t{}\t{}",
+                    p.intent.as_str(),
+                    p.confidence,
+                    p.abstained,
+                    p.action.as_str()
+                );
             }
         }
         "diagnose" if argv.get(1).map(|s| s.as_str()) == Some("--stdin-combined") => {
@@ -1731,17 +2043,35 @@ foreign_inner: {b_ip}/30");
                 let line = line.unwrap_or_default();
                 let f: Vec<&str> = line.split('\t').collect();
                 let get = |i: usize| f.get(i).copied().unwrap_or("");
-                let parse_f = |i: usize| get(i).parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0);
+                let parse_f = |i: usize| {
+                    get(i)
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(0.0)
+                };
                 let parse_u = |i: usize| get(i).parse::<u32>().unwrap_or(0);
                 let m = kani_nlp::LinkMetrics {
-                    loss_pct: parse_f(1), rtt_ms: parse_u(2), base_rtt_ms: parse_u(3),
-                    jitter_ms: parse_u(4), retransmit_pct: parse_f(5),
-                    stall_bytes: get(6).parse::<u64>().ok(), rx_idle_ms: parse_u(7),
-                    resets_last_min: parse_u(8), connect_fail_ratio: parse_f(9),
-                    big_frames_lost: get(10) == "1", small_frames_ok: get(11) == "1",
+                    loss_pct: parse_f(1),
+                    rtt_ms: parse_u(2),
+                    base_rtt_ms: parse_u(3),
+                    jitter_ms: parse_u(4),
+                    retransmit_pct: parse_f(5),
+                    stall_bytes: get(6).parse::<u64>().ok(),
+                    rx_idle_ms: parse_u(7),
+                    resets_last_min: parse_u(8),
+                    connect_fail_ratio: parse_f(9),
+                    big_frames_lost: get(10) == "1",
+                    small_frames_ok: get(11) == "1",
                 };
                 let p = nlp.classify_combined(get(0), &m);
-                println!("{}\t{:.3}\t{}\t{}", p.intent.as_str(), p.confidence, p.abstained, p.action.as_str());
+                println!(
+                    "{}\t{:.3}\t{}\t{}",
+                    p.intent.as_str(),
+                    p.confidence,
+                    p.abstained,
+                    p.action.as_str()
+                );
             }
         }
         "diagnose" => {
@@ -1760,16 +2090,25 @@ action:     {}",
             );
         }
         "promote-nlp-candidate" => {
-            if std::env::var_os("PEYVAND_NLP_MODEL_PATH").is_none() || std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").is_none() {
+            if std::env::var_os("PEYVAND_NLP_MODEL_PATH").is_none()
+                || std::env::var_os("PEYVAND_NLP_CANDIDATE_PATH").is_none()
+            {
                 bail!("set both PEYVAND_NLP_MODEL_PATH and PEYVAND_NLP_CANDIDATE_PATH before promotion");
             }
-            let holdout_path = argv.get(1).context("usage: peyvand promote-nlp-candidate <HOLDOUT.tsv> [--min-samples N]")?;
-            let text = std::fs::read_to_string(holdout_path).with_context(|| format!("read {holdout_path}"))?;
+            let holdout_path = argv
+                .get(1)
+                .context("usage: peyvand promote-nlp-candidate <HOLDOUT.tsv> [--min-samples N]")?;
+            let text = std::fs::read_to_string(holdout_path)
+                .with_context(|| format!("read {holdout_path}"))?;
             let mut holdout = Vec::new();
             for (line_no, line) in text.lines().enumerate() {
                 let line = line.trim();
-                if line.is_empty() || line.starts_with('#') { continue; }
-                let (log, label) = line.split_once('\t').with_context(|| format!("{holdout_path}:{} expected log<TAB>class", line_no + 1))?;
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let (log, label) = line.split_once('\t').with_context(|| {
+                    format!("{holdout_path}:{} expected log<TAB>class", line_no + 1)
+                })?;
                 let expected = match label {
                     "healthy" => NetIntent::Healthy,
                     "early_rst" => NetIntent::EarlyRst,
@@ -1781,18 +2120,33 @@ action:     {}",
                     _ => bail!("{holdout_path}:{} unknown class '{label}'", line_no + 1),
                 };
                 holdout.push((log, expected));
-                if holdout.len() > 100_000 { bail!("holdout exceeds 100000 rows"); }
+                if holdout.len() > 100_000 {
+                    bail!("holdout exceeds 100000 rows");
+                }
             }
             let mut advisor = NlpAdvisor::new();
             let overlap = kani_nlp::holdout_overlap(&holdout, advisor.candidate_learned());
-            println!("holdout_rows={} candidate_learned={} overlap={:.1}% (max 5%)",
-                holdout.len(), advisor.candidate_learned().len(), overlap * 100.0);
-            let decision = advisor.evaluate_and_promote_candidate(&holdout, a.num("min-samples", 30), 0.5, 0.25);
+            println!(
+                "holdout_rows={} candidate_learned={} overlap={:.1}% (max 5%)",
+                holdout.len(),
+                advisor.candidate_learned().len(),
+                overlap * 100.0
+            );
+            let decision = advisor.evaluate_and_promote_candidate(
+                &holdout,
+                a.num("min-samples", 30),
+                0.5,
+                0.25,
+            );
             println!("candidate_decision={decision:?}");
-            if decision != CandidatePromotionDecision::Promoted { bail!("candidate was not promoted; active model unchanged"); }
+            if decision != CandidatePromotionDecision::Promoted {
+                bail!("candidate was not promoted; active model unchanged");
+            }
         }
         "calibrate-risk" => {
-            let train_path = argv.get(1).context("usage: peyvand calibrate-risk <TRAIN.tsv> <HOLDOUT.tsv> <OUTPUT.model>")?;
+            let train_path = argv.get(1).context(
+                "usage: peyvand calibrate-risk <TRAIN.tsv> <HOLDOUT.tsv> <OUTPUT.model>",
+            )?;
             let holdout_path = argv.get(2).context("missing HOLDOUT.tsv")?;
             let output_path = argv.get(3).context("missing OUTPUT.model")?;
             let parse_examples = |path: &str| -> Result<Vec<CalibrationExample>> {
@@ -1800,25 +2154,54 @@ action:     {}",
                 let mut out = Vec::new();
                 for (line_no, line) in text.lines().enumerate() {
                     let line = line.trim();
-                    if line.is_empty() || line.starts_with('#') { continue; }
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
                     let fields: Vec<_> = line.split('\t').collect();
-                    if fields.len() != 2 { bail!("{path}:{} expected score<TAB>degraded(0|1)", line_no + 1); }
-                    let score: f64 = fields[0].parse().with_context(|| format!("{path}:{} invalid score", line_no + 1))?;
-                    if !score.is_finite() || !(0.0..=100.0).contains(&score) { bail!("{path}:{} score must be within 0..100", line_no + 1); }
-                    let degraded = match fields[1] { "1" | "true" => true, "0" | "false" => false, _ => bail!("{path}:{} label must be 0 or 1", line_no + 1) };
-                    out.push(CalibrationExample { score, degraded_within_horizon: degraded });
-                    if out.len() > 100_000 { bail!("{path}: dataset exceeds 100000 rows"); }
+                    if fields.len() != 2 {
+                        bail!("{path}:{} expected score<TAB>degraded(0|1)", line_no + 1);
+                    }
+                    let score: f64 = fields[0]
+                        .parse()
+                        .with_context(|| format!("{path}:{} invalid score", line_no + 1))?;
+                    if !score.is_finite() || !(0.0..=100.0).contains(&score) {
+                        bail!("{path}:{} score must be within 0..100", line_no + 1);
+                    }
+                    let degraded = match fields[1] {
+                        "1" | "true" => true,
+                        "0" | "false" => false,
+                        _ => bail!("{path}:{} label must be 0 or 1", line_no + 1),
+                    };
+                    out.push(CalibrationExample {
+                        score,
+                        degraded_within_horizon: degraded,
+                    });
+                    if out.len() > 100_000 {
+                        bail!("{path}: dataset exceeds 100000 rows");
+                    }
                 }
                 Ok(out)
             };
             let train = parse_examples(train_path)?;
             let holdout = parse_examples(holdout_path)?;
             let mut calibrator = RiskCalibrator::default();
-            if !calibrator.fit(&train) { bail!("training data rejected: need >=30 valid rows and >=5 rows per class"); }
-            let metrics = calibrator.evaluate(&holdout).context("holdout dataset is empty or invalid")?;
-            calibrator.save_artifact_atomic(std::path::Path::new(output_path)).map_err(anyhow::Error::msg)?;
-            println!("calibrator_saved=true train={} holdout={} brier={:.5} log_loss={:.5} ece={:.5}",
-                train.len(), metrics.samples, metrics.brier_score, metrics.log_loss, metrics.expected_calibration_error);
+            if !calibrator.fit(&train) {
+                bail!("training data rejected: need >=30 valid rows and >=5 rows per class");
+            }
+            let metrics = calibrator
+                .evaluate(&holdout)
+                .context("holdout dataset is empty or invalid")?;
+            calibrator
+                .save_artifact_atomic(std::path::Path::new(output_path))
+                .map_err(anyhow::Error::msg)?;
+            println!(
+                "calibrator_saved=true train={} holdout={} brier={:.5} log_loss={:.5} ece={:.5}",
+                train.len(),
+                metrics.samples,
+                metrics.brier_score,
+                metrics.log_loss,
+                metrics.expected_calibration_error
+            );
         }
         "doctor" => {
             let mut warnings = 0u32;
@@ -1828,67 +2211,151 @@ action:     {}",
                 .unwrap_or(0);
             let clock_ok = now_unix >= 1_700_000_000;
             println!("version:    peyvand {}", env!("CARGO_PKG_VERSION"));
-            println!("clock_utc:  {} ({})", now_unix, if clock_ok { "OK" } else { warnings += 1; "WARN: clock behind 2023 (anti-replay may fail)" });
+            println!(
+                "clock_utc:  {} ({})",
+                now_unix,
+                if clock_ok {
+                    "OK"
+                } else {
+                    warnings += 1;
+                    "WARN: clock behind 2023 (anti-replay may fail)"
+                }
+            );
             let loopback_ok = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
-            println!("loopback:   {}", if loopback_ok { "OK (127.0.0.1 bindable)" } else { warnings += 1; "WARN: cannot bind 127.0.0.1:0" });
+            println!(
+                "loopback:   {}",
+                if loopback_ok {
+                    "OK (127.0.0.1 bindable)"
+                } else {
+                    warnings += 1;
+                    "WARN: cannot bind 127.0.0.1:0"
+                }
+            );
             #[cfg(target_os = "linux")]
             {
                 if let Ok(lim) = std::fs::read_to_string("/proc/self/limits") {
                     if let Some(line) = lim.lines().find(|l| l.starts_with("Max open files")) {
-                        let soft = line.split_whitespace().nth(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                        let soft = line
+                            .split_whitespace()
+                            .nth(3)
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .unwrap_or(0);
                         let ok = soft >= 4096;
-                        if !ok { warnings += 1; }
-                        println!("ulimit_nofile: {} ({})", soft, if ok { "OK" } else { "WARN: recommend >= 65535 for 200-300 clients" });
+                        if !ok {
+                            warnings += 1;
+                        }
+                        println!(
+                            "ulimit_nofile: {} ({})",
+                            soft,
+                            if ok {
+                                "OK"
+                            } else {
+                                "WARN: recommend >= 65535 for 200-300 clients"
+                            }
+                        );
                     }
                 }
             }
-            let nlp_mode_env = std::env::var("PEYVAND_NLP_MODE").unwrap_or_else(|_| "shadow (default)".into());
-            let path_intel_env = std::env::var("PEYVAND_PATH_INTEL").unwrap_or_else(|_| "shadow (default)".into());
+            let nlp_mode_env =
+                std::env::var("PEYVAND_NLP_MODE").unwrap_or_else(|_| "shadow (default)".into());
+            let path_intel_env =
+                std::env::var("PEYVAND_PATH_INTEL").unwrap_or_else(|_| "shadow (default)".into());
             println!("nlp_mode:   {nlp_mode_env}");
             println!("path_intel: {path_intel_env}");
             match std::env::var_os("PEYVAND_NLP_MODEL_PATH").map(std::path::PathBuf::from) {
                 Some(p) => match kani_nlp::TinyNetNlp::load_artifact(&p) {
-                    Ok(m) => println!("nlp_model:  OK ({}, online_updates={})", p.display(), m.online_updates_total()),
-                    Err(e) => { warnings += 1; println!("nlp_model:  WARN ({}: {e})", p.display()); }
+                    Ok(m) => println!(
+                        "nlp_model:  OK ({}, online_updates={})",
+                        p.display(),
+                        m.online_updates_total()
+                    ),
+                    Err(e) => {
+                        warnings += 1;
+                        println!("nlp_model:  WARN ({}: {e})", p.display());
+                    }
                 },
-                None => println!("nlp_model:  builtin pretrained v4.2 (PEYVAND_NLP_MODEL_PATH unset)"),
+                None => {
+                    println!("nlp_model:  builtin pretrained v4.2 (PEYVAND_NLP_MODEL_PATH unset)")
+                }
             }
             match std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH").map(std::path::PathBuf::from) {
                 Some(p) => match RiskCalibrator::load_artifact(&p) {
                     Ok(c) => println!("calibrator: OK ({}, samples={})", p.display(), c.samples()),
-                    Err(e) => { warnings += 1; println!("calibrator: WARN ({}: {e})", p.display()); }
+                    Err(e) => {
+                        warnings += 1;
+                        println!("calibrator: WARN ({}: {e})", p.display());
+                    }
                 },
                 None => println!("calibrator: unset (probabilities disabled until calibrated)"),
             }
-            println!("doctor:     {} ({warnings} warning(s))", if warnings == 0 { "PASS" } else { "PASS_WITH_WARNINGS" });
+            println!(
+                "doctor:     {} ({warnings} warning(s))",
+                if warnings == 0 {
+                    "PASS"
+                } else {
+                    "PASS_WITH_WARNINGS"
+                }
+            );
         }
         "intelligence-lab" => {
             let scenario_arg = a.get("scenario").unwrap_or_else(|| "all".to_string());
             let steps = a.num("steps", 1000).clamp(1, 100_000);
-            let capacity = a.get("capacity-kbps").and_then(|v| v.parse::<f64>().ok()).unwrap_or(10_000.0);
-            let offered = a.get("offered-kbps").and_then(|v| v.parse::<f64>().ok()).unwrap_or((capacity * 0.8).max(500.0));
+            let capacity = a
+                .get("capacity-kbps")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(10_000.0);
+            let offered = a
+                .get("offered-kbps")
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or((capacity * 0.8).max(500.0));
             let queue = a.num("queue", 64).clamp(1, 4096);
-            let compare_cap = a.get("compare-capacity-kbps").and_then(|v| v.parse::<f64>().ok());
-            let cfg = DigitalTwinConfig { link_capacity_kbps: capacity, offered_load_kbps: offered, queue_capacity_packets: queue, ..Default::default() };
+            let compare_cap = a
+                .get("compare-capacity-kbps")
+                .and_then(|v| v.parse::<f64>().ok());
+            let cfg = DigitalTwinConfig {
+                link_capacity_kbps: capacity,
+                offered_load_kbps: offered,
+                queue_capacity_packets: queue,
+                ..Default::default()
+            };
             let scenarios: Vec<TwinScenario> = match scenario_arg.as_str() {
-                "all" => vec![TwinScenario::Clean, TwinScenario::AddedLatency, TwinScenario::RandomLoss,
-                    TwinScenario::Jitter, TwinScenario::Throttle, TwinScenario::IntermittentOutage],
+                "all" => vec![
+                    TwinScenario::Clean,
+                    TwinScenario::AddedLatency,
+                    TwinScenario::RandomLoss,
+                    TwinScenario::Jitter,
+                    TwinScenario::Throttle,
+                    TwinScenario::IntermittentOutage,
+                ],
                 "clean" => vec![TwinScenario::Clean],
                 "latency" => vec![TwinScenario::AddedLatency],
                 "loss" => vec![TwinScenario::RandomLoss],
                 "jitter" => vec![TwinScenario::Jitter],
                 "throttle" => vec![TwinScenario::Throttle],
                 "outage" => vec![TwinScenario::IntermittentOutage],
-                _ => bail!("unknown --scenario (use all|clean|latency|loss|jitter|throttle|outage)"),
+                _ => {
+                    bail!("unknown --scenario (use all|clean|latency|loss|jitter|throttle|outage)")
+                }
             };
-            let base = NetworkSample { rtt_ms: 40.0, baseline_rtt_ms: 40.0, jitter_ms: 3.0,
-                loss_pct: 0.0, retransmit_pct: 0.0, goodput_kbps: capacity, connect_success_pct: 100.0 };
+            let base = NetworkSample {
+                rtt_ms: 40.0,
+                baseline_rtt_ms: 40.0,
+                jitter_ms: 3.0,
+                loss_pct: 0.0,
+                retransmit_pct: 0.0,
+                goodput_kbps: capacity,
+                connect_success_pct: 100.0,
+            };
             if let Some(cand_cap) = compare_cap {
                 let mut mgr = AdaptiveExperimentManager::default();
                 let mut budget = HardResourceBudget::new(128, scenarios.len() * 2 + 2, 65_536);
-                let cand_cfg = DigitalTwinConfig { link_capacity_kbps: cand_cap, ..cfg };
+                let cand_cfg = DigitalTwinConfig {
+                    link_capacity_kbps: cand_cap,
+                    ..cfg
+                };
                 for scenario in scenarios {
-                    let (b_rep, c_rep) = mgr.compare_configs(base, scenario, steps, cfg, cand_cfg, &mut budget)
+                    let (b_rep, c_rep) = mgr
+                        .compare_configs(base, scenario, steps, cfg, cand_cfg, &mut budget)
                         .context("invalid paired digital-twin comparison")?;
                     println!("scenario={:?} base_goodput_kbps={:.2} cand_goodput_kbps={:.2} base_p95_ms={:.2} cand_p95_ms={:.2} base_dropped={} cand_dropped={} base_sev={:.1} cand_sev={:.1}",
                         scenario, b_rep.goodput_kbps, c_rep.goodput_kbps, b_rep.p95_latency_ms,
@@ -1896,7 +2363,8 @@ action:     {}",
                 }
             } else {
                 for scenario in scenarios {
-                    let r = simulate_packet_twin(base, scenario, steps, cfg).context("invalid digital-twin configuration")?;
+                    let r = simulate_packet_twin(base, scenario, steps, cfg)
+                        .context("invalid digital-twin configuration")?;
                     println!("scenario={:?} steps={} delivered={} dropped={} mean_ms={:.2} p95_ms={:.2} peak_queue={} goodput_kbps={:.2} severity={:.1}",
                         r.scenario, r.steps, r.packets_delivered, r.packets_dropped, r.mean_latency_ms,
                         r.p95_latency_ms, r.peak_queue_packets, r.goodput_kbps, r.mean_severity);
@@ -1921,7 +2389,9 @@ action:     {}",
         }
         "fec-bench" => {
             let t0 = std::time::Instant::now();
-            let payload: Vec<u8> = (0..(32 * 256)).map(|i| ((i * 73 + 19) & 0xFF) as u8).collect();
+            let payload: Vec<u8> = (0..(32 * 256))
+                .map(|i| ((i * 73 + 19) & 0xFF) as u8)
+                .collect();
             let mut rng = peyvand::baran::SplitMix(0xB4A4_2026);
             let enc_b = peyvand::baran::Encoder::new(1, &payload, 256)?;
             let mut dec_b = peyvand::baran::Decoder::new(1, payload.len(), 256)?;
@@ -1929,7 +2399,9 @@ action:     {}",
             for seq in 0..budget as u32 {
                 if rng.unit() >= 0.30 {
                     let _ = dec_b.push(seq, &enc_b.symbol(seq))?;
-                    if dec_b.is_complete() { break; }
+                    if dec_b.is_complete() {
+                        break;
+                    }
                 }
             }
             let b_ok = dec_b.finish().as_deref() == Some(payload.as_slice());
@@ -1937,12 +2409,16 @@ action:     {}",
 
             let t1 = std::time::Instant::now();
             let mut rng2 = peyvand::baran::SplitMix(0xF017_2026);
-            let enc_f = peyvand::fountain::GenEncoder::new(1, &payload, 256).context("fountain enc")?;
-            let mut dec_f = peyvand::fountain::GenDecoder::new(enc_f.k(), 256, payload.len() as u32);
+            let enc_f =
+                peyvand::fountain::GenEncoder::new(1, &payload, 256).context("fountain enc")?;
+            let mut dec_f =
+                peyvand::fountain::GenDecoder::new(enc_f.k(), 256, payload.len() as u32);
             for idx in 0..90u32 {
                 if rng2.unit() >= 0.30 {
                     let _ = dec_f.push(1, idx, &enc_f.symbol(idx));
-                    if dec_f.is_done() { break; }
+                    if dec_f.is_done() {
+                        break;
+                    }
                 }
             }
             let f_ok = dec_f.take_result().as_deref() == Some(payload.as_slice());
@@ -1955,7 +2431,9 @@ action:     {}",
             for i in 0..16u64 {
                 let msg = format!("kavir-bench-pkt-{i:02}").into_bytes();
                 for f in enc_k.push_data(&msg)? {
-                    if !f.is_repair && (4..=7).contains(&f.seq) { continue; }
+                    if !f.is_repair && (4..=7).contains(&f.seq) {
+                        continue;
+                    }
                     rec_k += dec_k.push_frame(&f)?.len();
                 }
             }
@@ -1969,7 +2447,8 @@ action:     {}",
             let t3 = std::time::Instant::now();
             let s_key = b"bench-simorgh-key";
             let tf = peyvand::simorgh::TeleportSyncFrame::new([0x42; 16], 3, 9999, 0xFFFF, 1, 0);
-            let tp_ok = peyvand::simorgh::TeleportSyncFrame::open(s_key, &tf.seal(s_key)) == Some(tf);
+            let tp_ok =
+                peyvand::simorgh::TeleportSyncFrame::open(s_key, &tf.seal(s_key)) == Some(tf);
             let shaper = peyvand::simorgh::EntropyBudgetShaper::new(6.2, 128);
             let shaped = shaper.shape(&payload[..256], 0xABCD);
             let sh_ok = shaper.unshape(&shaped) == Some(&payload[..256]);
@@ -1979,7 +2458,8 @@ action:     {}",
             let t4 = std::time::Instant::now();
             let (sk, pk) = peyvand::ed25519::keygen();
             let now_ts = util::now_unix();
-            let wire = peyvand::fleet_oracle::FleetAdvisory::sign_wire(&sk, now_ts, 350, 210, 88, "udp");
+            let wire =
+                peyvand::fleet_oracle::FleetAdvisory::sign_wire(&sk, now_ts, 350, 210, 88, "udp");
             let mut oracle = peyvand::fleet_oracle::FleetPathOracle::new(vec![pk]);
             let o_ok = oracle.ingest_wire(&wire, now_ts).is_some()
                 && oracle.is_carrier_under_attack("udp", 1, 80.0, now_ts);
@@ -1993,20 +2473,52 @@ action:     {}",
             let t6 = std::time::Instant::now();
             let chirp = peyvand::radio_wave::ChirpCodec::new(s_key);
             let cs = chirp.spread(1, 4, b"blackout-radio-chirp-payload-v37")?;
-            let c_ok = chirp.despread_one(&cs[3]).is_some_and(|(_, _, p)| p == b"blackout-radio-chirp-payload-v37");
+            let c_ok = chirp
+                .despread_one(&cs[3])
+                .is_some_and(|(_, _, p)| p == b"blackout-radio-chirp-payload-v37");
             let bc = peyvand::radio_wave::BeaconDnsCodec::new(s_key, "kh.test")?;
             let bq = bc.encode_qname(9, b"sos-dns-53")?;
-            let bc_ok = bc.decode_qname(&bq).is_some_and(|(sq, p)| sq == 9 && p == b"sos-dns-53");
+            let bc_ok = bc
+                .decode_qname(&bq)
+                .is_some_and(|(sq, p)| sq == 9 && p == b"sos-dns-53");
             let rw_ok = c_ok && bc_ok;
             let rw_us = t6.elapsed().as_micros();
 
-            println!("BARAN   (GF(2) rateless spray, 30% random loss): {} ({} us)", if b_ok { "PASS" } else { "FAIL" }, b_us);
-            println!("FNT     (GF(2) fountain codec, 30% random loss): {} ({} us)", if f_ok { "PASS" } else { "FAIL" }, f_us);
-            println!("KAVIR   (0-RTT sliding RLNC, 4-pkt burst fade):  {} ({} us)", if k_ok { "PASS" } else { "FAIL" }, k_us);
-            println!("SIMORGH (0-RTT teleport + entropy DPI shaper):   {} ({} us)", if s_ok { "PASS" } else { "FAIL" }, s_us);
-            println!("MORPH   (unilateral QUIC/Video/Web size grid):   {} ({} us)", if m_ok { "PASS" } else { "FAIL" }, m_us);
-            println!("RADIO   (DSSS-CHIRP 75% erasure + BEACON-DNS):   {} ({} us)", if rw_ok { "PASS" } else { "FAIL" }, rw_us);
-            println!("ORACLE  (Ed25519 signed cluster threat gossip):  {} ({} us)", if o_ok { "PASS" } else { "FAIL" }, o_us);
+            println!(
+                "BARAN   (GF(2) rateless spray, 30% random loss): {} ({} us)",
+                if b_ok { "PASS" } else { "FAIL" },
+                b_us
+            );
+            println!(
+                "FNT     (GF(2) fountain codec, 30% random loss): {} ({} us)",
+                if f_ok { "PASS" } else { "FAIL" },
+                f_us
+            );
+            println!(
+                "KAVIR   (0-RTT sliding RLNC, 4-pkt burst fade):  {} ({} us)",
+                if k_ok { "PASS" } else { "FAIL" },
+                k_us
+            );
+            println!(
+                "SIMORGH (0-RTT teleport + entropy DPI shaper):   {} ({} us)",
+                if s_ok { "PASS" } else { "FAIL" },
+                s_us
+            );
+            println!(
+                "MORPH   (unilateral QUIC/Video/Web size grid):   {} ({} us)",
+                if m_ok { "PASS" } else { "FAIL" },
+                m_us
+            );
+            println!(
+                "RADIO   (DSSS-CHIRP 75% erasure + BEACON-DNS):   {} ({} us)",
+                if rw_ok { "PASS" } else { "FAIL" },
+                rw_us
+            );
+            println!(
+                "ORACLE  (Ed25519 signed cluster threat gossip):  {} ({} us)",
+                if o_ok { "PASS" } else { "FAIL" },
+                o_us
+            );
             if !(b_ok && f_ok && k_ok && s_ok && m_ok && rw_ok && o_ok) {
                 bail!("one or more Omega Wave core benchmarks failed");
             }
@@ -2018,8 +2530,11 @@ action:     {}",
                 3 => peyvand::intelligence::NetworkMode::Critical,
                 _ => peyvand::intelligence::NetworkMode::Normal,
             };
-            let loss_pct = stats::UDP_LOSS_PER_MILLE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10.0;
-            let adv = peyvand::intelligence::TacticalAdvice::compute_full(mode, loss_pct, 0, false, false, false);
+            let loss_pct =
+                stats::UDP_LOSS_PER_MILLE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10.0;
+            let adv = peyvand::intelligence::TacticalAdvice::compute_full(
+                mode, loss_pct, 0, false, false, false,
+            );
             let top = transport_engine::TransportRegistry::global().select_top_n_dialable(5);
             let top_s: Vec<&'static str> = top.into_iter().map(|c| c.as_str()).collect();
             println!(
@@ -2036,12 +2551,19 @@ action:     {}",
                 "server" | "listen" => {
                     let bind = a.get("bind").unwrap_or_else(|| "0.0.0.0".to_string());
                     let ip = a.get("ip").unwrap_or_else(|| "127.0.0.1".to_string());
-                    let port: u16 = a.num("port", peyvand::pair_test::DEFAULT_PAIR_PORT as usize) as u16;
+                    let port: u16 =
+                        a.num("port", peyvand::pair_test::DEFAULT_PAIR_PORT as usize) as u16;
                     let role = a.get("role").unwrap_or_else(|| "exit".to_string());
                     let wait_secs: u64 = a.num("wait", 600) as u64;
                     let _ = peyvand::pair_test::run_pair_server(
-                        &bind, &ip, port, &role, Duration::from_secs(wait_secs.clamp(15, 3600)), true,
-                    ).await?;
+                        &bind,
+                        &ip,
+                        port,
+                        &role,
+                        Duration::from_secs(wait_secs.clamp(15, 3600)),
+                        true,
+                    )
+                    .await?;
                 }
                 "client" | "join" => {
                     let uri = argv.get(2).cloned().or_else(|| a.get("uri"))
@@ -2052,8 +2574,12 @@ action:     {}",
                     );
                     let ssh_port = a.num("ssh-port", 22) as u16;
                     let dns_zone = a.get("dns-zone").unwrap_or_else(|| "kh.test".to_string());
-                    let out_env = a.get("out-env").unwrap_or_else(|| "/tmp/peyvand-pair-best.env".to_string());
-                    let out_txt = a.get("out-txt").unwrap_or_else(|| "/tmp/peyvand-pair-last.txt".to_string());
+                    let out_env = a
+                        .get("out-env")
+                        .unwrap_or_else(|| "/tmp/peyvand-pair-best.env".to_string());
+                    let out_txt = a
+                        .get("out-txt")
+                        .unwrap_or_else(|| "/tmp/peyvand-pair-last.txt".to_string());
                     let opts = peyvand::pair_test::PairClientOpts {
                         mode,
                         ssh_port,
@@ -2066,13 +2592,23 @@ action:     {}",
                         mode.as_str(), link.host, link.base_port
                     );
                     let report = peyvand::pair_test::run_pair_client_with_opts(
-                        &link, &opts, Some(&out_env), Some(&out_txt),
-                    ).await?;
-                    let ap_state = a.get("ap-state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".to_string());
+                        &link,
+                        &opts,
+                        Some(&out_env),
+                        Some(&out_txt),
+                    )
+                    .await?;
+                    let ap_state = a
+                        .get("ap-state")
+                        .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".to_string());
                     report.persist_intelligence(Some(&ap_state));
                     println!("{}", report.format_table());
                     if let Some(al) = alerts::Alerts::new(alerts::AlertCfg::from_env()) {
-                        let tested = report.results.iter().filter(|r| r.verdict != "NOT_TESTED").count();
+                        let tested = report
+                            .results
+                            .iter()
+                            .filter(|r| r.verdict != "NOT_TESTED")
+                            .count();
                         let passed = report.results.iter().filter(|r| r.reachable).count();
                         al.send_event(&alerts::TunnelEvent::path_test(
                             &report.best_primary,
@@ -2093,7 +2629,11 @@ action:     {}",
         }
         "auto-probe" => {
             let key = a.key()?;
-            let exit_pub = a.pubkeys("exit-pub")?.into_iter().next().context("missing --exit-pub")?;
+            let exit_pub = a
+                .pubkeys("exit-pub")?
+                .into_iter()
+                .next()
+                .context("missing --exit-pub")?;
             let camo = a.camo(true)?;
             let candidates = a.all("candidate");
             if candidates.is_empty() {
@@ -2101,9 +2641,15 @@ action:     {}",
             }
             let rounds = a.num("rounds", 2).clamp(1, 5);
             let timeout_secs = a.num("timeout", 6).clamp(2, 20) as u64;
-            let ap_state = a.get("ap-state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".to_string());
-            let out_env = a.get("out-env").unwrap_or_else(|| "/tmp/peyvand-auto-probe.env".to_string());
-            let out_txt = a.get("out-txt").unwrap_or_else(|| "/tmp/peyvand-auto-probe.txt".to_string());
+            let ap_state = a
+                .get("ap-state")
+                .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".to_string());
+            let out_env = a
+                .get("out-env")
+                .unwrap_or_else(|| "/tmp/peyvand-auto-probe.env".to_string());
+            let out_txt = a
+                .get("out-txt")
+                .unwrap_or_else(|| "/tmp/peyvand-auto-probe.txt".to_string());
             let cfg = peyvand::pair_test::AutoProbeCfg {
                 key,
                 exit_pub,
@@ -2118,18 +2664,25 @@ action:     {}",
                 Some(&ap_state),
                 Some(&out_env),
                 Some(&out_txt),
-            ).await?;
+            )
+            .await?;
             println!("{}", report.format_table());
             if let Some(al) = alerts::Alerts::new(alerts::AlertCfg::from_env()) {
                 al.send_event(&alerts::TunnelEvent::path_test(
                     &report.best_primary_carrier,
                     &report.best_failover_carrier,
-                    &format!("auto-probe: {} مسیر تست شد | ارزیابی شبکه: {}", report.entries.len(), report.network_assessment),
+                    &format!(
+                        "auto-probe: {} مسیر تست شد | ارزیابی شبکه: {}",
+                        report.entries.len(),
+                        report.network_assessment
+                    ),
                 ));
             }
         }
         "verify-config" => {
-            let path = argv.get(1).context("usage: peyvand verify-config <FILE> <HEX_KEY> [MIN_REV]")?;
+            let path = argv
+                .get(1)
+                .context("usage: peyvand verify-config <FILE> <HEX_KEY> [MIN_REV]")?;
             let key_hex = argv.get(2).context("missing <HEX_KEY>")?;
             let min_rev: u64 = argv.get(3).and_then(|s| s.parse().ok()).unwrap_or(0);
             let key = unhex(key_hex)?;
@@ -2148,18 +2701,39 @@ action:     {}",
             // Operator side: publish the printed line as a DNS TXT record, an http:// text file, or send it as a file.
             // Supports both asymmetric Ed25519 (`--ed25519 <SEED_HEX> <EXITS>`) and legacy HMAC (`<KEY_HEX> <EXITS>`).
             if a.flag("ed25519") || argv.get(1).map(|s| s.as_str()) == Some("--ed25519") {
-                let offset = if argv.get(1).map(|s| s.as_str()) == Some("--ed25519") { 2 } else { 1 };
-                let seed_hex = argv.get(offset).context("usage: peyvand bootstrap-sign --ed25519 <SEED_HEX> <EXIT[,EXIT...]>")?;
+                let offset = if argv.get(1).map(|s| s.as_str()) == Some("--ed25519") {
+                    2
+                } else {
+                    1
+                };
+                let seed_hex = argv.get(offset).context(
+                    "usage: peyvand bootstrap-sign --ed25519 <SEED_HEX> <EXIT[,EXIT...]>",
+                )?;
                 let list = argv.get(offset + 1).context("missing <EXIT[,EXIT...]>")?;
                 let seed_v = unhex(seed_hex)?;
-                let seed: [u8; 32] = seed_v.try_into().map_err(|_| anyhow::anyhow!("ed25519 seed must be 32 bytes (64 hex chars)"))?;
-                let exits: Vec<String> = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-                println!("{}", bootstrap::sign_ed25519(&seed, util::now_unix(), &exits)?);
+                let seed: [u8; 32] = seed_v
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("ed25519 seed must be 32 bytes (64 hex chars)"))?;
+                let exits: Vec<String> = list
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                println!(
+                    "{}",
+                    bootstrap::sign_ed25519(&seed, util::now_unix(), &exits)?
+                );
             } else {
-                let key_hex = argv.get(1).context("usage: peyvand bootstrap-sign [--ed25519] <HEX_KEY> <EXIT[,EXIT...]>")?;
+                let key_hex = argv.get(1).context(
+                    "usage: peyvand bootstrap-sign [--ed25519] <HEX_KEY> <EXIT[,EXIT...]>",
+                )?;
                 let list = argv.get(2).context("missing <EXIT[,EXIT...]>")?;
                 let key = unhex(key_hex)?;
-                let exits: Vec<String> = list.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                let exits: Vec<String> = list
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
                 println!("{}", bootstrap::sign(&key, util::now_unix(), &exits)?);
             }
         }
@@ -2170,7 +2744,11 @@ action:     {}",
                 None => bootstrap::key_from_env().context("pass --pubkey HEX / --key HEX or set PEYVAND_BOOTSTRAP_PUBKEY / PEYVAND_BOOTSTRAP_KEY")?,
             };
             let channels: Vec<String> = match a.get("channels") {
-                Some(c) => c.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+                Some(c) => c
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
                 None => bootstrap::channels_from_env(),
             };
             if channels.is_empty() {
@@ -2184,22 +2762,34 @@ action:     {}",
                 println!("{e}");
             }
         }
-                "frp-render" => {
+        "frp-render" => {
             // `peyvand frp-render <frp-*> [--server-addr A] [--listen-addr A]
             //   [--token T] [--port CTRL] [--forward-port PORT]`
             // --port is the frp control port (default 7000); --forward-port is
             // the forwarded service port (default 443). They must differ.
-            let transport = argv.get(1).cloned().ok_or_else(|| anyhow::anyhow!("usage: peyvand frp-render <frp-*> [--port CTRL] [--forward-port PORT]"))?;
+            let transport = argv.get(1).cloned().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "usage: peyvand frp-render <frp-*> [--port CTRL] [--forward-port PORT]"
+                )
+            })?;
             if !engines::is_frp_advanced(&transport) {
-                bail!("unknown advanced FRP transport '{transport}'; expected {:?}", engines::FRP_ADVANCED);
+                bail!(
+                    "unknown advanced FRP transport '{transport}'; expected {:?}",
+                    engines::FRP_ADVANCED
+                );
             }
             let ctrl_port: u16 = a.get("port").and_then(|p| p.parse().ok()).unwrap_or(7000);
-            let forward_port: u16 = a.get("forward-port").and_then(|p| p.parse().ok()).unwrap_or(443);
+            let forward_port: u16 = a
+                .get("forward-port")
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(443);
             if ctrl_port == 0 || forward_port == 0 {
                 bail!("--port and --forward-port must be > 0");
             }
             if ctrl_port == forward_port {
-                bail!("--port (control, {ctrl_port}) and --forward-port ({forward_port}) must differ");
+                bail!(
+                    "--port (control, {ctrl_port}) and --forward-port ({forward_port}) must differ"
+                );
             }
             let fc = engines::FrpConfig {
                 unit_suffix: String::new(),
@@ -2207,11 +2797,18 @@ action:     {}",
                 server_addr: a.get("server-addr").unwrap_or_else(|| "127.0.0.1".into()),
                 bind_port: ctrl_port,
                 transport: transport.clone(),
-                token: a.get("token").or_else(|| a.get("password")).unwrap_or_else(|| hex(&util::rand_bytes::<16>())),
+                token: a
+                    .get("token")
+                    .or_else(|| a.get("password"))
+                    .unwrap_or_else(|| hex(&util::rand_bytes::<16>())),
                 ports: vec![forward_port],
                 // PROXY protocol OFF: the Exit camo listener cannot parse a
                 // PPv2 header (enable only for a PP-aware backend).
-                perf: engines::FrpPerfOpts { proxy_protocol: "off".into(), bandwidth_mb: 0, health_check: true },
+                perf: engines::FrpPerfOpts {
+                    proxy_protocol: "off".into(),
+                    bandwidth_mb: 0,
+                    health_check: true,
+                },
             };
             let stealth = engines::FrpStealthOpts::from_env();
             println!("=== frps.toml (Iran side) ===");
@@ -2219,21 +2816,30 @@ action:     {}",
             println!("=== frpc.toml (foreign provider side) ===");
             println!("{}", engines::render_frp_advanced_frpc(&fc, &stealth)?);
             if engines::frp_visitor_variant(&transport) {
-                println!("=== frpc-visitor.toml (Iran side, binds 127.0.0.1:{forward_port}{}) ===",
-                    if transport == "frp-sudp" { " UDP" } else { "" });
+                println!(
+                    "=== frpc-visitor.toml (Iran side, binds 127.0.0.1:{forward_port}{}) ===",
+                    if transport == "frp-sudp" { " UDP" } else { "" }
+                );
                 println!("{}", engines::render_frp_advanced_visitor(&fc, &stealth)?);
             }
             if transport == "frp-tcpmux-sni" {
-                println!("# tcpmux usage: HTTP CONNECT to the tcpmux port (control+1 = {}),", ctrl_port + 1);
+                println!(
+                    "# tcpmux usage: HTTP CONNECT to the tcpmux port (control+1 = {}),",
+                    ctrl_port + 1
+                );
                 println!("# e.g. curl --proxytunnel -x http://IRAN:{} http://p{forward_port}.peyvand.invalid/", ctrl_port + 1);
             }
             if engines::frp_tls_variant(&transport) {
                 println!("# TLS control: Iran setup generates /etc/frp/peyvand-frp.crt|.key (self-signed);");
-                println!("# the cert PEM travels in the foreign bundle (_ca-...) and foreign setup");
+                println!(
+                    "# the cert PEM travels in the foreign bundle (_ca-...) and foreign setup"
+                );
                 println!("# writes /etc/frp/peyvand-frp-ca.crt for trustedCaFile pinning.");
             }
             if transport == "frp-wss-cdn" {
-                println!("# frp-wss-cdn renders plain websocket + inner TLS: frps cannot terminate");
+                println!(
+                    "# frp-wss-cdn renders plain websocket + inner TLS: frps cannot terminate"
+                );
                 println!("# outer TLS for direct wss. True wss needs a TLS-terminating CDN/proxy");
                 println!("# front forwarding plain websocket to frps.");
             }
@@ -2249,20 +2855,34 @@ action:     {}",
                 .cloned()
                 .ok_or_else(|| anyhow::anyhow!("usage: peyvand peyvand-gost-relay <peyvand-gost-relay-*> [--listen ADDR] [--username U] [--password P] [--render] [--apply]"))?;
             let listen = a.get("listen").unwrap_or_else(|| "0.0.0.0:443".into());
-            let username = a.get("username").or_else(|| a.get("user")).unwrap_or_else(|| "peyvand".into());
+            let username = a
+                .get("username")
+                .or_else(|| a.get("user"))
+                .unwrap_or_else(|| "peyvand".into());
             let password = match a.get("password").or_else(|| a.get("token")) {
                 Some(p) if !p.is_empty() => p,
                 _ => hex(&util::rand_bytes::<16>()),
             };
             if !engines::is_peyvand_gost_relay(&transport) {
-                bail!("unknown peyvand-gost-relay transport '{transport}'; expected one of {:?}", engines::PEYVAND_GOST_RELAY_TRANSPORTS);
+                bail!(
+                    "unknown peyvand-gost-relay transport '{transport}'; expected one of {:?}",
+                    engines::PEYVAND_GOST_RELAY_TRANSPORTS
+                );
             }
-            let rendered_service = peyvand::gost_engine::render_relay_service(&transport, &listen, &username, &password, None)?;
+            let rendered_service = peyvand::gost_engine::render_relay_service(
+                &transport, &listen, &username, &password, None,
+            )?;
             let rendered_unit = peyvand::gost_engine::render_systemd_unit(&transport)?;
             if a.flag("render") || !a.flag("apply") {
-                println!("# service config: {}", peyvand::gost_engine::config_path(&transport));
+                println!(
+                    "# service config: {}",
+                    peyvand::gost_engine::config_path(&transport)
+                );
                 println!("{rendered_service}");
-                println!("# systemd unit: peyvand-relay-{}.service", peyvand::gost_engine::short_name(&transport));
+                println!(
+                    "# systemd unit: peyvand-relay-{}.service",
+                    peyvand::gost_engine::short_name(&transport)
+                );
                 println!("{rendered_unit}");
                 println!("# generated auth username: {username}");
                 println!("# generated auth token:   {password}");
@@ -2283,17 +2903,23 @@ action:     {}",
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("");
             match sub {
                 "iran" => {
-                    let local6: std::net::Ipv6Addr = a.req("local6")?.parse().context("invalid --local6")?;
-                    let remote6: std::net::Ipv6Addr = a.req("remote6")?.parse().context("invalid --remote6")?;
+                    let local6: std::net::Ipv6Addr =
+                        a.req("local6")?.parse().context("invalid --local6")?;
+                    let remote6: std::net::Ipv6Addr =
+                        a.req("remote6")?.parse().context("invalid --remote6")?;
                     let name = a.get("name").unwrap_or_else(|| "main".into());
-                    if !g6::valid_name(&name) { bail!("--name must be 1-8 chars a-z0-9"); }
+                    if !g6::valid_name(&name) {
+                        bail!("--name must be 1-8 chars a-z0-9");
+                    }
                     let ports = g6::parse_ports(&a.get("ports").unwrap_or_else(|| "443".into()))?;
                     let mtu = match a.get("mtu").as_deref() {
                         None | Some("auto") => g6::DEFAULT_MTU,
                         Some(v) => v.parse().context("invalid --mtu")?,
                     };
                     let existing = g6::load_link(&name).ok();
-                    let id = a.get("id").and_then(|v| v.parse().ok())
+                    let id = a
+                        .get("id")
+                        .and_then(|v| v.parse().ok())
                         .or_else(|| existing.as_ref().map(|l| l.id))
                         .unwrap_or(1);
                     let secret = if a.flag("new-secret") || existing.is_none() {
@@ -2302,22 +2928,40 @@ action:     {}",
                         existing.as_ref().unwrap().secret.clone()
                     };
                     let link = g6::G6Link {
-                        name, local6, remote6, id, mtu,
+                        name,
+                        local6,
+                        remote6,
+                        id,
+                        mtu,
                         frp_port: a.num("frp-port", g6::DEFAULT_FRP_PORT as usize) as u16,
-                        secret, ports, role: "iran".into(),
+                        secret,
+                        ports,
+                        role: "iran".into(),
                     };
                     if a.flag("plan") {
-                        for c in g6::apply_commands(&link) { println!("{}", c.join(" ")); }
+                        for c in g6::apply_commands(&link) {
+                            println!("{}", c.join(" "));
+                        }
                         println!("join: {}", link.bundle());
                     } else if let Some(dir) = a.get("render") {
                         std::fs::create_dir_all(&dir)?;
-                        std::fs::write(format!("{dir}/frps.toml"), g6::frp_config(&link, "127.0.0.1"))?;
+                        std::fs::write(
+                            format!("{dir}/frps.toml"),
+                            g6::frp_config(&link, "127.0.0.1"),
+                        )?;
                         println!("rendered {dir}/frps.toml");
                         println!("join: {}", link.bundle());
                     } else {
                         let path = g6::save_link(&link)?;
                         g6::apply_link(&link, "127.0.0.1")?;
-                        println!("g6 link '{}' up: {} <-> {} inner {} <-> {}", link.name, link.local6, link.remote6, link.inner_local(), link.inner_peer());
+                        println!(
+                            "g6 link '{}' up: {} <-> {} inner {} <-> {}",
+                            link.name,
+                            link.local6,
+                            link.remote6,
+                            link.inner_local(),
+                            link.inner_peer()
+                        );
                         println!("config: {}", path.display());
                         println!("Paste this on the FOREIGN server:");
                         println!("  peyvand g6 join {}", link.bundle());
@@ -2330,21 +2974,30 @@ action:     {}",
                     std::mem::swap(&mut link.local6, &mut link.remote6);
                     let target = a.get("target").unwrap_or_else(|| "127.0.0.1".into());
                     if a.flag("plan") {
-                        for c in g6::apply_commands(&link) { println!("{}", c.join(" ")); }
+                        for c in g6::apply_commands(&link) {
+                            println!("{}", c.join(" "));
+                        }
                     } else {
                         // Save with bundle in original orientation.
                         let mut saved = link.clone();
                         std::mem::swap(&mut saved.local6, &mut saved.remote6);
                         g6::save_link(&saved)?;
                         g6::apply_link(&link, &target)?;
-                        println!("g6 link '{}' joined: inner {} <-> {}", link.name, link.inner_local(), link.inner_peer());
+                        println!(
+                            "g6 link '{}' joined: inner {} <-> {}",
+                            link.name,
+                            link.inner_local(),
+                            link.inner_peer()
+                        );
                     }
                 }
                 "show" => {
                     let name = argv.get(2).context("usage: peyvand g6 show NAME")?;
                     let link = g6::load_link(name)?;
                     let mut orig = link.clone();
-                    if orig.role == "foreign" { std::mem::swap(&mut orig.local6, &mut orig.remote6); }
+                    if orig.role == "foreign" {
+                        std::mem::swap(&mut orig.local6, &mut orig.remote6);
+                    }
                     println!("{}", orig.bundle());
                 }
                 "apply" => {
@@ -2358,13 +3011,20 @@ action:     {}",
                         Some(n) => vec![n.clone()],
                         None => g6::list_links(),
                     };
-                    if names.is_empty() { println!("no g6 links configured"); }
+                    if names.is_empty() {
+                        println!("no g6 links configured");
+                    }
                     for name in names {
                         match g6::load_link(&name) {
                             Ok(link) => println!(
                                 "{} role={} iface={} up={} inner={} peer={} ports={:?}",
-                                link.name, link.role, link.iface(), g6::iface_up(&link.iface()),
-                                link.inner_local(), link.inner_peer(), link.ports
+                                link.name,
+                                link.role,
+                                link.iface(),
+                                g6::iface_up(&link.iface()),
+                                link.inner_local(),
+                                link.inner_peer(),
+                                link.ports
                             ),
                             Err(e) => println!("{name}: {e}"),
                         }
@@ -2372,7 +3032,10 @@ action:     {}",
                 }
                 "doctor" => {
                     println!("IPv6 addresses on this host:");
-                    if let Ok(out) = std::process::Command::new("ip").args(["-6", "-brief", "addr"]).output() {
+                    if let Ok(out) = std::process::Command::new("ip")
+                        .args(["-6", "-brief", "addr"])
+                        .output()
+                    {
                         print!("{}", String::from_utf8_lossy(&out.stdout));
                     }
                     if let (Some(l), Some(r)) = (a.get("local6"), a.get("remote6")) {
@@ -2403,11 +3066,16 @@ action:     {}",
             }
         }
         "freeze-serve" => {
-            let addr = argv.get(1).cloned().unwrap_or_else(|| "0.0.0.0:29450".into());
+            let addr = argv
+                .get(1)
+                .cloned()
+                .unwrap_or_else(|| "0.0.0.0:29450".into());
             freeze::serve(&addr)?;
         }
         "freeze-probe" => {
-            let addr = argv.get(1).context("usage: peyvand freeze-probe HOST:PORT [--bytes N] [--timeout-ms N]")?;
+            let addr = argv
+                .get(1)
+                .context("usage: peyvand freeze-probe HOST:PORT [--bytes N] [--timeout-ms N]")?;
             let total = a.num("bytes", freeze::DEFAULT_BYTES);
             let timeout = Duration::from_millis(a.num("timeout-ms", 8000) as u64);
             let report = freeze::probe(addr, total, timeout)?;
@@ -2417,7 +3085,9 @@ action:     {}",
             }
         }
         "ech-check" => {
-            let domain = argv.get(1).context("usage: peyvand ech-check DOMAIN [--resolver 1.1.1.1:53]")?;
+            let domain = argv
+                .get(1)
+                .context("usage: peyvand ech-check DOMAIN [--resolver 1.1.1.1:53]")?;
             let resolver = a.get("resolver").unwrap_or_else(|| "1.1.1.1:53".into());
             match netdiag::ech_check(domain, &resolver)? {
                 Some(true) => println!("{domain}: ECH config published (SNI can be hidden)"),
@@ -2426,7 +3096,9 @@ action:     {}",
             }
         }
         "frag-test" => {
-            let addr = argv.get(1).context("usage: peyvand frag-test HOST:PORT --sni NAME")?;
+            let addr = argv
+                .get(1)
+                .context("usage: peyvand frag-test HOST:PORT --sni NAME")?;
             let sni = a.req("sni")?;
             let r = netdiag::frag_test(addr, &sni);
             println!("{{\"addr\":\"{addr}\",\"sni\":\"{sni}\",\"plain_ok\":{},\"fragmented_ok\":{},\"split_at\":{}}}", r.plain_ok, r.fragmented_ok, r.split_at);
@@ -2443,9 +3115,17 @@ action:     {}",
             let base = a.num("base", 20000) as u16;
             let count = a.num("count", 1000) as u16;
             let window = a.num("window", 30) as u64;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
-            for (i, (idx, port)) in netdiag::hop_schedule(&secret, base, count, window, now).iter().enumerate() {
-                println!("window {idx} port {port}{}", if i == 0 { " (current)" } else { "" });
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs();
+            for (i, (idx, port)) in netdiag::hop_schedule(&secret, base, count, window, now)
+                .iter()
+                .enumerate()
+            {
+                println!(
+                    "window {idx} port {port}{}",
+                    if i == 0 { " (current)" } else { "" }
+                );
             }
         }
         "version" | "--version" | "-V" => println!("peyvand {}", env!("CARGO_PKG_VERSION")),
@@ -2497,7 +3177,10 @@ action:     {}",
             // Only the first key used to be read, breaking multi-Exit pools whose
             // Exits have different keypairs.
             let exit_pubs_all = a.pubkeys("exit-pub")?;
-            let exit_pub = exit_pubs_all.first().cloned().context("missing --exit-pub")?;
+            let exit_pub = exit_pubs_all
+                .first()
+                .cloned()
+                .context("missing --exit-pub")?;
             let raw_exits = a.all("exit");
             let mut exits = Vec::new();
             let mut member_opts = std::collections::HashMap::new();
@@ -2520,25 +3203,49 @@ action:     {}",
             // Map keys before member_opts is moved into the pool policy.
             let exit_pubs = pool::map_exit_pubs(&exits, &member_opts, &exit_pubs_all)?;
             let pool_policy = if pool_mode.is_some() || any_opts || manual_failback {
-                pool::PoolPolicy::new(pool_mode.unwrap_or(pool::PoolMode::Failover), manual_failback, member_opts)
+                pool::PoolPolicy::new(
+                    pool_mode.unwrap_or(pool::PoolMode::Failover),
+                    manual_failback,
+                    member_opts,
+                )
             } else {
                 pool::PoolPolicy::default()
             };
             let alert_cfg = alerts::AlertCfg {
-                webhook: a.get("alert-webhook").or_else(|| std::env::var("PEYVAND_ALERT_WEBHOOK").ok()),
-                telegram: match a.get("alert-telegram").or_else(|| std::env::var("PEYVAND_ALERT_TELEGRAM").ok()) {
-                    Some(t) => Some(alerts::AlertCfg::parse_telegram(&t).context("--alert-telegram must be BOT_TOKEN:CHAT_ID")?),
+                webhook: a
+                    .get("alert-webhook")
+                    .or_else(|| std::env::var("PEYVAND_ALERT_WEBHOOK").ok()),
+                telegram: match a
+                    .get("alert-telegram")
+                    .or_else(|| std::env::var("PEYVAND_ALERT_TELEGRAM").ok())
+                {
+                    Some(t) => Some(
+                        alerts::AlertCfg::parse_telegram(&t)
+                            .context("--alert-telegram must be BOT_TOKEN:CHAT_ID")?,
+                    ),
                     None => None,
                 },
-                proxy: a.get("alert-proxy").or_else(|| std::env::var("PEYVAND_ALERT_PROXY").ok()),
+                proxy: a
+                    .get("alert-proxy")
+                    .or_else(|| std::env::var("PEYVAND_ALERT_PROXY").ok()),
             };
-            let dial_router = if let (Some(g_addr), Some(p_addr)) = (a.get("dial-gre-addr"), a.get("dial-public-addr")) {
-                let dm = dial_route::DialMode::parse(&a.get("dial-mode").unwrap_or_else(|| "auto".into()))?;
-                Some(std::sync::Arc::new(dial_route::DialRouter::new(dm, g_addr, p_addr)))
+            let dial_router = if let (Some(g_addr), Some(p_addr)) =
+                (a.get("dial-gre-addr"), a.get("dial-public-addr"))
+            {
+                let dm = dial_route::DialMode::parse(
+                    &a.get("dial-mode").unwrap_or_else(|| "auto".into()),
+                )?;
+                Some(std::sync::Arc::new(dial_route::DialRouter::new(
+                    dm, g_addr, p_addr,
+                )))
             } else {
                 None
             };
-            let camo = if exits.is_empty() { None } else { a.camo(true)? };
+            let camo = if exits.is_empty() {
+                None
+            } else {
+                a.camo(true)?
+            };
             let mut parsed_forwards = Vec::new();
             for raw_spec in a.all("forward") {
                 parsed_forwards.extend(forward::ForwardSpec::parse_many(&raw_spec)?);
@@ -2572,11 +3279,14 @@ action:     {}",
                     // Strongest default: full autopilot when 2+ exits, unless --no-autopilot.
                     // Single exit or alerts-only → monitor_only so operator still gets signals.
                     let multi_exit = a.all("exit").len() >= 2;
-                    let want_ap = a.flag("autopilot") || a.flag("ap-monitor-only") || (multi_exit && !a.flag("no-autopilot"));
+                    let want_ap = a.flag("autopilot")
+                        || a.flag("ap-monitor-only")
+                        || (multi_exit && !a.flag("no-autopilot"));
                     if want_ap {
                         let quiet = match a.get("ap-quiet") {
                             Some(q) => {
-                                let (x, y) = q.split_once('-').context("--ap-quiet FROM-TO, e.g. 2-5")?;
+                                let (x, y) =
+                                    q.split_once('-').context("--ap-quiet FROM-TO, e.g. 2-5")?;
                                 let (x, y): (u8, u8) = (x.trim().parse()?, y.trim().parse()?);
                                 if x > 23 || y > 23 {
                                     bail!("--ap-quiet hours must be 0-23");
@@ -2591,10 +3301,22 @@ action:     {}",
                             per_day: a.num("ap-per-day", 12).clamp(1, 48) as u32,
                             path_test: !a.flag("ap-no-path-test"),
                             quiet,
-                            allowed: a.get("ap-carriers").map(|c| c.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
+                            allowed: a
+                                .get("ap-carriers")
+                                .map(|c| {
+                                    c.split(',')
+                                        .map(|x| x.trim().to_string())
+                                        .filter(|x| !x.is_empty())
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                             tz_offset_min: util::detect_tz_offset_min(),
                             intel_cycle_secs: match a.get("ap-cycle-min") {
-                                Some(v) => autopilot::intel_cycle_secs_from_min(v.trim().parse::<u64>().context("--ap-cycle-min must be minutes (0=off)")?),
+                                Some(v) => autopilot::intel_cycle_secs_from_min(
+                                    v.trim()
+                                        .parse::<u64>()
+                                        .context("--ap-cycle-min must be minutes (0=off)")?,
+                                ),
                                 None => std::env::var("PEYVAND_INTEL_CYCLE_SECS")
                                     .ok()
                                     .and_then(|v| v.trim().parse::<u64>().ok())
@@ -2605,12 +3327,19 @@ action:     {}",
                             ..Default::default()
                         })
                     } else if alerts_on {
-                        Some(autopilot::Limits { monitor_only: true, ..Default::default() })
+                        Some(autopilot::Limits {
+                            monitor_only: true,
+                            ..Default::default()
+                        })
                     } else {
                         None
                     }
                 },
-                autopilot_state: Some(a.get("ap-state").unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into())).filter(|p| p != "off"),
+                autopilot_state: Some(
+                    a.get("ap-state")
+                        .unwrap_or_else(|| "/var/lib/peyvand/autopilot.state".into()),
+                )
+                .filter(|p| p != "off"),
                 alerts: alert_cfg,
                 egress_bridge: a.get("egress-bridge"),
                 dial_router,
@@ -2618,7 +3347,11 @@ action:     {}",
             .await?;
         }
         "bridge" => {
-            let entry_pub = a.pubkeys("entry-pub")?.into_iter().next().context("missing --entry-pub")?;
+            let entry_pub = a
+                .pubkeys("entry-pub")?
+                .into_iter()
+                .next()
+                .context("missing --entry-pub")?;
             let exits = a.all("exit");
             if exits.is_empty() {
                 bail!("need at least one --exit");
@@ -2638,7 +3371,11 @@ action:     {}",
             .await?;
         }
         "tun" => {
-            let exit_pub = a.pubkeys("exit-pub")?.into_iter().next().context("missing --exit-pub")?;
+            let exit_pub = a
+                .pubkeys("exit-pub")?
+                .into_iter()
+                .next()
+                .context("missing --exit-pub")?;
             let exit_addr = a.req("exit")?;
             let key = a.key()?;
             let camo = a.camo(true)?;
@@ -2662,8 +3399,12 @@ action:     {}",
                 gre_key,
             };
 
-            let tx_impl: Box<dyn transport::Transport> = if transport::needs_multi_transport(std::slice::from_ref(&exit_addr)) {
-                if transport::requires_carrier_secret(std::slice::from_ref(&exit_addr)) && camo.is_none() {
+            let tx_impl: Box<dyn transport::Transport> = if transport::needs_multi_transport(
+                std::slice::from_ref(&exit_addr),
+            ) {
+                if transport::requires_carrier_secret(std::slice::from_ref(&exit_addr))
+                    && camo.is_none()
+                {
                     bail!("sbsx://, udp://, ktunnel://, wss://, fnt://, gost:// and peyvand-gost-relay-* exits require --camo-secret");
                 }
                 let udp_key = camo.as_ref().map(|c| c.secret.clone()).unwrap_or_default();
@@ -2684,7 +3425,11 @@ action:     {}",
             };
 
             let raw = timeout(Duration::from_secs(10), tx_impl.dial(&exit_addr)).await??;
-            let mut lk = timeout(Duration::from_secs(10), link::initiate(raw, &key, &exit_pub)).await??;
+            let mut lk = timeout(
+                Duration::from_secs(10),
+                link::initiate(raw, &key, &exit_pub),
+            )
+            .await??;
             let mode_byte = match mode {
                 l3::L3Mode::Gre => 1u8,
                 l3::L3Mode::Ipip => 2u8,
@@ -2715,7 +3460,10 @@ action:     {}",
             }
         }
         "--help" | "-h" | "help" => usage(),
-        other => { usage(); bail!("unknown command '{other}'"); }
+        other => {
+            usage();
+            bail!("unknown command '{other}'");
+        }
     }
     Ok(())
 }
@@ -2726,14 +3474,30 @@ mod tests {
 
     #[test]
     fn diagnostic_subcommands_have_help_and_flag_is_detected() {
-        for cmd in ["freeze-probe", "freeze-serve", "ech-check", "frag-test", "hop-plan", "g6", "alert-test", "brief"] {
+        for cmd in [
+            "freeze-probe",
+            "freeze-serve",
+            "ech-check",
+            "frag-test",
+            "hop-plan",
+            "g6",
+            "alert-test",
+            "brief",
+        ] {
             let help = subcommand_help(cmd).unwrap_or_else(|| panic!("no help for {cmd}"));
             assert!(help.contains("usage: peyvand"), "{cmd}: {help}");
         }
-        assert!(subcommand_help("entry").is_none(), "only diagnostic commands short-circuit");
+        assert!(
+            subcommand_help("entry").is_none(),
+            "only diagnostic commands short-circuit"
+        );
         assert!(wants_help(&["--help".to_string()]));
         assert!(wants_help(&["1.2.3.4:443".to_string(), "-h".to_string()]));
-        assert!(!wants_help(&["1.2.3.4:443".to_string(), "--bytes".to_string(), "1024".to_string()]));
+        assert!(!wants_help(&[
+            "1.2.3.4:443".to_string(),
+            "--bytes".to_string(),
+            "1024".to_string()
+        ]));
         assert!(!wants_help(&[]));
     }
 }

@@ -269,12 +269,22 @@ pub fn parse_dns_txt(m: &[u8], id: u16) -> Option<Vec<String>> {
 async fn fetch_dns(name: &str, resolver: &str) -> Result<Vec<String>> {
     let id = u16::from_be_bytes(rand_bytes::<2>());
     let q = build_dns_query(name, id)?;
-    let target = tokio::net::lookup_host(resolver).await?.next().context("resolver did not resolve")?;
-    let sock = UdpSocket::bind(if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).await?;
+    let target = tokio::net::lookup_host(resolver)
+        .await?
+        .next()
+        .context("resolver did not resolve")?;
+    let sock = UdpSocket::bind(if target.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    })
+    .await?;
     sock.connect(target).await?; // only datagrams from the resolver are delivered
     sock.send(&q).await?;
     let mut buf = vec![0u8; 4096];
-    let n = timeout(CHANNEL_TIMEOUT, sock.recv(&mut buf)).await.context("dns timeout")??;
+    let n = timeout(CHANNEL_TIMEOUT, sock.recv(&mut buf))
+        .await
+        .context("dns timeout")??;
     parse_dns_txt(&buf[..n], id).ok_or_else(|| anyhow!("dns: unusable response from {resolver}"))
 }
 
@@ -283,22 +293,40 @@ async fn fetch_dns(name: &str, resolver: &str) -> Result<Vec<String>> {
 // ---------------------------------------------------------------------------------------------
 
 pub fn split_http_url(url: &str) -> Result<(String, String, String)> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| anyhow!("only http:// URLs are supported"))?;
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| anyhow!("only http:// URLs are supported"))?;
     let (hostport, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    if hostport.is_empty() || hostport.contains(['@', ' ', '\r', '\n']) || path.contains([' ', '\r', '\n']) {
+    if hostport.is_empty()
+        || hostport.contains(['@', ' ', '\r', '\n'])
+        || path.contains([' ', '\r', '\n'])
+    {
         bail!("bad URL: {url}");
     }
-    let host = hostport.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map(|(h, _)| h).unwrap_or(hostport);
-    let addr = if hostport.len() > host.len() { hostport.to_string() } else { format!("{hostport}:80") };
+    let host = hostport
+        .rsplit_once(':')
+        .filter(|(_, p)| p.parse::<u16>().is_ok())
+        .map(|(h, _)| h)
+        .unwrap_or(hostport);
+    let addr = if hostport.len() > host.len() {
+        hostport.to_string()
+    } else {
+        format!("{hostport}:80")
+    };
     Ok((addr, host.to_string(), path.to_string()))
 }
 
 async fn fetch_http(url: &str) -> Result<Vec<String>> {
     let (addr, host, path) = split_http_url(url)?;
-    let mut s = timeout(CHANNEL_TIMEOUT, connect_race(&addr, Duration::from_millis(250))).await.context("http connect timeout")??;
+    let mut s = timeout(
+        CHANNEL_TIMEOUT,
+        connect_race(&addr, Duration::from_millis(250)),
+    )
+    .await
+    .context("http connect timeout")??;
     let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/plain,*/*\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).await?;
     let mut data = Vec::new();
@@ -319,11 +347,17 @@ async fn fetch_http(url: &str) -> Result<Vec<String>> {
     .await
     .context("http read timeout")??;
     let text = String::from_utf8_lossy(&data);
-    let (head, body) = text.split_once("\r\n\r\n").ok_or_else(|| anyhow!("http: malformed response"))?;
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| anyhow!("http: malformed response"))?;
     if !head.lines().next().unwrap_or("").contains(" 200") {
         bail!("http: non-200 response");
     }
-    Ok(body.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+    Ok(body
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
 }
 
 /// Fetches candidate bundle lines from one channel spec.
@@ -332,7 +366,10 @@ pub async fn fetch_channel(spec: &str) -> Result<Vec<String>> {
     if let Some(rest) = spec.strip_prefix("dns:") {
         let (name, resolvers): (&str, Vec<String>) = match rest.split_once('@') {
             Some((n, r)) => (n, vec![format_dns_resolver(r)]),
-            None => (rest, DEFAULT_RESOLVERS.iter().map(|s| s.to_string()).collect()),
+            None => (
+                rest,
+                DEFAULT_RESOLVERS.iter().map(|s| s.to_string()).collect(),
+            ),
         };
         let mut last = anyhow!("no resolver");
         for r in resolvers {
@@ -349,7 +386,11 @@ pub async fn fetch_channel(spec: &str) -> Result<Vec<String>> {
     }
     if let Some(p) = spec.strip_prefix("file:") {
         let t = std::fs::read_to_string(p).with_context(|| format!("read {p}"))?;
-        return Ok(t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect());
+        return Ok(t
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect());
     }
     if spec.starts_with("doh") || spec.starts_with("https://") {
         bail!("channel {spec:?} needs a TLS client, which is not built in; use dns:, http:// or file:");
@@ -412,11 +453,14 @@ pub fn channels_from_env() -> Vec<String> {
 /// (default `/var/lib/peyvand/bootstrap-exits.txt`, one exit per line) and to the log, so the
 /// operator or manager script can apply it. No-op unless key and channels are configured.
 pub fn spawn_auto() {
-    let (Some(key), channels) = (key_from_env(), channels_from_env()) else { return };
+    let (Some(key), channels) = (key_from_env(), channels_from_env()) else {
+        return;
+    };
     if channels.is_empty() {
         return;
     }
-    let out = std::env::var("PEYVAND_BOOTSTRAP_OUT").unwrap_or_else(|_| "/var/lib/peyvand/bootstrap-exits.txt".to_string());
+    let out = std::env::var("PEYVAND_BOOTSTRAP_OUT")
+        .unwrap_or_else(|_| "/var/lib/peyvand/bootstrap-exits.txt".to_string());
     tokio::spawn(async move {
         let mut accepted_ts = 0u64;
         let mut down_for = 0u64;
@@ -433,8 +477,13 @@ pub fn spawn_auto() {
             match discover(&key, &channels, accepted_ts).await {
                 Ok(b) => {
                     accepted_ts = b.ts;
-                    eprintln!("[bootstrap] discovered {} exit(s): {}", b.exits.len(), b.exits.join(", "));
-                    let _ = write_atomic(&out, format!("{}\n", b.exits.join("\n")).as_bytes(), 0o600);
+                    eprintln!(
+                        "[bootstrap] discovered {} exit(s): {}",
+                        b.exits.len(),
+                        b.exits.join(", ")
+                    );
+                    let _ =
+                        write_atomic(&out, format!("{}\n", b.exits.join("\n")).as_bytes(), 0o600);
                 }
                 Err(e) => eprintln!("[bootstrap] {e}"),
             }
@@ -452,7 +501,10 @@ mod tests {
     const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
     fn exits() -> Vec<String> {
-        vec!["203.0.113.5:443".into(), "wss://cdn.example:443/x;w=2".into()]
+        vec![
+            "203.0.113.5:443".into(),
+            "wss://cdn.example:443/x;w=2".into(),
+        ]
     }
 
     #[test]
@@ -509,7 +561,10 @@ mod tests {
         r.extend_from_slice(txt1);
         r.push(txt2.len() as u8);
         r.extend_from_slice(txt2);
-        assert_eq!(parse_dns_txt(&r, 0xBEEF).unwrap(), vec!["kb1|1|a:1|deadbeef".to_string()]);
+        assert_eq!(
+            parse_dns_txt(&r, 0xBEEF).unwrap(),
+            vec!["kb1|1|a:1|deadbeef".to_string()]
+        );
         // wrong id, truncated, and error rcode are all rejected without panicking
         assert!(parse_dns_txt(&r, 1).is_none());
         for cut in 0..r.len() {
@@ -523,8 +578,14 @@ mod tests {
 
     #[test]
     fn http_urls_are_split_safely() {
-        assert_eq!(split_http_url("http://h.example/p/q").unwrap(), ("h.example:80".into(), "h.example".into(), "/p/q".into()));
-        assert_eq!(split_http_url("http://h.example:8080").unwrap(), ("h.example:8080".into(), "h.example".into(), "/".into()));
+        assert_eq!(
+            split_http_url("http://h.example/p/q").unwrap(),
+            ("h.example:80".into(), "h.example".into(), "/p/q".into())
+        );
+        assert_eq!(
+            split_http_url("http://h.example:8080").unwrap(),
+            ("h.example:8080".into(), "h.example".into(), "/".into())
+        );
         assert!(split_http_url("https://h.example/").is_err());
         assert!(split_http_url("http://u@h.example/").is_err());
     }
@@ -534,33 +595,45 @@ mod tests {
         let now = now_unix();
         let old = sign(KEY, now - 1000, &["1.1.1.1:1".to_string()]).unwrap();
         let new = sign(KEY, now - 10, &["2.2.2.2:2".to_string()]).unwrap();
-        let path = std::env::temp_dir().join(format!("peyvand-boot-{}-{now}.txt", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("peyvand-boot-{}-{now}.txt", std::process::id()));
         std::fs::write(&path, format!("garbage\n{old}\n{new}\nkb1|1|x|y\n")).unwrap();
         let ch = vec![format!("file:{}", path.display())];
         let b = discover(KEY, &ch, 0).await.unwrap();
         assert_eq!(b.exits, vec!["2.2.2.2:2".to_string()]);
         // wrong key finds nothing
-        assert!(discover(b"ffffffffffffffffffffffffffffffff", &ch, 0).await.is_err());
+        assert!(discover(b"ffffffffffffffffffffffffffffffff", &ch, 0)
+            .await
+            .is_err());
         let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn dns_resolver_ipv6_edge_cases() {
         assert_eq!(format_dns_resolver("::1"), "[::1]:53");
-        assert_eq!(format_dns_resolver("2606:4700:4700::1111"), "[2606:4700:4700::1111]:53");
+        assert_eq!(
+            format_dns_resolver("2606:4700:4700::1111"),
+            "[2606:4700:4700::1111]:53"
+        );
         assert_eq!(format_dns_resolver("[::1]"), "[::1]:53");
         assert_eq!(format_dns_resolver("[::1]:5353"), "[::1]:5353");
         assert_eq!(format_dns_resolver("1.1.1.1"), "1.1.1.1:53");
         assert_eq!(format_dns_resolver("1.1.1.1:5353"), "1.1.1.1:5353");
         assert_eq!(format_dns_resolver("dns.example.com"), "dns.example.com:53");
-        assert_eq!(format_dns_resolver("dns.example.com:5353"), "dns.example.com:5353");
+        assert_eq!(
+            format_dns_resolver("dns.example.com:5353"),
+            "dns.example.com:5353"
+        );
     }
 
     #[test]
     fn ed25519_kb2_sign_verify_and_client_key_cannot_forge() {
         let (seed, pk) = keygen_ed25519();
         let now = 1_700_000_000;
-        let exits = vec!["sbsx://1.2.3.4:4443".to_string(), "wss://5.6.7.8:443".to_string()];
+        let exits = vec![
+            "sbsx://1.2.3.4:4443".to_string(),
+            "wss://5.6.7.8:443".to_string(),
+        ];
         let line = sign_ed25519(&seed, now, &exits).unwrap();
         assert!(line.starts_with("kb2|"));
 

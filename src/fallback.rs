@@ -55,7 +55,11 @@ impl FallbackLease {
 
 impl Drop for FallbackLease {
     fn drop(&mut self) {
-        let mut map = self.limiter.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self
+            .limiter
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.remove(&self.id);
         stats::FALLBACK_ACTIVE.store(map.len() as i64, Relaxed);
     }
@@ -75,7 +79,11 @@ impl FallbackLimiter {
     }
 
     pub fn default_limiter() -> Arc<Self> {
-        Self::new(FALLBACK_MAX_TOTAL, FALLBACK_MAX_PER_IP, FALLBACK_MAX_PER_PREFIX)
+        Self::new(
+            FALLBACK_MAX_TOTAL,
+            FALLBACK_MAX_PER_IP,
+            FALLBACK_MAX_PER_PREFIX,
+        )
     }
 
     fn evict_oldest_matching(
@@ -142,7 +150,12 @@ impl FallbackLimiter {
     }
 
     pub fn count_for_prefix(&self, prefix: PrefixKey) -> usize {
-        self.active.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|e| e.prefix == prefix).count()
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|e| e.prefix == prefix)
+            .count()
     }
 
     pub fn active_count(&self) -> usize {

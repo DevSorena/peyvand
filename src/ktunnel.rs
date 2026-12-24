@@ -83,7 +83,11 @@ pub fn encode_ktunnel_record(
     payload: &[u8],
 ) -> Result<Vec<u8>> {
     if payload.len() > MAX_KTUN_PAYLOAD {
-        bail!("ktunnel payload {} exceeds max {}", payload.len(), MAX_KTUN_PAYLOAD);
+        bail!(
+            "ktunnel payload {} exceeds max {}",
+            payload.len(),
+            MAX_KTUN_PAYLOAD
+        );
     }
     // Anti-ML padding on small interactive records (keeping total <= MAX_KTUN_PAYLOAD)
     let max_pad = if mux_flags == FLAG_DATA && payload.len() < 512 {
@@ -125,7 +129,10 @@ pub async fn read_ktunnel_record(
     let mut hdr = [0u8; TLS_RECORD_HDR_LEN];
     stream.read_exact(&mut hdr).await?;
     if hdr[0] != 0x17 || hdr[1] != 0x03 || hdr[2] != 0x03 {
-        bail!("ktunnel: invalid outer TLS 1.3 record header {:02x?}", &hdr[..3]);
+        bail!(
+            "ktunnel: invalid outer TLS 1.3 record header {:02x?}",
+            &hdr[..3]
+        );
     }
     let rec_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
     if rec_len < KTUN_MUX_HDR_LEN || rec_len > KTUN_MUX_HDR_LEN + MAX_KTUN_PAYLOAD {
@@ -220,11 +227,16 @@ pub async fn connect(
     // (camo fallback, HTTP, ...) answers or closes immediately. Peek the
     // first flow briefly: bytes or EOF = wrong peer, silence = real server.
     if let Some((_, first)) = subflows.first() {
-        let probe = (connect_timeout / 4).clamp(Duration::from_millis(200), Duration::from_millis(600));
+        let probe =
+            (connect_timeout / 4).clamp(Duration::from_millis(200), Duration::from_millis(600));
         let mut peek_buf = [0u8; 1];
         match timeout(probe, first.peek(&mut peek_buf)).await {
-            Ok(Ok(0)) => bail!("ktunnel: peer closed after hello (not a ktunnel listener at {addr})"),
-            Ok(Ok(_)) => bail!("ktunnel: peer answered hello with data (not a ktunnel listener at {addr})"),
+            Ok(Ok(0)) => {
+                bail!("ktunnel: peer closed after hello (not a ktunnel listener at {addr})")
+            }
+            Ok(Ok(_)) => {
+                bail!("ktunnel: peer answered hello with data (not a ktunnel listener at {addr})")
+            }
             Ok(Err(e)) => bail!("ktunnel: peer check failed at {addr}: {e}"),
             Err(_) => {} // silence: real ktunnel server waiting for data
         }
@@ -307,7 +319,11 @@ fn spawn_multiflow_bridge(subflows: Vec<(u16, TcpStream)>, key: Vec<u8>) -> BoxR
                 }
                 let global_seq = u64::from_be_bytes(frame.payload[..8].try_into().unwrap());
                 let data = frame.payload[8..].to_vec();
-                if tx_ord.send((global_seq, frame.mux_flags, data)).await.is_err() {
+                if tx_ord
+                    .send((global_seq, frame.mux_flags, data))
+                    .await
+                    .is_err()
+                {
                     break;
                 }
                 if frame.mux_flags == FLAG_FIN {
@@ -395,7 +411,12 @@ fn spawn_multiflow_bridge(subflows: Vec<(u16, TcpStream)>, key: Vec<u8>) -> BoxR
                         flags,
                         &framed_payload,
                     ) {
-                        if flow_senders[idx].tx.send((global_seq - 1, wire)).await.is_ok() {
+                        if flow_senders[idx]
+                            .tx
+                            .send((global_seq - 1, wire))
+                            .await
+                            .is_ok()
+                        {
                             sent = true;
                             break;
                         }
@@ -522,7 +543,9 @@ impl KtunnelListener {
                         });
                         entry.flows.insert(flow_idx, tcp);
                         if entry.flows.len() >= entry.expected_flows {
-                            let done = map.remove(&session_id).unwrap();
+                            let Some(done) = map.remove(&session_id) else {
+                                return;
+                            };
                             let mut vec_flows: Vec<(u16, TcpStream)> =
                                 done.flows.into_iter().collect();
                             vec_flows.sort_by_key(|(id, _)| *id);
@@ -617,7 +640,11 @@ mod tests {
         // All flow reader tasks must exit (flows_active back to baseline).
         let deadline = Instant::now() + Duration::from_secs(5);
         while stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed) > baseline {
-            assert!(Instant::now() < deadline, "ktunnel flows leaked: {} > baseline {baseline}", stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed));
+            assert!(
+                Instant::now() < deadline,
+                "ktunnel flows leaked: {} > baseline {baseline}",
+                stats::KTUNNEL_FLOWS_ACTIVE.load(Relaxed)
+            );
             sleep(Duration::from_millis(50)).await;
         }
     }

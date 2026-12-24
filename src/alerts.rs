@@ -13,7 +13,6 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
-
 #[derive(Clone, Default)]
 pub struct AlertCfg {
     pub webhook: Option<String>,
@@ -33,7 +32,9 @@ impl AlertCfg {
         if bot_id.is_empty()
             || !bot_id.chars().all(|c| c.is_ascii_digit())
             || secret.is_empty()
-            || !secret.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            || !secret
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             || chat.parse::<i64>().is_err()
         {
             return None;
@@ -49,11 +50,15 @@ impl AlertCfg {
     /// and by pair-test result reporting; the token is never printed.
     pub fn from_env() -> AlertCfg {
         AlertCfg {
-            webhook: std::env::var("PEYVAND_ALERT_WEBHOOK").ok().filter(|v| !v.trim().is_empty()),
+            webhook: std::env::var("PEYVAND_ALERT_WEBHOOK")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
             telegram: std::env::var("PEYVAND_ALERT_TELEGRAM")
                 .ok()
                 .and_then(|v| AlertCfg::parse_telegram(v.trim())),
-            proxy: std::env::var("PEYVAND_ALERT_PROXY").ok().filter(|v| !v.trim().is_empty()),
+            proxy: std::env::var("PEYVAND_ALERT_PROXY")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
         }
     }
 }
@@ -65,7 +70,10 @@ impl std::fmt::Debug for AlertCfg {
             .field("webhook", &self.webhook.as_ref().map(|_| "<redacted>"))
             .field(
                 "telegram",
-                &self.telegram.as_ref().map(|(_, chat)| format!("<redacted>:{chat}")),
+                &self
+                    .telegram
+                    .as_ref()
+                    .map(|(_, chat)| format!("<redacted>:{chat}")),
             )
             .field("proxy", &self.proxy.as_ref().map(|_| "<redacted>"))
             .finish()
@@ -78,7 +86,12 @@ pub struct Alerts {
 }
 
 fn cfg_quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    )
 }
 
 fn json_str(s: &str) -> String {
@@ -98,7 +111,11 @@ fn json_str(s: &str) -> String {
 
 /// curl `-K -` config for the webhook channel.
 pub fn webhook_config(url: &str, host: &str, text: &str) -> String {
-    let body = format!("{{\"source\":\"peyvand\",\"host\":{},\"text\":{}}}", json_str(host), json_str(text));
+    let body = format!(
+        "{{\"source\":\"peyvand\",\"host\":{},\"text\":{}}}",
+        json_str(host),
+        json_str(text)
+    );
     format!(
         "url = {}\nrequest = \"POST\"\nheader = \"Content-Type: application/json\"\ndata = {}\n",
         cfg_quote(url),
@@ -167,8 +184,17 @@ pub fn send_test(cfg: &AlertCfg) -> Result<String, String> {
     let host = std::fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let host = if host.is_empty() { "peyvand".to_string() } else { host };
-    let text = format_event(&TunnelEvent::test(), crate::util::now_unix(), tz_offset_min(), 0);
+    let host = if host.is_empty() {
+        "peyvand".to_string()
+    } else {
+        host
+    };
+    let text = format_event(
+        &TunnelEvent::test(),
+        crate::util::now_unix(),
+        tz_offset_min(),
+        0,
+    );
     let proxy_line = cfg
         .proxy
         .as_ref()
@@ -176,8 +202,12 @@ pub fn send_test(cfg: &AlertCfg) -> Result<String, String> {
         .unwrap_or_default();
     let mut sent = Vec::new();
     if let Some((tok, chat)) = &cfg.telegram {
-        let body = curl_capture(format!("{}{}", telegram_config(tok, chat, &host, &text), proxy_line.clone()))
-            .ok_or_else(|| "curl failed to run".to_string())?;
+        let body = curl_capture(format!(
+            "{}{}",
+            telegram_config(tok, chat, &host, &text),
+            proxy_line.clone()
+        ))
+        .ok_or_else(|| "curl failed to run".to_string())?;
         if body.contains("\"ok\":true") {
             sent.push(format!("telegram chat {chat}"));
         } else {
@@ -191,7 +221,10 @@ pub fn send_test(cfg: &AlertCfg) -> Result<String, String> {
         sent.push("webhook".to_string());
     }
     if sent.is_empty() {
-        return Err("no alert channel configured (set PEYVAND_ALERT_TELEGRAM=BOT_TOKEN:CHAT_ID)".to_string());
+        return Err(
+            "no alert channel configured (set PEYVAND_ALERT_TELEGRAM=BOT_TOKEN:CHAT_ID)"
+                .to_string(),
+        );
     }
     Ok(format!("test event sent to {}", sent.join(", ")))
 }
@@ -201,10 +234,16 @@ impl Alerts {
         if cfg.is_empty() {
             return None;
         }
-        let host = std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string()).unwrap_or_default();
+        let host = std::fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         Some(std::sync::Arc::new(Alerts {
             cfg,
-            host: if host.is_empty() { "peyvand".into() } else { host },
+            host: if host.is_empty() {
+                "peyvand".into()
+            } else {
+                host
+            },
         }))
     }
 
@@ -217,10 +256,18 @@ impl Alerts {
             .map(|p| format!("proxy = {}\n", cfg_quote(p)))
             .unwrap_or_default();
         if let Some(u) = &self.cfg.webhook {
-            jobs.push(format!("{}{}", webhook_config(u, &self.host, text), proxy_line.clone()));
+            jobs.push(format!(
+                "{}{}",
+                webhook_config(u, &self.host, text),
+                proxy_line.clone()
+            ));
         }
         if let Some((t, c)) = &self.cfg.telegram {
-            jobs.push(format!("{}{}", telegram_config(t, c, &self.host, text), proxy_line));
+            jobs.push(format!(
+                "{}{}",
+                telegram_config(t, c, &self.host, text),
+                proxy_line
+            ));
         }
         for j in jobs {
             match tokio::runtime::Handle::try_current() {
@@ -279,7 +326,11 @@ impl Alerts {
         let aggregated = {
             let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
             // Digest-like long reports must not be eaten by the cap.
-            let kind = if text.chars().count() > 600 { EventKind::Digest } else { EventKind::Warning };
+            let kind = if text.chars().count() > 600 {
+                EventKind::Digest
+            } else {
+                EventKind::Warning
+            };
             g.admit(&key, kind, now, AlertPolicy::from_env())
         };
         if let Some(agg) = aggregated {
@@ -298,17 +349,23 @@ impl Alerts {
         let now = crate::util::now_unix();
         let aggregated = {
             let mut g = gate().lock().unwrap_or_else(|e| e.into_inner());
-            g.admit(EventKind::RegimeChange.as_str(), EventKind::RegimeChange, now, AlertPolicy::from_env())
+            g.admit(
+                EventKind::RegimeChange.as_str(),
+                EventKind::RegimeChange,
+                now,
+                AlertPolicy::from_env(),
+            )
         };
         if let Some(agg) = aggregated {
             if agg > 0 {
-                self.dispatch(&format!("{text}\n(+{agg} تغییر رژیم مشابه در این فاصله تجمیع شد)"));
+                self.dispatch(&format!(
+                    "{text}\n(+{agg} تغییر رژیم مشابه در این فاصله تجمیع شد)"
+                ));
             } else {
                 self.dispatch(text);
             }
         }
     }
-
 }
 // ---------------------------------------------------------------------------------------------
 // Tunnel events (v0.50): structured, readable Persian reports + anti-spam.
@@ -421,8 +478,20 @@ pub struct QualitySnap {
 
 impl QualitySnap {
     pub fn new(rtt_ms: f64, loss_pct: f64, jitter_ms: f64, goodput_kbps: f64) -> Self {
-        let pos = |v: f64| if v.is_finite() && v > 0.0 { Some(v) } else { None };
-        let nn = |v: f64| if v.is_finite() && v >= 0.0 { Some(v) } else { None };
+        let pos = |v: f64| {
+            if v.is_finite() && v > 0.0 {
+                Some(v)
+            } else {
+                None
+            }
+        };
+        let nn = |v: f64| {
+            if v.is_finite() && v >= 0.0 {
+                Some(v)
+            } else {
+                None
+            }
+        };
         Self {
             rtt_ms: pos(rtt_ms),
             loss_pct: nn(loss_pct).map(|v| v.min(100.0)),
@@ -431,7 +500,10 @@ impl QualitySnap {
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.rtt_ms.is_none() && self.loss_pct.is_none() && self.jitter_ms.is_none() && self.goodput_kbps.is_none()
+        self.rtt_ms.is_none()
+            && self.loss_pct.is_none()
+            && self.jitter_ms.is_none()
+            && self.goodput_kbps.is_none()
     }
     pub fn format_fa(&self, label: &str) -> String {
         let f = |v: Option<f64>, unit: &str| match v {
@@ -473,9 +545,18 @@ impl Default for EventKind {
 
 impl TunnelEvent {
     fn base(kind: EventKind) -> Self {
-        Self { kind, ..Default::default() }
+        Self {
+            kind,
+            ..Default::default()
+        }
     }
-    pub fn switch(from: &str, to: &str, reason: &str, before: Option<QualitySnap>, after: Option<QualitySnap>) -> Self {
+    pub fn switch(
+        from: &str,
+        to: &str,
+        reason: &str,
+        before: Option<QualitySnap>,
+        after: Option<QualitySnap>,
+    ) -> Self {
         Self {
             from: from.to_string(),
             to: to.to_string(),
@@ -486,13 +567,23 @@ impl TunnelEvent {
         }
     }
     pub fn down(detail: &str) -> Self {
-        Self { detail: detail.to_string(), ..Self::base(EventKind::Down) }
+        Self {
+            detail: detail.to_string(),
+            ..Self::base(EventKind::Down)
+        }
     }
     pub fn recovered(down_secs: Option<u64>, detail: &str) -> Self {
-        Self { down_secs, detail: detail.to_string(), ..Self::base(EventKind::Recovered) }
+        Self {
+            down_secs,
+            detail: detail.to_string(),
+            ..Self::base(EventKind::Recovered)
+        }
     }
     pub fn failed(detail: &str) -> Self {
-        Self { detail: detail.to_string(), ..Self::base(EventKind::Failed) }
+        Self {
+            detail: detail.to_string(),
+            ..Self::base(EventKind::Failed)
+        }
     }
     pub fn path_test(winner: &str, failover: &str, detail: &str) -> Self {
         Self {
@@ -512,13 +603,22 @@ impl TunnelEvent {
         }
     }
     pub fn warning(detail: &str) -> Self {
-        Self { detail: detail.to_string(), ..Self::base(EventKind::Warning) }
+        Self {
+            detail: detail.to_string(),
+            ..Self::base(EventKind::Warning)
+        }
     }
     pub fn intel_cycle(detail: &str) -> Self {
-        Self { detail: detail.to_string(), ..Self::base(EventKind::IntelCycle) }
+        Self {
+            detail: detail.to_string(),
+            ..Self::base(EventKind::IntelCycle)
+        }
     }
     pub fn digest(detail: &str) -> Self {
-        Self { detail: detail.to_string(), ..Self::base(EventKind::Digest) }
+        Self {
+            detail: detail.to_string(),
+            ..Self::base(EventKind::Digest)
+        }
     }
     pub fn test() -> Self {
         Self {
@@ -533,10 +633,18 @@ pub fn fa_duration(secs: u64) -> String {
         format!("{secs} ثانیه")
     } else if secs < 3600 {
         let (m, s) = (secs / 60, secs % 60);
-        if s == 0 { format!("{m} دقیقه") } else { format!("{m} دقیقه و {s} ثانیه") }
+        if s == 0 {
+            format!("{m} دقیقه")
+        } else {
+            format!("{m} دقیقه و {s} ثانیه")
+        }
     } else {
         let (h, m) = (secs / 3600, (secs % 3600) / 60);
-        if m == 0 { format!("{h} ساعت") } else { format!("{h} ساعت و {m} دقیقه") }
+        if m == 0 {
+            format!("{h} ساعت")
+        } else {
+            format!("{h} ساعت و {m} دقیقه")
+        }
     }
 }
 
@@ -601,7 +709,9 @@ pub fn format_event(ev: &TunnelEvent, now: u64, tz_offset_min: i64, aggregated: 
         s.push('\n');
     }
     if aggregated > 0 {
-        s.push_str(&format!("(+{aggregated} رویداد مشابه در این فاصله تجمیع شد)\n"));
+        s.push_str(&format!(
+            "(+{aggregated} رویداد مشابه در این فاصله تجمیع شد)\n"
+        ));
     }
     s.trim_end().to_string()
 }
@@ -614,7 +724,10 @@ pub struct AlertPolicy {
 
 impl Default for AlertPolicy {
     fn default() -> Self {
-        Self { max_per_hour: 20, summary_secs: 86_400 }
+        Self {
+            max_per_hour: 20,
+            summary_secs: 86_400,
+        }
     }
 }
 
@@ -655,7 +768,13 @@ impl AntiSpam {
 
     /// Decide whether a message may go out now. `Some(aggregated)` = send it and
     /// mention that many suppressed repeats; `None` = suppress (and count) it.
-    pub fn admit(&mut self, key: &str, kind: EventKind, now: u64, policy: AlertPolicy) -> Option<u32> {
+    pub fn admit(
+        &mut self,
+        key: &str,
+        kind: EventKind,
+        now: u64,
+        policy: AlertPolicy,
+    ) -> Option<u32> {
         if self.window_start == 0 {
             self.window_start = now;
         }
@@ -667,7 +786,11 @@ impl AntiSpam {
             .last_by_key
             .get(key)
             .is_some_and(|t| now.saturating_sub(*t) < kind.cooldown_secs());
-        while self.sent_at.front().is_some_and(|t| now.saturating_sub(*t) >= 3600) {
+        while self
+            .sent_at
+            .front()
+            .is_some_and(|t| now.saturating_sub(*t) >= 3600)
+        {
             self.sent_at.pop_front();
         }
         let capped = policy.max_per_hour > 0
@@ -690,7 +813,12 @@ impl AntiSpam {
 
     /// Periodic summary text when the window elapsed and anything happened.
     /// Resets the counters either way so the next window starts clean.
-    pub fn summary_if_due(&mut self, now: u64, policy: AlertPolicy, tz_offset_min: i64) -> Option<String> {
+    pub fn summary_if_due(
+        &mut self,
+        now: u64,
+        policy: AlertPolicy,
+        tz_offset_min: i64,
+    ) -> Option<String> {
         if policy.summary_secs == 0 || self.window_start == 0 {
             return None;
         }
@@ -715,7 +843,9 @@ impl AntiSpam {
             let label = kind_label_fa(key);
             let sup = self.suppressed_total.get(key).copied().unwrap_or(0);
             if sup > 0 {
-                s.push_str(&format!("• {label}: {n} رویداد ({sup} مورد تجمیع/سرکوب ضداسپم)\n"));
+                s.push_str(&format!(
+                    "• {label}: {n} رویداد ({sup} مورد تجمیع/سرکوب ضداسپم)\n"
+                ));
             } else {
                 s.push_str(&format!("• {label}: {n} رویداد\n"));
             }
@@ -755,7 +885,10 @@ mod tests {
 
     #[test]
     fn telegram_spec_parses() {
-        assert_eq!(AlertCfg::parse_telegram("123456:AAH-x_y:-100200"), Some(("123456:AAH-x_y".into(), "-100200".into())));
+        assert_eq!(
+            AlertCfg::parse_telegram("123456:AAH-x_y:-100200"),
+            Some(("123456:AAH-x_y".into(), "-100200".into()))
+        );
         assert_eq!(AlertCfg::parse_telegram("nochat"), None);
         assert_eq!(AlertCfg::parse_telegram("tok:"), None);
     }
@@ -764,7 +897,10 @@ mod tests {
     fn configs_escape_and_keep_secrets_off_argv() {
         let w = webhook_config("https://h.example/x?k=1", "ir-1", "down \"now\"\nline2");
         assert!(w.contains("url = \"https://h.example/x?k=1\""));
-        assert!(w.contains("\\\"text\\\":\\\"down \\\\\\\"now\\\\\\\"\\\\nline2\\\""), "{w}");
+        assert!(
+            w.contains("\\\"text\\\":\\\"down \\\\\\\"now\\\\\\\"\\\\nline2\\\""),
+            "{w}"
+        );
         let t = telegram_config("1:ABC", "-5", "ir-1", "x & y");
         assert!(t.contains("bot1:ABC/sendMessage") && t.contains("text=[ir-1] x & y"));
     }
@@ -774,11 +910,14 @@ mod tests {
         assert_eq!(AlertCfg::parse_telegram("abc:AAH-x_y:-100"), None);
         assert_eq!(AlertCfg::parse_telegram("123456:bad secret:-100"), None);
         assert!(AlertCfg::parse_telegram(" 123456:AAH-x_y:42 ").is_some());
-        let dbg = format!("{:?}", AlertCfg {
-            telegram: Some(("123456:SECRETVALUE".into(), "42".into())),
-            webhook: Some("https://h.example/?k=SECRETVALUE".into()),
-            proxy: None,
-        });
+        let dbg = format!(
+            "{:?}",
+            AlertCfg {
+                telegram: Some(("123456:SECRETVALUE".into(), "42".into())),
+                webhook: Some("https://h.example/?k=SECRETVALUE".into()),
+                proxy: None,
+            }
+        );
         assert!(!dbg.contains("SECRETVALUE"), "{dbg}");
     }
 
@@ -794,8 +933,14 @@ mod tests {
         // 2026-01-01 00:00 UTC + 3:30 = 03:30 Tehran wall clock.
         let t = format_event(&ev, 1_767_225_600, 210, 2);
         assert!(t.contains("سوییچ کریر/مسیر تانل"), "{t}");
-        assert!(t.contains("از «udp» به «wss»") && t.contains("دلیل: افت کیفیت"), "{t}");
-        assert!(t.contains("کیفیت قبل: RTT 320ms | افت 30.0% | جیتر 90ms | توان 120kbps"), "{t}");
+        assert!(
+            t.contains("از «udp» به «wss»") && t.contains("دلیل: افت کیفیت"),
+            "{t}"
+        );
+        assert!(
+            t.contains("کیفیت قبل: RTT 320ms | افت 30.0% | جیتر 90ms | توان 120kbps"),
+            "{t}"
+        );
         assert!(t.contains("کیفیت بعد: RTT 85ms"), "{t}");
         assert!(t.contains("(+2 رویداد مشابه"), "{t}");
         assert!(t.contains("ساعت 03:30"), "{t}");
@@ -804,13 +949,35 @@ mod tests {
     #[test]
     fn down_recovered_pathtest_and_regime_events_format() {
         let down = format_event(&TunnelEvent::down("هیچ کریری پاسخ نمی‌دهد"), 0, 0, 0);
-        assert!(down.contains("قطعی تانل") && down.contains("هیچ کریری"), "{down}");
+        assert!(
+            down.contains("قطعی تانل") && down.contains("هیچ کریری"),
+            "{down}"
+        );
         let rec = format_event(&TunnelEvent::recovered(Some(754), ""), 0, 0, 0);
-        assert!(rec.contains("برگشت تانل") && rec.contains("مدت قطعی: 12 دقیقه و 34 ثانیه"), "{rec}");
-        let pt = format_event(&TunnelEvent::path_test("sbsx (score 91)", "wss (score 80)", "12/14 متد تست شد"), 0, 0, 0);
-        assert!(pt.contains("برنده: sbsx") && pt.contains("فیل‌اوور: wss"), "{pt}");
-        let rg = format_event(&TunnelEvent::regime("clean", "udp_throttling_or_drop", Some(88), "UDP بسته است"), 0, 0, 0);
-        assert!(rg.contains("تغییر رژیم فیلترینگ") && rg.contains("اطمینان 88٪"), "{rg}");
+        assert!(
+            rec.contains("برگشت تانل") && rec.contains("مدت قطعی: 12 دقیقه و 34 ثانیه"),
+            "{rec}"
+        );
+        let pt = format_event(
+            &TunnelEvent::path_test("sbsx (score 91)", "wss (score 80)", "12/14 متد تست شد"),
+            0,
+            0,
+            0,
+        );
+        assert!(
+            pt.contains("برنده: sbsx") && pt.contains("فیل‌اوور: wss"),
+            "{pt}"
+        );
+        let rg = format_event(
+            &TunnelEvent::regime("clean", "udp_throttling_or_drop", Some(88), "UDP بسته است"),
+            0,
+            0,
+            0,
+        );
+        assert!(
+            rg.contains("تغییر رژیم فیلترینگ") && rg.contains("اطمینان 88٪"),
+            "{rg}"
+        );
         assert_eq!(fa_duration(45), "45 ثانیه");
         assert_eq!(fa_duration(3600), "1 ساعت");
         assert_eq!(fa_duration(7260), "2 ساعت و 1 دقیقه");
@@ -818,7 +985,10 @@ mod tests {
 
     #[test]
     fn antispam_cooldown_aggregates_repeats() {
-        let pol = AlertPolicy { max_per_hour: 20, summary_secs: 86_400 };
+        let pol = AlertPolicy {
+            max_per_hour: 20,
+            summary_secs: 86_400,
+        };
         let mut g = AntiSpam::new();
         assert_eq!(g.admit("switch", EventKind::Switch, 1000, pol), Some(0));
         // Inside the 120 s switch cooldown: suppressed and counted.
@@ -832,7 +1002,10 @@ mod tests {
 
     #[test]
     fn antispam_hourly_cap_spares_urgent_kinds() {
-        let pol = AlertPolicy { max_per_hour: 2, summary_secs: 0 };
+        let pol = AlertPolicy {
+            max_per_hour: 2,
+            summary_secs: 0,
+        };
         let mut g = AntiSpam::new();
         assert!(g.admit("warning", EventKind::Warning, 0, pol).is_some());
         assert!(g.admit("switch", EventKind::Switch, 400, pol).is_some());
@@ -846,16 +1019,27 @@ mod tests {
 
     #[test]
     fn antispam_daily_summary_counts_and_resets() {
-        let pol = AlertPolicy { max_per_hour: 20, summary_secs: 86_400 };
+        let pol = AlertPolicy {
+            max_per_hour: 20,
+            summary_secs: 86_400,
+        };
         let mut g = AntiSpam::new();
         let t0 = 1_000_000u64;
         g.admit("switch", EventKind::Switch, t0, pol);
         g.admit("switch", EventKind::Switch, t0 + 10, pol); // suppressed
         g.admit("down", EventKind::Down, t0 + 20, pol);
-        assert!(g.summary_if_due(t0 + 3600, pol, 210).is_none(), "not due yet");
-        let s = g.summary_if_due(t0 + 86_400, pol, 210).expect("daily summary");
+        assert!(
+            g.summary_if_due(t0 + 3600, pol, 210).is_none(),
+            "not due yet"
+        );
+        let s = g
+            .summary_if_due(t0 + 86_400, pol, 210)
+            .expect("daily summary");
         assert!(s.contains("خلاصه رویدادهای تانل"), "{s}");
-        assert!(s.contains("سوییچ کریر/مسیر تانل: 2 رویداد (1 مورد تجمیع"), "{s}");
+        assert!(
+            s.contains("سوییچ کریر/مسیر تانل: 2 رویداد (1 مورد تجمیع"),
+            "{s}"
+        );
         assert!(s.contains("قطعی تانل: 1 رویداد"), "{s}");
         // Counters reset: next window with no events sends nothing.
         assert!(g.summary_if_due(t0 + 2 * 86_400, pol, 210).is_none());

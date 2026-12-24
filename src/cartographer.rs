@@ -37,7 +37,13 @@ const EXPLORE_BELOW: u32 = 38; // of 256, about 15 %
 
 fn clean(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_whitespace() || matches!(c, '|' | ',' | '~' | ':' | ';') { '_' } else { c })
+        .map(|c| {
+            if c.is_whitespace() || matches!(c, '|' | ',' | '~' | ':' | ';') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -177,12 +183,28 @@ impl Cartographer {
     }
 
     /// SNI candidates best first.
-    pub fn rank_sni(&self, proto: &str, port: u16, range: &str, candidates: &[&str], now: u64) -> Vec<(String, f64)> {
+    pub fn rank_sni(
+        &self,
+        proto: &str,
+        port: u16,
+        range: &str,
+        candidates: &[&str],
+        now: u64,
+    ) -> Vec<(String, f64)> {
         let mut v: Vec<(String, f64)> = candidates
             .iter()
-            .map(|s| (s.to_string(), self.score(&Tuple::new(proto, port, s, range), now)))
+            .map(|s| {
+                (
+                    s.to_string(),
+                    self.score(&Tuple::new(proto, port, s, range), now),
+                )
+            })
             .collect();
-        v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        v.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
         v
     }
 
@@ -236,19 +258,40 @@ impl Cartographer {
         let mut out: Vec<RangeScore> = acc
             .into_iter()
             .filter(|(_, (_, _, n))| *n >= MIN_SAMPLES)
-            .map(|(range, (s, w, n))| RangeScore { range, score: if w > 0.0 { s / w } else { 0.5 }, samples: n })
+            .map(|(range, (s, w, n))| RangeScore {
+                range,
+                score: if w > 0.0 { s / w } else { 0.5 },
+                samples: n,
+            })
             .collect();
-        out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal).then_with(|| a.range.cmp(&b.range)));
+        out.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.range.cmp(&b.range))
+        });
         out
     }
 
     /// Hand out at most `max` probes (and at most `PROBES_PER_HOUR` per rolling hour). `rand`
     /// jitters the re-probe interval between 50 % and 150 % of `PROBE_BASE_SECS`.
-    pub fn next_probes(&mut self, candidates: &[Tuple], now: u64, rand: u8, max: usize) -> Vec<Tuple> {
-        while self.probe_log.front().map_or(false, |t| now.saturating_sub(*t) >= 3600) {
+    pub fn next_probes(
+        &mut self,
+        candidates: &[Tuple],
+        now: u64,
+        rand: u8,
+        max: usize,
+    ) -> Vec<Tuple> {
+        while self
+            .probe_log
+            .front()
+            .map_or(false, |t| now.saturating_sub(*t) >= 3600)
+        {
             self.probe_log.pop_front();
         }
-        let budget = PROBES_PER_HOUR.saturating_sub(self.probe_log.len()).min(max);
+        let budget = PROBES_PER_HOUR
+            .saturating_sub(self.probe_log.len())
+            .min(max);
         if budget == 0 {
             return Vec::new();
         }
@@ -282,7 +325,11 @@ impl Cartographer {
     /// Human-readable summary for `status`.
     pub fn report(&self, now: u64) -> String {
         let mut o = format!("cartographer: {} cells\n", self.cells.len());
-        let mut protos: Vec<(String, u16)> = self.cells.values().map(|c| (c.t.proto.clone(), c.t.port)).collect();
+        let mut protos: Vec<(String, u16)> = self
+            .cells
+            .values()
+            .map(|c| (c.t.proto.clone(), c.t.port))
+            .collect();
         protos.sort();
         protos.dedup();
         for (p, port) in protos {
@@ -292,7 +339,10 @@ impl Cartographer {
             }
             o.push_str(&format!("  {p}:{port} best ranges to host an Exit:\n"));
             for r in rr.iter().take(5) {
-                o.push_str(&format!("    {:<24} {:.2} ({} samples)\n", r.range, r.score, r.samples));
+                o.push_str(&format!(
+                    "    {:<24} {:.2} ({} samples)\n",
+                    r.range, r.score, r.samples
+                ));
             }
         }
         o
@@ -345,7 +395,17 @@ impl Cartographer {
                 continue;
             }
             let t = Tuple::new(p[1], port, p[3], p[4]);
-            m.cells.insert(t.key(), Cell { t, ok: okm as f64 / 1000.0, n, last_ok: lo, last_fail: lf, last_probe: lp });
+            m.cells.insert(
+                t.key(),
+                Cell {
+                    t,
+                    ok: okm as f64 / 1000.0,
+                    n,
+                    last_ok: lo,
+                    last_fail: lf,
+                    last_probe: lp,
+                },
+            );
         }
         m.evict_if_full();
         m
@@ -356,7 +416,9 @@ impl Cartographer {
         let mut cs: Vec<&Cell> = self
             .cells
             .values()
-            .filter(|c| c.n >= MIN_SAMPLES && now.saturating_sub(c.last_seen()) <= SHARE_MAX_AGE_SECS)
+            .filter(|c| {
+                c.n >= MIN_SAMPLES && now.saturating_sub(c.last_seen()) <= SHARE_MAX_AGE_SECS
+            })
             .collect();
         cs.sort_by(|a, b| b.n.cmp(&a.n).then_with(|| a.t.cmp(&b.t)));
         cs.into_iter()
@@ -385,9 +447,12 @@ impl Cartographer {
             if p.len() != 7 {
                 continue;
             }
-            let (Ok(port), Ok(okm), Ok(n), Ok(ts)) =
-                (p[1].parse::<u16>(), p[4].parse::<u32>(), p[5].parse::<u32>(), p[6].parse::<u64>())
-            else {
+            let (Ok(port), Ok(okm), Ok(n), Ok(ts)) = (
+                p[1].parse::<u16>(),
+                p[4].parse::<u32>(),
+                p[5].parse::<u32>(),
+                p[6].parse::<u64>(),
+            ) else {
                 continue;
             };
             if port == 0 || okm > 1000 || n == 0 {
@@ -400,7 +465,17 @@ impl Cartographer {
             match self.cells.get_mut(&key) {
                 None => {
                     let (lo, lf) = if rok >= 0.5 { (ts, 0) } else { (0, ts) };
-                    self.cells.insert(key, Cell { t, ok: rok, n: rn, last_ok: lo, last_fail: lf, last_probe: 0 });
+                    self.cells.insert(
+                        key,
+                        Cell {
+                            t,
+                            ok: rok,
+                            n: rn,
+                            last_ok: lo,
+                            last_fail: lf,
+                            last_probe: 0,
+                        },
+                    );
                     accepted += 1;
                 }
                 Some(c) => {
@@ -437,7 +512,12 @@ impl Cartographer {
 }
 
 /// Verify a `kc1` line and return its entries.
-pub fn verify_line(pubkey: &[u8; 32], line: &str, now: u64, min_ts: u64) -> Result<Vec<String>, String> {
+pub fn verify_line(
+    pubkey: &[u8; 32],
+    line: &str,
+    now: u64,
+    min_ts: u64,
+) -> Result<Vec<String>, String> {
     let parts: Vec<&str> = line.trim().split('|').collect();
     if parts.len() != 4 || parts[0] != "kc1" {
         return Err("not a kc1 line".to_string());
@@ -450,12 +530,18 @@ pub fn verify_line(pubkey: &[u8; 32], line: &str, now: u64, min_ts: u64) -> Resu
         return Err("kc1 line older than one already accepted".to_string());
     }
     let sig_vec = crate::util::unhex(parts[3]).map_err(|_| "bad signature hex".to_string())?;
-    let sig: [u8; 64] = sig_vec.try_into().map_err(|_| "signature must be 64 bytes".to_string())?;
+    let sig: [u8; 64] = sig_vec
+        .try_into()
+        .map_err(|_| "signature must be 64 bytes".to_string())?;
     let body = format!("{}|{}|{}", parts[0], parts[1], parts[2]);
     if !crate::ed25519::verify(pubkey, body.as_bytes(), &sig) {
         return Err("bad signature".to_string());
     }
-    Ok(parts[2].split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect())
+    Ok(parts[2]
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -578,7 +664,10 @@ mod tests {
         assert_eq!(ranked[2].0, "bad.example");
         // exploit branch (r >= 38) always picks the best
         for rr in 0..=255u8 {
-            assert_eq!(m.pick_sni("tls", 443, "r1", &pool, 100, 200, rr), "good.example");
+            assert_eq!(
+                m.pick_sni("tls", 443, "r1", &pool, 100, 200, rr),
+                "good.example"
+            );
         }
         // explore branch (r < 38) can pick anything in the pool
         let mut seen = std::collections::HashSet::new();
@@ -587,7 +676,10 @@ mod tests {
         }
         assert_eq!(seen.len(), 3);
         assert_eq!(m.pick_sni("tls", 443, "r1", &[], 100, 0, 0), "");
-        assert_eq!(m.pick_sni("tls", 443, "r1", &["only.example"], 100, 255, 0), "only.example");
+        assert_eq!(
+            m.pick_sni("tls", 443, "r1", &["only.example"], 100, 255, 0),
+            "only.example"
+        );
     }
 
     #[test]
@@ -659,9 +751,15 @@ mod tests {
         let s = m.score(&t("a.example", "r1"), 2000);
         assert!(s > 0.4 && s < 0.9, "{s}");
         // malformed entries are skipped
-        assert_eq!(m.merge_entries(&["junk".to_string(), "a~b~c~d~e~f~g".to_string()]), 0);
+        assert_eq!(
+            m.merge_entries(&["junk".to_string(), "a~b~c~d~e~f~g".to_string()]),
+            0
+        );
         // unknown cells are adopted
-        assert_eq!(m.merge_entries(&["tls~443~new.example~r2~1000~3~5".to_string()]), 1);
+        assert_eq!(
+            m.merge_entries(&["tls~443~new.example~r2~1000~3~5".to_string()]),
+            1
+        );
     }
 
     #[test]

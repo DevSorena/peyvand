@@ -41,7 +41,11 @@ pub async fn run(cfg: BridgeCfg) -> Result<()> {
         if transport::requires_carrier_secret(&cfg.exits) && cfg.camo.is_none() {
             anyhow::bail!("sbsx://, udp://, ktunnel://, wss://, fnt://, gost:// and peyvand-gost-relay-* exits require --camo-secret");
         }
-        let udp_auth_key = cfg.camo.as_ref().map(|c| c.secret.clone()).unwrap_or_default();
+        let udp_auth_key = cfg
+            .camo
+            .as_ref()
+            .map(|c| c.secret.clone())
+            .unwrap_or_default();
         Arc::new(AutoTransport {
             camo: cfg.camo.clone(),
             udp_auth_key,
@@ -151,19 +155,31 @@ async fn connect_exit(
         Ok(_) => {
             let rtt = t0.elapsed();
             exits.ok(&addr, rtt);
-            adaptive.record_with_path(TransportEvent::ConnectOk { rtt_ms: rtt.as_millis() as u32 }, 0, &addr);
-            if let Some((score, obs)) = adaptive.path_score(&addr) { exits.update_path_intel(&addr, score, obs); }
+            adaptive.record_with_path(
+                TransportEvent::ConnectOk {
+                    rtt_ms: rtt.as_millis() as u32,
+                },
+                0,
+                &addr,
+            );
+            if let Some((score, obs)) = adaptive.path_score(&addr) {
+                exits.update_path_intel(&addr, score, obs);
+            }
         }
         Err(e) => {
             let kind = Exits::classify_error(e);
             exits.fail_kind(&addr, kind);
             let ev = match kind {
                 FailureKind::Timeout => TransportEvent::HandshakeTimeout,
-                FailureKind::Reset => TransportEvent::EarlyReset { bytes_transferred: 0 },
+                FailureKind::Reset => TransportEvent::EarlyReset {
+                    bytes_transferred: 0,
+                },
                 FailureKind::Other => TransportEvent::ConnectFail,
             };
             adaptive.record_with_path(ev, 0, &addr);
-            if let Some((score, obs)) = adaptive.path_score(&addr) { exits.update_path_intel(&addr, score, obs); }
+            if let Some((score, obs)) = adaptive.path_score(&addr) {
+                exits.update_path_intel(&addr, score, obs);
+            }
         }
     }
     exits.release_pick(&addr);
@@ -180,10 +196,11 @@ async fn once(
     // Authenticate with Entry first. Exit camouflage/handshake starts only after Entry
     // accepted the Bridge, avoiding an idle Exit-side handshake timeout on slow Entry paths.
     let t0 = Instant::now();
-    let (ct, ht) = adapt::global().map_or((Duration::from_secs(10), Duration::from_secs(10)), |a| {
-        let t = a.tuning();
-        (t.connect_timeout, t.handshake_timeout)
-    });
+    let (ct, ht) =
+        adapt::global().map_or((Duration::from_secs(10), Duration::from_secs(10)), |a| {
+            let t = a.tuning();
+            (t.connect_timeout, t.handshake_timeout)
+        });
     let mut stage = Stage::Connect;
     // Floor timeouts so adaptive shrinking never creates a handshake timeout death spiral
     // on high-latency / lossy Camo paths.
@@ -198,8 +215,11 @@ async fn once(
         let mut e = timeout(entry_ct, TcpStream::connect(&cfg.entry)).await??;
         stage = Stage::Handshake;
         link::tune(&e);
-        let (hs_hash, cb_secret) =
-            timeout(entry_ht, link::auth_initiate(&mut e, &cfg.key, &cfg.entry_pub)).await??;
+        let (hs_hash, cb_secret) = timeout(
+            entry_ht,
+            link::auth_initiate(&mut e, &cfg.key, &cfg.entry_pub),
+        )
+        .await??;
         let keys = transport::derive_channel_binding_keys(&hs_hash, &cb_secret);
         let bound_e = transport::wrap_bound_stream(Box::new(e), keys.b2e, keys.e2b);
         stage = Stage::Connect;
@@ -213,7 +233,9 @@ async fn once(
             v
         }
         Err(e) => {
-            adapt::record_global(Event::DialFail { sig: Sig::from_error(&e, stage) });
+            adapt::record_global(Event::DialFail {
+                sig: Sig::from_error(&e, stage),
+            });
             return Err(e);
         }
     };
@@ -223,10 +245,18 @@ async fn once(
     let total = from_entry.saturating_add(from_exit);
     if total == 0 {
         exits.fail_kind(&exit_addr, FailureKind::Reset);
-        adaptive.record_with_path(TransportEvent::EarlyReset { bytes_transferred: 0 }, 0, &exit_addr);
+        adaptive.record_with_path(
+            TransportEvent::EarlyReset {
+                bytes_transferred: 0,
+            },
+            0,
+            &exit_addr,
+        );
         anyhow::bail!("bridge relay to {exit_addr} closed without transferring data");
     }
     adaptive.record_with_path(TransportEvent::StreamOk { bytes: total }, 0, &exit_addr);
-    if let Some((score, obs)) = adaptive.path_score(&exit_addr) { exits.update_path_intel(&exit_addr, score, obs); }
+    if let Some((score, obs)) = adaptive.path_score(&exit_addr) {
+        exits.update_path_intel(&exit_addr, score, obs);
+    }
     Ok(())
 }

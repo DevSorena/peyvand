@@ -3,6 +3,7 @@
 //! Layer-3 TUN/GRE/IPIP packet tunnels (`[4]`), enforcing anti-SSRF / anti-DNS-rebinding and
 //! per-peer quotas (SPEC §3.2, §4.1, §4.2).
 
+use crate::badsaba::BadsabaCarrierListener;
 use crate::camo::{self, CamoCfg, Replay};
 use crate::control::{self, ControlState};
 use crate::fallback::{FallbackLimiter, FALLBACK_MAX_TOTAL};
@@ -10,20 +11,19 @@ use crate::ktunnel::KtunnelListener;
 use crate::l3::{self, L3Mode, TunConfig, DEFAULT_TUN_MTU};
 use crate::link::{self, Link};
 use crate::mux;
-use crate::session_resume::{SessionRegistry, DEFAULT_SESSION_DETACH_TTL};
-use crate::stats;
-use crate::udp;
-use crate::transport::{AutoTransport, CamoTransport, TcpTransport, Transport};
 use crate::sangar::SangarCarrierListener;
-use crate::sbsx::SbsxCarrierListener;
-use crate::badsaba::BadsabaCarrierListener;
 use crate::sarab::SarabCarrierListener;
+use crate::sbsx::SbsxCarrierListener;
+use crate::session_resume::{SessionRegistry, DEFAULT_SESSION_DETACH_TTL};
 use crate::shabnam::ShabnamCarrierListener;
-use crate::zalzal::ZalzalCarrierListener;
+use crate::stats;
+use crate::transport::{AutoTransport, CamoTransport, TcpTransport, Transport};
+use crate::udp;
 use crate::udp_transport::UdpCarrierListener;
 use crate::util::*;
 use crate::watchdog;
 use crate::ws_transport::WsCarrierListener;
+use crate::zalzal::ZalzalCarrierListener;
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
@@ -199,9 +199,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
             eprintln!("[exit] --listen6 {addr} already covered by the main listener; skipping");
             None
         }
-        Some(addr) => Some(TcpListener::bind(addr).await.map_err(|e| {
-            anyhow::anyhow!("--listen6 {addr}: {e}")
-        })?),
+        Some(addr) => Some(
+            TcpListener::bind(addr)
+                .await
+                .map_err(|e| anyhow::anyhow!("--listen6 {addr}: {e}"))?,
+        ),
         None => None,
     };
     if let Some(addr) = &cfg.listen6 {
@@ -230,7 +232,14 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         watchdog::spawn_decoy_watchdog(fb, Duration::from_secs(3600));
     }
 
-    let ctl = ControlState::with_runtime("exit", transport_name, None, None, None, cfg.allowed.clone());
+    let ctl = ControlState::with_runtime(
+        "exit",
+        transport_name,
+        None,
+        None,
+        None,
+        cfg.allowed.clone(),
+    );
     if let Some(sock) = cfg.control.clone() {
         tokio::spawn(control::serve(sock, ctl.clone()));
     }
@@ -242,11 +251,9 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
     // Pre-auth sockets also consume FDs: bound them by the same FD-derived
     // budget (plus the fallback allowance) instead of a fixed 4608 that a
     // 1024-FD process could never honour.
-    let preauth_cap = crate::util::conn_cap_for_fd_limit(
-        fd_soft,
-        MAX_EXIT_CONNS + FALLBACK_MAX_TOTAL * 2,
-    )
-    .max(max_conns);
+    let preauth_cap =
+        crate::util::conn_cap_for_fd_limit(fd_soft, MAX_EXIT_CONNS + FALLBACK_MAX_TOTAL * 2)
+            .max(max_conns);
     let preauth_sem = Arc::new(Semaphore::new(preauth_cap));
     let conn_sem = Arc::new(Semaphore::new(max_conns));
     let peer_quota = PeerQuota::new(MAX_CONNS_PER_PEER);
@@ -338,7 +345,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let sl = Arc::new(crate::sadaf::SadafCarrierListener::bind(&sadaf_addr, key).await?);
         eprintln!("[exit] SADAF WebRTC SRTP/DTLS covert carrier listening on {sadaf_addr}");
         let (cfg_s, conn_sem_s, peer_quota_s, ctl_s, sreg_s) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -369,7 +380,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let sl = Arc::new(crate::nafas::NafasCarrierListener::bind(&nafas_addr, key).await?);
         eprintln!("[exit] NAFAS HTTP/3-QUIC polymorphic carrier listening on {nafas_addr}");
         let (cfg_s, conn_sem_s, peer_quota_s, ctl_s, sreg_s) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -400,7 +415,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let mut sl = crate::tufan::TufanCarrierListener::bind(&tufan_addr, key).await?;
         eprintln!("[exit] TUFAN multi-carrier active bonding carrier listening on {tufan_addr}");
         let (cfg_s, conn_sem_s, peer_quota_s, ctl_s, sreg_s) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -431,7 +450,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let sl = Arc::new(crate::peygham::PeyghamCarrierListener::bind(&peygham_addr, key).await?);
         eprintln!("[exit] PEYGHAM ultra-stealth CDN/DoH fragmented-H2 carrier listening on {peygham_addr}");
         let (cfg_s, conn_sem_s, peer_quota_s, ctl_s, sreg_s) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -491,11 +514,19 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
     }
 
     if let Some(ws_addr) = cfg.ws_listen.clone() {
-        let ws_key = cfg.camo.as_ref().map(|c| c.secret.clone()).unwrap_or_default();
+        let ws_key = cfg
+            .camo
+            .as_ref()
+            .map(|c| c.secret.clone())
+            .unwrap_or_default();
         let wl = Arc::new(WsCarrierListener::bind(&ws_addr, ws_key, None).await?);
         eprintln!("[exit] WS (RFC 6455) carrier listening on {ws_addr}");
         let (cfg_w, conn_sem_w, peer_quota_w, ctl_w, sreg_w) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -527,12 +558,19 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
     }
 
     if let Some(wss_addr) = cfg.wss_listen.clone() {
-        let camo_wss = cfg.camo.clone().ok_or_else(|| anyhow::anyhow!("--wss-listen requires --camo-secret"))?;
+        let camo_wss = cfg
+            .camo
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--wss-listen requires --camo-secret"))?;
         let wss_key = camo_wss.secret.clone();
         let wl = Arc::new(WsCarrierListener::bind(&wss_addr, wss_key, Some(camo_wss)).await?);
         eprintln!("[exit] WSS (Camo TLS + RFC 6455) carrier listening on {wss_addr}");
         let (cfg_w, conn_sem_w, peer_quota_w, ctl_w, sreg_w) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -646,7 +684,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let mut zl = ZalzalCarrierListener::bind(&zalzal_addr, z_key).await?;
         eprintln!("[exit] ZALZAL multi-lane GF(256) RLNC carrier listening on {zalzal_addr}");
         let (cfg_z, conn_sem_z, peer_quota_z, ctl_z, sreg_z) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -677,7 +719,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let mut shl = ShabnamCarrierListener::bind(&shabnam_addr, sh_key).await?;
         eprintln!("[exit] SHABNAM 0-RTT stateless asymmetric carrier listening on {shabnam_addr}");
         let (cfg_sh, conn_sem_sh, peer_quota_sh, ctl_sh, sreg_sh) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -708,7 +754,11 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         let mut sal = SarabCarrierListener::bind(&sarab_addr, sa_key).await?;
         eprintln!("[exit] SARAB asymmetric mirage (rotating PolyFrame + dual-path + chaff) carrier listening on {sarab_addr}");
         let (cfg_sa, conn_sem_sa, peer_quota_sa, ctl_sa, sreg_sa) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -736,14 +786,19 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
             .as_ref()
             .map(|c| c.secret.clone())
             .ok_or_else(|| anyhow::anyhow!("--badsaba-listen requires --camo-secret"))?;
-        let bs_zone = cfg
-            .badsaba_zone
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("--badsaba-listen requires --badsaba-zone (e.g. t.example.com)"))?;
+        let bs_zone = cfg.badsaba_zone.clone().ok_or_else(|| {
+            anyhow::anyhow!("--badsaba-listen requires --badsaba-zone (e.g. t.example.com)")
+        })?;
         let mut bsl = BadsabaCarrierListener::bind(&bs_addr, bs_key, bs_zone.clone()).await?;
-        eprintln!("[exit] BADSABA DNS last-resort carrier listening on {bs_addr} for zone {bs_zone}");
+        eprintln!(
+            "[exit] BADSABA DNS last-resort carrier listening on {bs_addr} for zone {bs_zone}"
+        );
         let (cfg_bs, conn_sem_bs, peer_quota_bs, ctl_bs, sreg_bs) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -766,11 +821,18 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
     }
 
     if let Some(sangar_addr) = cfg.sangar_listen.clone() {
-        let camo_sg = cfg.camo.clone().ok_or_else(|| anyhow::anyhow!("--sangar-listen requires --camo-secret"))?;
+        let camo_sg = cfg
+            .camo
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--sangar-listen requires --camo-secret"))?;
         let sgl = Arc::new(SangarCarrierListener::bind(&sangar_addr, camo_sg).await?);
         eprintln!("[exit] SANGAR anti-guillotine TCP-443 baton carrier listening on {sangar_addr}");
         let (cfg_sg, conn_sem_sg, peer_quota_sg, ctl_sg, sreg_sg) = (
-            cfg.clone(), conn_sem.clone(), peer_quota.clone(), ctl.clone(), session_reg.clone(),
+            cfg.clone(),
+            conn_sem.clone(),
+            peer_quota.clone(),
+            ctl.clone(),
+            session_reg.clone(),
         );
         tokio::spawn(async move {
             loop {
@@ -810,7 +872,8 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
                 .as_ref()
                 .map(|c| c.secret.clone())
                 .ok_or_else(|| anyhow::anyhow!("PEYVAND_FNT_LISTEN requires --camo-secret"))?;
-            let mut fl = crate::fountain_carrier::FountainListener::bind(&fnt_addr, fnt_key).await?;
+            let mut fl =
+                crate::fountain_carrier::FountainListener::bind(&fnt_addr, fnt_key).await?;
             eprintln!("[exit] FNT fountain carrier listening on {fnt_addr}");
             let (cfg_f, conn_sem_f, peer_quota_f, ctl_f, sreg_f) = (
                 cfg.clone(),
@@ -962,8 +1025,11 @@ async fn handle_stream(
     peer_quota: &Arc<PeerQuota>,
     session_reg: &Arc<SessionRegistry>,
 ) -> Result<()> {
-    let mut lk: Link =
-        timeout(Duration::from_secs(20), link::respond(stream, &cfg.key, &cfg.allowed)).await??;
+    let mut lk: Link = timeout(
+        Duration::from_secs(20),
+        link::respond(stream, &cfg.key, &cfg.allowed),
+    )
+    .await??;
 
     let _peer_guard = match lk.peer_pub() {
         Some(pk) => match peer_quota.acquire(pk) {
@@ -1126,11 +1192,13 @@ mod tests {
         // (v4-mapped) so existing IPv4 Entries keep working after the upgrade.
         let l = bind_main_listener("0.0.0.0:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
-        let client = tokio::spawn(async move {
-            tokio::net::TcpStream::connect(("127.0.0.1", port)).await
-        });
+        let client =
+            tokio::spawn(async move { tokio::net::TcpStream::connect(("127.0.0.1", port)).await });
         let accepted = tokio::time::timeout(Duration::from_secs(5), l.accept()).await;
-        assert!(accepted.is_ok(), "IPv4 peer must be accepted on the dual-stack socket");
+        assert!(
+            accepted.is_ok(),
+            "IPv4 peer must be accepted on the dual-stack socket"
+        );
         let _ = client.await;
     }
 }

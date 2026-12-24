@@ -182,9 +182,10 @@ impl PredictiveEngine {
         } else {
             0.0
         };
-        let projected = (severity as f64 + trend.max(0.0) * self.horizon_samples as f64 + drift_boost)
-            .round()
-            .clamp(0.0, 100.0) as u8;
+        let projected =
+            (severity as f64 + trend.max(0.0) * self.horizon_samples as f64 + drift_boost)
+                .round()
+                .clamp(0.0, 100.0) as u8;
         let enough = self.history.len() >= 4;
         Prediction {
             severity_now: severity,
@@ -267,24 +268,42 @@ impl AdaptiveController {
         let desired = match self.mode {
             NetworkMode::Normal => {
                 // A near-total blackout does not need to pass through Degraded first.
-                if severity >= BLACKOUT_SEVERITY { NetworkMode::Critical }
-                else if severity >= 45 { NetworkMode::Degraded }
-                else if severity >= 25 { NetworkMode::Watch }
-                else { NetworkMode::Normal }
+                if severity >= BLACKOUT_SEVERITY {
+                    NetworkMode::Critical
+                } else if severity >= 45 {
+                    NetworkMode::Degraded
+                } else if severity >= 25 {
+                    NetworkMode::Watch
+                } else {
+                    NetworkMode::Normal
+                }
             }
             NetworkMode::Watch => {
-                if severity >= 70 { NetworkMode::Critical }
-                else if severity >= 50 { NetworkMode::Degraded }
-                else if severity < 15 { NetworkMode::Normal }
-                else { NetworkMode::Watch }
+                if severity >= 70 {
+                    NetworkMode::Critical
+                } else if severity >= 50 {
+                    NetworkMode::Degraded
+                } else if severity < 15 {
+                    NetworkMode::Normal
+                } else {
+                    NetworkMode::Watch
+                }
             }
             NetworkMode::Degraded => {
-                if severity >= 78 { NetworkMode::Critical }
-                else if severity < 30 { NetworkMode::Watch }
-                else { NetworkMode::Degraded }
+                if severity >= 78 {
+                    NetworkMode::Critical
+                } else if severity < 30 {
+                    NetworkMode::Watch
+                } else {
+                    NetworkMode::Degraded
+                }
             }
             NetworkMode::Critical => {
-                if severity < 55 { NetworkMode::Degraded } else { NetworkMode::Critical }
+                if severity < 55 {
+                    NetworkMode::Degraded
+                } else {
+                    NetworkMode::Critical
+                }
             }
         };
         if desired == self.mode {
@@ -298,7 +317,11 @@ impl AdaptiveController {
             self.candidate = desired;
             self.candidate_streak = 1;
         }
-        let required = if desired == NetworkMode::Critical { 3 } else { 2 };
+        let required = if desired == NetworkMode::Critical {
+            3
+        } else {
+            2
+        };
         // Asymmetric hysteresis: getting worse is acted on as soon as the streak confirms it (the
         // cooldown used to delay an escalation by 20 s while the link was already dying); getting
         // better still has to wait out the cooldown so a brief lull cannot relax the tunnel.
@@ -412,7 +435,9 @@ impl PathIntelligence {
     }
 
     pub fn score_for(&self, path_id: &str) -> Option<(f64, u64)> {
-        self.paths.get(path_id).map(|p| (path_quality_score(p), p.observations))
+        self.paths
+            .get(path_id)
+            .map(|p| (path_quality_score(p), p.observations))
     }
 
     pub fn rank(&self) -> Vec<PathRanking> {
@@ -436,17 +461,32 @@ impl PathIntelligence {
                     }
                     None => 50.0,
                 };
-                PathRanking { path_id: id.clone(), score, observations: p.observations }
+                PathRanking {
+                    path_id: id.clone(),
+                    score,
+                    observations: p.observations,
+                }
             })
             .collect();
         // v0.15.1: NaN-safe total order with deterministic tie-breaks.
-        out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| b.observations.cmp(&a.observations)).then_with(|| a.path_id.cmp(&b.path_id)));
+        out.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| b.observations.cmp(&a.observations))
+                .then_with(|| a.path_id.cmp(&b.path_id))
+        });
         out
     }
 
-    pub fn remove_path(&mut self, path_id: &str) -> bool { self.paths.remove(path_id).is_some() }
-    pub fn len(&self) -> usize { self.paths.len() }
-    pub fn is_empty(&self) -> bool { self.paths.is_empty() }
+    pub fn remove_path(&mut self, path_id: &str) -> bool {
+        self.paths.remove(path_id).is_some()
+    }
+    pub fn len(&self) -> usize {
+        self.paths.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
 
     /// True when the path produced a valid sample within `PATH_STALE_AFTER`.
     pub fn is_fresh(&self, path_id: &str) -> bool {
@@ -500,31 +540,83 @@ pub fn explain(sample: NetworkSample, mode: NetworkMode) -> DecisionExplanation 
     let mut evidence = Vec::new();
     if sample.baseline_rtt_ms > 0.0 {
         let ratio = sample.rtt_ms / sample.baseline_rtt_ms;
-        evidence.push(EvidenceValue { metric: "rtt_baseline_ratio", observed: ratio, threshold: 2.0 });
-        if ratio > 2.0 { reasons.push("rtt_above_2x_baseline"); }
+        evidence.push(EvidenceValue {
+            metric: "rtt_baseline_ratio",
+            observed: ratio,
+            threshold: 2.0,
+        });
+        if ratio > 2.0 {
+            reasons.push("rtt_above_2x_baseline");
+        }
     }
-    evidence.push(EvidenceValue { metric: "packet_loss_pct", observed: sample.loss_pct, threshold: 3.0 });
-    if sample.loss_pct >= 3.0 { reasons.push("packet_loss_elevated"); }
-    evidence.push(EvidenceValue { metric: "jitter_ms", observed: sample.jitter_ms, threshold: 50.0 });
-    if sample.jitter_ms >= 50.0 { reasons.push("jitter_elevated"); }
-    evidence.push(EvidenceValue { metric: "retransmit_pct", observed: sample.retransmit_pct, threshold: 3.0 });
-    if sample.retransmit_pct >= 3.0 { reasons.push("retransmissions_elevated"); }
-    evidence.push(EvidenceValue { metric: "connect_success_pct", observed: sample.connect_success_pct, threshold: 95.0 });
-    if sample.connect_success_pct < 95.0 { reasons.push("connection_success_below_95pct"); }
+    evidence.push(EvidenceValue {
+        metric: "packet_loss_pct",
+        observed: sample.loss_pct,
+        threshold: 3.0,
+    });
+    if sample.loss_pct >= 3.0 {
+        reasons.push("packet_loss_elevated");
+    }
+    evidence.push(EvidenceValue {
+        metric: "jitter_ms",
+        observed: sample.jitter_ms,
+        threshold: 50.0,
+    });
+    if sample.jitter_ms >= 50.0 {
+        reasons.push("jitter_elevated");
+    }
+    evidence.push(EvidenceValue {
+        metric: "retransmit_pct",
+        observed: sample.retransmit_pct,
+        threshold: 3.0,
+    });
+    if sample.retransmit_pct >= 3.0 {
+        reasons.push("retransmissions_elevated");
+    }
+    evidence.push(EvidenceValue {
+        metric: "connect_success_pct",
+        observed: sample.connect_success_pct,
+        threshold: 95.0,
+    });
+    if sample.connect_success_pct < 95.0 {
+        reasons.push("connection_success_below_95pct");
+    }
     if sample.loss_pct >= 6.0 && sample.jitter_ms >= 25.0 {
         reasons.push("radio_burst_loss_sbsx_recommended");
     }
     if sample.connect_success_pct < 70.0 && sample.loss_pct >= 4.0 {
         reasons.push("harsh_censor_sbsx_stealth");
     }
-    if reasons.is_empty() { reasons.push("no_strong_fault_evidence"); }
+    if reasons.is_empty() {
+        reasons.push("no_strong_fault_evidence");
+    }
     let (action_advice, alternatives) = match mode {
-        NetworkMode::Normal => ("observe_only", vec!["keep_current_settings", "continue_measurement"]),
-        NetworkMode::Watch => ("collect_more_samples", vec!["wait_for_confirmation", "avoid_disruptive_changes"]),
-        NetworkMode::Degraded => ("consider_low_risk_reversible_tuning", vec!["bounded_frame_adjustment", "bounded_pacing"]),
-        NetworkMode::Critical => ("request_operator_review_and_recovery_plan", vec!["operator_review", "verify_alternate_path_before_use"]),
+        NetworkMode::Normal => (
+            "observe_only",
+            vec!["keep_current_settings", "continue_measurement"],
+        ),
+        NetworkMode::Watch => (
+            "collect_more_samples",
+            vec!["wait_for_confirmation", "avoid_disruptive_changes"],
+        ),
+        NetworkMode::Degraded => (
+            "consider_low_risk_reversible_tuning",
+            vec!["bounded_frame_adjustment", "bounded_pacing"],
+        ),
+        NetworkMode::Critical => (
+            "request_operator_review_and_recovery_plan",
+            vec!["operator_review", "verify_alternate_path_before_use"],
+        ),
     };
-    DecisionExplanation { mode, severity: sample.severity(), reasons, evidence, alternatives, action_advice, executed: false }
+    DecisionExplanation {
+        mode,
+        severity: sample.severity(),
+        reasons,
+        evidence,
+        alternatives,
+        action_advice,
+        executed: false,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -543,17 +635,28 @@ pub struct HardResourceBudget {
 }
 
 impl HardResourceBudget {
-    pub fn new(max_observations: usize, max_experiments: usize, max_estimated_bytes: usize) -> Self {
+    pub fn new(
+        max_observations: usize,
+        max_experiments: usize,
+        max_estimated_bytes: usize,
+    ) -> Self {
         Self {
             max_observations: max_observations.max(1),
             max_experiments: max_experiments.max(1),
             max_estimated_bytes: max_estimated_bytes.max(1024),
-            snapshot: ResourceSnapshot { observations_used: 0, experiments_used: 0, estimated_bytes_used: 0 },
+            snapshot: ResourceSnapshot {
+                observations_used: 0,
+                experiments_used: 0,
+                estimated_bytes_used: 0,
+            },
         }
     }
     pub fn reserve_observation(&mut self, estimated_bytes: usize) -> bool {
         if self.snapshot.observations_used >= self.max_observations
-            || estimated_bytes > self.max_estimated_bytes.saturating_sub(self.snapshot.estimated_bytes_used)
+            || estimated_bytes
+                > self
+                    .max_estimated_bytes
+                    .saturating_sub(self.snapshot.estimated_bytes_used)
         {
             return false;
         }
@@ -562,18 +665,33 @@ impl HardResourceBudget {
         true
     }
     pub fn reserve_experiment(&mut self) -> bool {
-        if self.snapshot.experiments_used >= self.max_experiments { return false; }
+        if self.snapshot.experiments_used >= self.max_experiments {
+            return false;
+        }
         self.snapshot.experiments_used += 1;
         true
     }
     pub fn reserve_experiments(&mut self, count: usize) -> bool {
-        if count == 0 || count > self.max_experiments.saturating_sub(self.snapshot.experiments_used) { return false; }
+        if count == 0
+            || count
+                > self
+                    .max_experiments
+                    .saturating_sub(self.snapshot.experiments_used)
+        {
+            return false;
+        }
         self.snapshot.experiments_used += count;
         true
     }
-    pub fn snapshot(&self) -> &ResourceSnapshot { &self.snapshot }
+    pub fn snapshot(&self) -> &ResourceSnapshot {
+        &self.snapshot
+    }
     pub fn reset_window(&mut self) {
-        self.snapshot = ResourceSnapshot { observations_used: 0, experiments_used: 0, estimated_bytes_used: 0 };
+        self.snapshot = ResourceSnapshot {
+            observations_used: 0,
+            experiments_used: 0,
+            estimated_bytes_used: 0,
+        };
     }
 }
 
@@ -600,24 +718,39 @@ pub struct RiskCalibrator {
 }
 
 impl Default for RiskCalibrator {
-    fn default() -> Self { Self { a: 0.0, b: 0.0, fitted: false, samples: 0 } }
+    fn default() -> Self {
+        Self {
+            a: 0.0,
+            b: 0.0,
+            fitted: false,
+            samples: 0,
+        }
+    }
 }
 
 impl RiskCalibrator {
     pub fn fit(&mut self, examples: &[CalibrationExample]) -> bool {
-        let positives = examples.iter().filter(|e| e.degraded_within_horizon).count();
+        let positives = examples
+            .iter()
+            .filter(|e| e.degraded_within_horizon)
+            .count();
         let negatives = examples.len().saturating_sub(positives);
         if examples.len() < 30
             || positives < 5
             || negatives < 5
-            || examples.iter().any(|e| !e.score.is_finite() || !(0.0..=100.0).contains(&e.score))
+            || examples
+                .iter()
+                .any(|e| !e.score.is_finite() || !(0.0..=100.0).contains(&e.score))
         {
             self.fitted = false;
             self.samples = examples.len();
             return false;
         }
         let xs: Vec<f64> = examples.iter().map(|e| (e.score - 50.0) / 20.0).collect();
-        let ys: Vec<f64> = examples.iter().map(|e| if e.degraded_within_horizon { 1.0 } else { 0.0 }).collect();
+        let ys: Vec<f64> = examples
+            .iter()
+            .map(|e| if e.degraded_within_horizon { 1.0 } else { 0.0 })
+            .collect();
         let mut a = 0.0;
         let mut b = ((positives as f64 / negatives as f64).ln()).clamp(-4.0, 4.0);
         let lr = 0.03;
@@ -634,7 +767,10 @@ impl RiskCalibrator {
             a = (a - lr * (ga / n + 0.001 * a)).clamp(-12.0, 12.0);
             b = (b - lr * gb / n).clamp(-12.0, 12.0);
         }
-        if !a.is_finite() || !b.is_finite() { self.fitted = false; return false; }
+        if !a.is_finite() || !b.is_finite() {
+            self.fitted = false;
+            return false;
+        }
         self.a = a;
         self.b = b;
         self.samples = examples.len();
@@ -643,15 +779,20 @@ impl RiskCalibrator {
     }
 
     pub fn probability(&self, score: f64) -> Option<f64> {
-        if !self.fitted || !score.is_finite() || !(0.0..=100.0).contains(&score) { return None; }
+        if !self.fitted || !score.is_finite() || !(0.0..=100.0).contains(&score) {
+            return None;
+        }
         let x = (score - 50.0) / 20.0;
         let z = (self.a * x + self.b).clamp(-20.0, 20.0);
         Some((1.0 / (1.0 + (-z).exp())).clamp(0.001, 0.999))
     }
 
     pub fn evaluate(&self, holdout: &[CalibrationExample]) -> Option<CalibrationMetrics> {
-        if !self.fitted || holdout.is_empty()
-            || holdout.iter().any(|e| !e.score.is_finite() || !(0.0..=100.0).contains(&e.score))
+        if !self.fitted
+            || holdout.is_empty()
+            || holdout
+                .iter()
+                .any(|e| !e.score.is_finite() || !(0.0..=100.0).contains(&e.score))
         {
             return None;
         }
@@ -669,9 +810,17 @@ impl RiskCalibrator {
             bins[idx].2 += 1;
         }
         let n = holdout.len() as f64;
-        let ece = bins.iter().filter(|b| b.2 > 0)
-            .map(|b| (b.2 as f64 / n) * ((b.0 / b.2 as f64) - (b.1 / b.2 as f64)).abs()).sum();
-        Some(CalibrationMetrics { samples: holdout.len(), brier_score: brier / n, log_loss: log_loss / n, expected_calibration_error: ece })
+        let ece = bins
+            .iter()
+            .filter(|b| b.2 > 0)
+            .map(|b| (b.2 as f64 / n) * ((b.0 / b.2 as f64) - (b.1 / b.2 as f64)).abs())
+            .sum();
+        Some(CalibrationMetrics {
+            samples: holdout.len(),
+            brier_score: brier / n,
+            log_loss: log_loss / n,
+            expected_calibration_error: ece,
+        })
     }
 
     pub fn to_artifact_bytes(&self) -> Result<Vec<u8>, String> {
@@ -693,26 +842,46 @@ impl RiskCalibrator {
         let a = f64::from_bits(u64::from_be_bytes(data[8..16].try_into().unwrap()));
         let b = f64::from_bits(u64::from_be_bytes(data[16..24].try_into().unwrap()));
         let samples = u64::from_be_bytes(data[24..32].try_into().unwrap());
-        if !a.is_finite() || !b.is_finite() || a.abs() > 12.0 || b.abs() > 12.0
-            || samples < 30 || samples > usize::MAX as u64
+        if !a.is_finite()
+            || !b.is_finite()
+            || a.abs() > 12.0
+            || b.abs() > 12.0
+            || samples < 30
+            || samples > usize::MAX as u64
         {
             return Err("risk calibrator artifact outside safety limits".into());
         }
-        Ok(Self { a, b, fitted: true, samples: samples as usize })
+        Ok(Self {
+            a,
+            b,
+            fitted: true,
+            samples: samples as usize,
+        })
     }
 
     pub fn save_artifact_atomic(&self, path: &std::path::Path) -> Result<(), String> {
         let bytes = self.to_artifact_bytes()?;
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let tmp = path.with_extension(format!("risk-calibrator-{}-{stamp}.tmp", std::process::id()));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_extension(format!(
+            "risk-calibrator-{}-{stamp}.tmp",
+            std::process::id()
+        ));
         let res = (|| -> Result<(), String> {
             #[cfg(unix)]
             {
                 use std::io::Write;
                 use std::os::unix::fs::OpenOptionsExt;
-                let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&tmp)
                     .map_err(|e| format!("create calibrator temp: {e}"))?;
-                f.write_all(&bytes).map_err(|e| format!("write calibrator: {e}"))?;
+                f.write_all(&bytes)
+                    .map_err(|e| format!("write calibrator: {e}"))?;
                 f.sync_all().map_err(|e| format!("sync calibrator: {e}"))?;
             }
             #[cfg(not(unix))]
@@ -720,23 +889,33 @@ impl RiskCalibrator {
             std::fs::rename(&tmp, path).map_err(|e| format!("replace calibrator: {e}"))?;
             #[cfg(unix)]
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                if let Ok(dir) = std::fs::File::open(parent) { let _ = dir.sync_all(); }
+                if let Ok(dir) = std::fs::File::open(parent) {
+                    let _ = dir.sync_all();
+                }
             }
             Ok(())
         })();
-        if res.is_err() { let _ = std::fs::remove_file(&tmp); }
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
         res
     }
 
     pub fn load_artifact(path: &std::path::Path) -> Result<Self, String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("stat calibrator: {e}"))?;
-        if meta.len() != 32 { return Err("risk calibrator artifact must be exactly 32 bytes".into()); }
+        if meta.len() != 32 {
+            return Err("risk calibrator artifact must be exactly 32 bytes".into());
+        }
         let data = std::fs::read(path).map_err(|e| format!("read calibrator: {e}"))?;
         Self::from_artifact_bytes(&data)
     }
 
-    pub fn is_fitted(&self) -> bool { self.fitted }
-    pub fn samples(&self) -> usize { self.samples }
+    pub fn is_fitted(&self) -> bool {
+        self.fitted
+    }
+    pub fn samples(&self) -> usize {
+        self.samples
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -767,42 +946,70 @@ impl CalibrationCollector {
     }
 
     pub fn observe(&mut self, projected_severity: f64, degraded_now: bool, now: Instant) {
-        if !projected_severity.is_finite() || !(0.0..=100.0).contains(&projected_severity) { return; }
+        if !projected_severity.is_finite() || !(0.0..=100.0).contains(&projected_severity) {
+            return;
+        }
         if degraded_now {
             for entry in &mut self.pending {
-                if now.saturating_duration_since(entry.0) <= self.horizon { entry.2 = true; }
+                if now.saturating_duration_since(entry.0) <= self.horizon {
+                    entry.2 = true;
+                }
             }
         }
         while let Some(&(ts, score, hit)) = self.pending.front() {
             if now.saturating_duration_since(ts) >= self.horizon {
                 self.pending.pop_front();
-                if self.resolved.len() >= MAX_RESOLVED_CALIBRATION { self.resolved.pop_front(); }
-                self.resolved.push_back(CalibrationExample { score, degraded_within_horizon: hit });
-            } else { break; }
+                if self.resolved.len() >= MAX_RESOLVED_CALIBRATION {
+                    self.resolved.pop_front();
+                }
+                self.resolved.push_back(CalibrationExample {
+                    score,
+                    degraded_within_horizon: hit,
+                });
+            } else {
+                break;
+            }
         }
-        let due = self.last_recorded.map(|t| now.saturating_duration_since(t) >= self.sample_interval).unwrap_or(true);
+        let due = self
+            .last_recorded
+            .map(|t| now.saturating_duration_since(t) >= self.sample_interval)
+            .unwrap_or(true);
         if due {
-            if self.pending.len() >= MAX_PENDING_CALIBRATION { self.pending.pop_front(); }
+            if self.pending.len() >= MAX_PENDING_CALIBRATION {
+                self.pending.pop_front();
+            }
             self.pending.push_back((now, projected_severity, false));
             self.last_recorded = Some(now);
         }
     }
 
-    pub fn resolved_len(&self) -> usize { self.resolved.len() }
-    pub fn pending_len(&self) -> usize { self.pending.len() }
-    pub fn resolved(&self) -> &VecDeque<CalibrationExample> { &self.resolved }
+    pub fn resolved_len(&self) -> usize {
+        self.resolved.len()
+    }
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+    pub fn resolved(&self) -> &VecDeque<CalibrationExample> {
+        &self.resolved
+    }
 
     pub fn export_tsv(&self) -> String {
         let mut out = String::with_capacity(self.resolved.len() * 10);
         for ex in &self.resolved {
-            out.push_str(&format!("{:.1}\t{}\n", ex.score, if ex.degraded_within_horizon { 1 } else { 0 }));
+            out.push_str(&format!(
+                "{:.1}\t{}\n",
+                ex.score,
+                if ex.degraded_within_horizon { 1 } else { 0 }
+            ));
         }
         out
     }
 }
 
 impl Default for CalibrationCollector {
-    fn default() -> Self { Self::new(DEFAULT_CALIBRATION_HORIZON, Duration::from_secs(5)) }
+    fn default() -> Self {
+        Self::new(DEFAULT_CALIBRATION_HORIZON, Duration::from_secs(5))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -885,12 +1092,27 @@ pub struct CarrierBandit {
 
 impl CarrierBandit {
     /// Updates the arm for `(mode, carrier)` with a bounded reward in `[0.0, 1.0]`.
-    pub fn record(&mut self, mode: NetworkMode, carrier: &str, ok: bool, rtt_ms: f64, loss_pct: f64) {
+    pub fn record(
+        &mut self,
+        mode: NetworkMode,
+        carrier: &str,
+        ok: bool,
+        rtt_ms: f64,
+        loss_pct: f64,
+    ) {
         self.record_at(mode, carrier, ok, rtt_ms, loss_pct, crate::util::now_unix());
     }
 
     /// `record` with an explicit clock (tests, replay).
-    pub fn record_at(&mut self, mode: NetworkMode, carrier: &str, ok: bool, rtt_ms: f64, loss_pct: f64, now: u64) {
+    pub fn record_at(
+        &mut self,
+        mode: NetworkMode,
+        carrier: &str,
+        ok: bool,
+        rtt_ms: f64,
+        loss_pct: f64,
+        now: u64,
+    ) {
         if carrier.is_empty() || carrier.len() > 32 {
             return;
         }
@@ -898,7 +1120,11 @@ impl CarrierBandit {
         // (every later score is NaN, the arm can never be selected again): treat non-finite
         // measurements as the worst case instead.
         let rtt_ms = if rtt_ms.is_finite() { rtt_ms } else { 400.0 };
-        let loss_pct = if loss_pct.is_finite() { loss_pct } else { 100.0 };
+        let loss_pct = if loss_pct.is_finite() {
+            loss_pct
+        } else {
+            100.0
+        };
         let reward = if ok {
             let rtt_term = ((400.0 - rtt_ms.clamp(0.0, 400.0)) / 400.0) * 0.35;
             let loss_term = ((100.0 - loss_pct.clamp(0.0, 100.0)) / 100.0) * 0.35;
@@ -914,10 +1140,9 @@ impl CarrierBandit {
         // down, which says little about this carrier. A failure while others still work (or
         // nobody failed) keeps its full weight.
         let shared_fate = !ok
-            && self
-                .recent_fails
-                .iter()
-                .any(|(c, ts)| c.as_str() != carrier && now.saturating_sub(*ts) <= SHARED_FATE_SECS);
+            && self.recent_fails.iter().any(|(c, ts)| {
+                c.as_str() != carrier && now.saturating_sub(*ts) <= SHARED_FATE_SECS
+            });
         let arm = self.arms.entry(key).or_insert(BanditArm {
             ewma_reward: BANDIT_PRIOR,
             ewma_var: 0.0,
@@ -960,16 +1185,20 @@ impl CarrierBandit {
         self.total_pulls = self.total_pulls.saturating_add(1);
         {
             let hour = crate::brain::local_hour(now);
-            if self.hourly.len() < 24 * 32 || self.hourly.contains_key(&(hour, carrier.to_string())) {
-                let h = self.hourly.entry((hour, carrier.to_string())).or_insert(BanditArm {
-                    ewma_reward: BANDIT_PRIOR,
-                    ewma_var: 0.0,
-                    pulls: 0,
-                    last_ts: 0,
-                    burst: 0,
-                    last_ok: true,
-                    flip_used: false,
-                });
+            if self.hourly.len() < 24 * 32 || self.hourly.contains_key(&(hour, carrier.to_string()))
+            {
+                let h = self
+                    .hourly
+                    .entry((hour, carrier.to_string()))
+                    .or_insert(BanditArm {
+                        ewma_reward: BANDIT_PRIOR,
+                        ewma_var: 0.0,
+                        pulls: 0,
+                        last_ts: 0,
+                        burst: 0,
+                        last_ok: true,
+                        flip_used: false,
+                    });
                 *h = h.decayed_at(now);
                 h.pulls = h.pulls.saturating_add(1);
                 let ha = if ok { 0.18 } else { 0.36 };
@@ -984,8 +1213,10 @@ impl CarrierBandit {
             }
             self.recent_fails.insert(carrier.to_string(), now);
         }
-        self.recent_fails.retain(|_, ts| now.saturating_sub(*ts) <= 60);
-        crate::stats::INTELLIGENCE_BANDIT_UPDATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.recent_fails
+            .retain(|_, ts| now.saturating_sub(*ts) <= 60);
+        crate::stats::INTELLIGENCE_BANDIT_UPDATES
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Selects the highest-UCB1 carrier from `candidates` for the given `mode`.
@@ -1069,7 +1300,11 @@ impl CarrierBandit {
 
     /// Discounted-UCB decay for network regime shifts.
     pub fn decay_all(&mut self, gamma: f64) {
-        let g = if gamma.is_finite() { gamma.clamp(0.50, 0.99) } else { 0.85 };
+        let g = if gamma.is_finite() {
+            gamma.clamp(0.50, 0.99)
+        } else {
+            0.85
+        };
         let mut new_total = 0u64;
         for arm in self.arms.values_mut() {
             arm.pulls = ((arm.pulls as f64) * g).round().max(1.0) as u64;
@@ -1088,7 +1323,12 @@ impl CarrierBandit {
                 (*m, c.clone(), d.ewma_reward, d.pulls)
             })
             .collect();
-        v.sort_by(|a, b| a.0.level().cmp(&b.0.level()).then(b.2.total_cmp(&a.2)).then(a.1.cmp(&b.1)));
+        v.sort_by(|a, b| {
+            a.0.level()
+                .cmp(&b.0.level())
+                .then(b.2.total_cmp(&a.2))
+                .then(a.1.cmp(&b.1))
+        });
         v
     }
 
@@ -1099,15 +1339,43 @@ impl CarrierBandit {
         keys.sort_by(|a, b| a.0.level().cmp(&b.0.level()).then(a.1.cmp(&b.1)));
         for k in keys {
             let a = &self.arms[k];
-            let name: String = k.1.chars().map(|ch| if ch == '|' || ch.is_control() { '_' } else { ch }).collect();
-            o.push_str(&format!("B|{}|{}|{:.6}|{}|{}\n", k.0.as_str(), name, a.ewma_reward, a.pulls, a.last_ts));
+            let name: String =
+                k.1.chars()
+                    .map(|ch| {
+                        if ch == '|' || ch.is_control() {
+                            '_'
+                        } else {
+                            ch
+                        }
+                    })
+                    .collect();
+            o.push_str(&format!(
+                "B|{}|{}|{:.6}|{}|{}\n",
+                k.0.as_str(),
+                name,
+                a.ewma_reward,
+                a.pulls,
+                a.last_ts
+            ));
         }
         let mut hkeys: Vec<&(u8, String)> = self.hourly.keys().collect();
         hkeys.sort();
         for k in hkeys {
             let a = &self.hourly[k];
-            let name: String = k.1.chars().map(|ch| if ch == '|' || ch.is_control() { '_' } else { ch }).collect();
-            o.push_str(&format!("H|{}|{}|{:.6}|{}|{}\n", k.0, name, a.ewma_reward, a.pulls, a.last_ts));
+            let name: String =
+                k.1.chars()
+                    .map(|ch| {
+                        if ch == '|' || ch.is_control() {
+                            '_'
+                        } else {
+                            ch
+                        }
+                    })
+                    .collect();
+            o.push_str(&format!(
+                "H|{}|{}|{:.6}|{}|{}\n",
+                k.0, name, a.ewma_reward, a.pulls, a.last_ts
+            ));
         }
         o
     }
@@ -1125,31 +1393,62 @@ impl CarrierBandit {
                     }
                 }
                 ["B", mode, carrier, reward, pulls, ts] => {
-                    let (Some(mode), Ok(reward), Ok(pulls), Ok(ts)) =
-                        (NetworkMode::parse(mode), reward.parse::<f64>(), pulls.parse::<u64>(), ts.parse::<u64>())
-                    else {
+                    let (Some(mode), Ok(reward), Ok(pulls), Ok(ts)) = (
+                        NetworkMode::parse(mode),
+                        reward.parse::<f64>(),
+                        pulls.parse::<u64>(),
+                        ts.parse::<u64>(),
+                    ) else {
                         continue;
                     };
-                    if carrier.is_empty() || carrier.len() > 32 || !reward.is_finite() || b.arms.len() >= BANDIT_MAX_ARMS {
+                    if carrier.is_empty()
+                        || carrier.len() > 32
+                        || !reward.is_finite()
+                        || b.arms.len() >= BANDIT_MAX_ARMS
+                    {
                         continue;
                     }
                     b.arms.insert(
                         (mode, (*carrier).to_string()),
-                        BanditArm { ewma_reward: reward.clamp(0.0, 1.0), ewma_var: 0.0, pulls: pulls.min(BANDIT_MAX_PULLS), last_ts: ts, burst: 0, last_ok: true, flip_used: false },
+                        BanditArm {
+                            ewma_reward: reward.clamp(0.0, 1.0),
+                            ewma_var: 0.0,
+                            pulls: pulls.min(BANDIT_MAX_PULLS),
+                            last_ts: ts,
+                            burst: 0,
+                            last_ok: true,
+                            flip_used: false,
+                        },
                     );
                 }
                 ["H", hour, carrier, reward, pulls, ts] => {
-                    let (Ok(hour), Ok(reward), Ok(pulls), Ok(ts)) =
-                        (hour.parse::<u8>(), reward.parse::<f64>(), pulls.parse::<u64>(), ts.parse::<u64>())
-                    else {
+                    let (Ok(hour), Ok(reward), Ok(pulls), Ok(ts)) = (
+                        hour.parse::<u8>(),
+                        reward.parse::<f64>(),
+                        pulls.parse::<u64>(),
+                        ts.parse::<u64>(),
+                    ) else {
                         continue;
                     };
-                    if hour >= 24 || carrier.is_empty() || carrier.len() > 32 || !reward.is_finite() || b.hourly.len() >= 24 * 32 {
+                    if hour >= 24
+                        || carrier.is_empty()
+                        || carrier.len() > 32
+                        || !reward.is_finite()
+                        || b.hourly.len() >= 24 * 32
+                    {
                         continue;
                     }
                     b.hourly.insert(
                         (hour, (*carrier).to_string()),
-                        BanditArm { ewma_reward: reward.clamp(0.0, 1.0), ewma_var: 0.0, pulls: pulls.min(BANDIT_MAX_PULLS), last_ts: ts, burst: 0, last_ok: true, flip_used: false },
+                        BanditArm {
+                            ewma_reward: reward.clamp(0.0, 1.0),
+                            ewma_var: 0.0,
+                            pulls: pulls.min(BANDIT_MAX_PULLS),
+                            last_ts: ts,
+                            burst: 0,
+                            last_ok: true,
+                            flip_used: false,
+                        },
                     );
                 }
                 _ => {}
@@ -1207,7 +1506,9 @@ pub fn learn_state_path() -> Option<String> {
 /// Loads the persisted bandit into the process-wide one. Returns the number of arms restored.
 /// A missing or damaged file is not an error: the bandit simply starts empty.
 pub fn load_global_bandit(path: &str) -> usize {
-    let Ok(text) = std::fs::read_to_string(path) else { return 0 };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return 0;
+    };
     let loaded = CarrierBandit::from_text(&text);
     let n = loaded.arms.len();
     if n > 0 {
@@ -1218,14 +1519,19 @@ pub fn load_global_bandit(path: &str) -> usize {
 
 /// Writes the process-wide bandit atomically (mode 0600).
 pub fn save_global_bandit(path: &str) -> bool {
-    let text = global_bandit().lock().unwrap_or_else(|e| e.into_inner()).to_text();
+    let text = global_bandit()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .to_text();
     crate::util::write_atomic(path, text.as_bytes(), 0o600).is_ok()
 }
 
 /// Restores the learned carrier knowledge and keeps it saved (every 5 minutes, only when it
 /// changed). Before this, everything the bandit learned was lost on each restart.
 pub fn spawn_bandit_persistence() {
-    let Some(path) = learn_state_path() else { return };
+    let Some(path) = learn_state_path() else {
+        return;
+    };
     let n = load_global_bandit(&path);
     if n > 0 {
         eprintln!("[intelligence] restored {n} learned carrier arm(s) from {path}");
@@ -1277,11 +1583,18 @@ pub struct NetworkIntelligence {
 
 impl NetworkIntelligence {
     pub fn new() -> Self {
-        let calibrator = match std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH").map(std::path::PathBuf::from) {
-            Some(path) => match RiskCalibrator::load_artifact(&path) {
-                Ok(c) => c,
-                Err(err) => { eprintln!("[intelligence] risk calibrator load failed; probabilities disabled: {err}"); RiskCalibrator::default() }
-            },
+        let calibrator = match std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH")
+            .map(std::path::PathBuf::from)
+        {
+            Some(path) => {
+                match RiskCalibrator::load_artifact(&path) {
+                    Ok(c) => c,
+                    Err(err) => {
+                        eprintln!("[intelligence] risk calibrator load failed; probabilities disabled: {err}");
+                        RiskCalibrator::default()
+                    }
+                }
+            }
             None => RiskCalibrator::default(),
         };
         Self {
@@ -1295,7 +1608,14 @@ impl NetworkIntelligence {
         }
     }
 
-    pub fn observe_carrier_outcome(&mut self, mode: NetworkMode, carrier: &str, ok: bool, rtt_ms: f64, loss_pct: f64) {
+    pub fn observe_carrier_outcome(
+        &mut self,
+        mode: NetworkMode,
+        carrier: &str,
+        ok: bool,
+        rtt_ms: f64,
+        loss_pct: f64,
+    ) {
         self.bandit.record(mode, carrier, ok, rtt_ms, loss_pct);
     }
 
@@ -1303,28 +1623,58 @@ impl NetworkIntelligence {
         self.bandit.select(mode, candidates)
     }
 
-    pub fn observe(&mut self, path_id: &str, sample: NetworkSample, now: Instant) -> Option<IntelligenceReport> {
-        if !sample.is_valid() || path_id.is_empty() || path_id.len() > 96 { return None; }
+    pub fn observe(
+        &mut self,
+        path_id: &str,
+        sample: NetworkSample,
+        now: Instant,
+    ) -> Option<IntelligenceReport> {
+        if !sample.is_valid() || path_id.is_empty() || path_id.len() > 96 {
+            return None;
+        }
         let est_bytes = std::mem::size_of::<NetworkSample>();
         if !self.budget.reserve_observation(est_bytes) {
             self.budget.reset_window();
-            if !self.budget.reserve_observation(est_bytes) { return None; }
+            if !self.budget.reserve_observation(est_bytes) {
+                return None;
+            }
         }
-        if !self.predictors.contains_key(path_id) && self.predictors.len() >= MAX_PATHS { return None; }
-        if !self.controllers.contains_key(path_id) && self.controllers.len() >= MAX_PATHS { return None; }
+        if !self.predictors.contains_key(path_id) && self.predictors.len() >= MAX_PATHS {
+            return None;
+        }
+        if !self.controllers.contains_key(path_id) && self.controllers.len() >= MAX_PATHS {
+            return None;
+        }
         let calibrator = self.calibrator;
-        let calibrated = self.predictors.entry(path_id.to_string()).or_insert_with(|| PredictiveEngine::new(4))
+        let calibrated = self
+            .predictors
+            .entry(path_id.to_string())
+            .or_insert_with(|| PredictiveEngine::new(4))
             .observe_calibrated(sample, &calibrator);
         let prediction = calibrated.prediction;
         let degradation_probability = calibrated.degradation_probability;
-        let mode = self.controllers.entry(path_id.to_string()).or_insert_with(|| AdaptiveController::new(DEFAULT_COOLDOWN))
-            .observe(prediction.projected_severity.max(prediction.severity_now), now);
+        let mode = self
+            .controllers
+            .entry(path_id.to_string())
+            .or_insert_with(|| AdaptiveController::new(DEFAULT_COOLDOWN))
+            .observe(
+                prediction.projected_severity.max(prediction.severity_now),
+                now,
+            );
         let path = self.paths.observe(path_id, sample)?;
         let explanation = explain(sample, mode);
         // Lower threshold so degradation is detected earlier on harsh Iranian links
-        let degraded_now = matches!(mode, NetworkMode::Degraded | NetworkMode::Critical) || prediction.severity_now >= 55;
-        self.collector.observe(prediction.projected_severity as f64, degraded_now, now);
-        Some(IntelligenceReport { prediction, degradation_probability, mode, path, explanation })
+        let degraded_now = matches!(mode, NetworkMode::Degraded | NetworkMode::Critical)
+            || prediction.severity_now >= 55;
+        self.collector
+            .observe(prediction.projected_severity as f64, degraded_now, now);
+        Some(IntelligenceReport {
+            prediction,
+            degradation_probability,
+            mode,
+            path,
+            explanation,
+        })
     }
 
     /// Build a compact network context suitable for feeding the TransportRegistry
@@ -1341,13 +1691,15 @@ impl NetworkIntelligence {
             .iter()
             .find(|r| self.paths.is_fresh(&r.path_id))
             .unwrap_or(&rankings[0]);
-        let worst = rankings.last().unwrap();
+        let Some(worst) = rankings.last() else {
+            return (0, 0.0, 0.0);
+        };
         // The carrier core will actually use the best path, so weight it more than the worst-case:
         // one dead standby path must not force heavy FEC/pacing onto a healthy primary path.
-        let (best_loss, best_rtt, best_severity) = self
-            .paths
-            .stress_of(&best.path_id)
-            .unwrap_or((worst_loss, worst_rtt, worst_severity));
+        let (best_loss, best_rtt, best_severity) =
+            self.paths
+                .stress_of(&best.path_id)
+                .unwrap_or((worst_loss, worst_rtt, worst_severity));
         let max_loss = 0.7 * best_loss + 0.3 * worst_loss;
         let max_rtt = 0.7 * best_rtt + 0.3 * worst_rtt;
         let max_severity = 0.7 * best_severity + 0.3 * worst_severity;
@@ -1389,38 +1741,74 @@ impl NetworkIntelligence {
 
     pub fn fit_calibrator(&mut self, examples: &[CalibrationExample]) -> bool {
         let previous = self.calibrator;
-        if !self.calibrator.fit(examples) { return false; }
-        if let Some(path) = std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH").map(std::path::PathBuf::from) {
-            if self.calibrator.save_artifact_atomic(&path).is_err() { self.calibrator = previous; return false; }
+        if !self.calibrator.fit(examples) {
+            return false;
+        }
+        if let Some(path) =
+            std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH").map(std::path::PathBuf::from)
+        {
+            if self.calibrator.save_artifact_atomic(&path).is_err() {
+                self.calibrator = previous;
+                return false;
+            }
         }
         true
     }
 
     pub fn reload_calibrator(&mut self) -> bool {
-        let Some(path) = std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH").map(std::path::PathBuf::from) else { return false; };
-        let Ok(calibrator) = RiskCalibrator::load_artifact(&path) else { return false; };
+        let Some(path) =
+            std::env::var_os("PEYVAND_RISK_CALIBRATOR_PATH").map(std::path::PathBuf::from)
+        else {
+            return false;
+        };
+        let Ok(calibrator) = RiskCalibrator::load_artifact(&path) else {
+            return false;
+        };
         self.calibrator = calibrator;
         true
     }
 
-    pub fn score_for_path(&self, path_id: &str) -> Option<(f64, u64)> { self.paths.score_for(path_id) }
-    pub fn rank_paths(&self) -> Vec<PathRanking> { self.paths.rank() }
-    pub fn calibration_samples(&self) -> usize { self.collector.resolved_len() }
-    pub fn export_calibration_tsv(&self) -> String { self.collector.export_tsv() }
+    pub fn score_for_path(&self, path_id: &str) -> Option<(f64, u64)> {
+        self.paths.score_for(path_id)
+    }
+    pub fn rank_paths(&self) -> Vec<PathRanking> {
+        self.paths.rank()
+    }
+    pub fn calibration_samples(&self) -> usize {
+        self.collector.resolved_len()
+    }
+    pub fn export_calibration_tsv(&self) -> String {
+        self.collector.export_tsv()
+    }
     pub fn remove_path(&mut self, path_id: &str) -> bool {
         let a = self.predictors.remove(path_id).is_some();
         let b = self.controllers.remove(path_id).is_some();
         let c = self.paths.remove_path(path_id);
         a || b || c
     }
-    pub fn path_count(&self) -> usize { self.paths.len() }
-    pub fn reset_budget_window(&mut self) { self.budget.reset_window(); }
+    pub fn path_count(&self) -> usize {
+        self.paths.len()
+    }
+    pub fn reset_budget_window(&mut self) {
+        self.budget.reset_window();
+    }
 }
 
-impl Default for NetworkIntelligence { fn default() -> Self { Self::new() } }
+impl Default for NetworkIntelligence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TwinScenario { Clean, AddedLatency, RandomLoss, Jitter, Throttle, IntermittentOutage }
+pub enum TwinScenario {
+    Clean,
+    AddedLatency,
+    RandomLoss,
+    Jitter,
+    Throttle,
+    IntermittentOutage,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DigitalTwinConfig {
@@ -1464,7 +1852,9 @@ pub struct DigitalTwinReport {
 }
 
 fn next_rng(state: &mut u64) -> u64 {
-    *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     *state
 }
 
@@ -1483,10 +1873,15 @@ pub fn simulate_packet_twin(
     steps: usize,
     cfg: DigitalTwinConfig,
 ) -> Option<DigitalTwinReport> {
-    if !base.is_valid() || cfg.packet_size_bytes == 0 || !cfg.link_capacity_kbps.is_finite()
-        || cfg.link_capacity_kbps <= 0.0 || !cfg.offered_load_kbps.is_finite()
-        || cfg.offered_load_kbps <= 0.0 || !cfg.base_latency_ms.is_finite()
-        || cfg.base_latency_ms < 0.0 || cfg.queue_capacity_packets == 0
+    if !base.is_valid()
+        || cfg.packet_size_bytes == 0
+        || !cfg.link_capacity_kbps.is_finite()
+        || cfg.link_capacity_kbps <= 0.0
+        || !cfg.offered_load_kbps.is_finite()
+        || cfg.offered_load_kbps <= 0.0
+        || !cfg.base_latency_ms.is_finite()
+        || cfg.base_latency_ms < 0.0
+        || cfg.queue_capacity_packets == 0
     {
         return None;
     }
@@ -1515,15 +1910,25 @@ pub fn simulate_packet_twin(
         if cfg.outage_period_steps > 0 && i >= outage_start + period {
             outage_start += period + (next_rng(&mut phase_rng) as usize) % (period / 4 + 1);
         }
-        let outage = scenario == TwinScenario::IntermittentOutage && cfg.outage_period_steps > 0
-            && i >= outage_start && i < outage_start + outage_len;
+        let outage = scenario == TwinScenario::IntermittentOutage
+            && cfg.outage_period_steps > 0
+            && i >= outage_start
+            && i < outage_start + outage_len;
         let mut loss_pct = base.loss_pct;
         let mut capacity_scale = 1.0;
         let mut latency_add = 0.0;
         match scenario {
             TwinScenario::Clean => {}
             TwinScenario::AddedLatency => latency_add = 150.0,
-            TwinScenario::RandomLoss => loss_pct = (loss_pct + if next_rng(&mut rng) % 100 < 8 { 8.0 } else { 1.0 }).min(100.0),
+            TwinScenario::RandomLoss => {
+                loss_pct = (loss_pct
+                    + if next_rng(&mut rng) % 100 < 8 {
+                        8.0
+                    } else {
+                        1.0
+                    })
+                .min(100.0)
+            }
             TwinScenario::Jitter => latency_add = (next_rng(&mut rng) % 100) as f64,
             TwinScenario::Throttle => capacity_scale = 0.25,
             TwinScenario::IntermittentOutage => {}
@@ -1548,7 +1953,11 @@ pub fn simulate_packet_twin(
         }
         peak_queue = peak_queue.max(queue.ceil() as usize);
 
-        let effective_service = if outage { 0.0 } else { service_per_step * capacity_scale };
+        let effective_service = if outage {
+            0.0
+        } else {
+            service_per_step * capacity_scale
+        };
         service_credit = (service_credit + effective_service).min(effective_service);
         let served = service_credit.floor().min(queue).max(0.0);
         service_credit -= served;
@@ -1562,22 +1971,41 @@ pub fn simulate_packet_twin(
 
         let mut sample = base;
         sample.rtt_ms = latency;
-        sample.loss_pct = if new_pkts > 0 { (step_dropped as f64 * 100.0 / new_pkts as f64).max(loss_pct) } else { loss_pct };
-        if scenario == TwinScenario::Throttle { sample.goodput_kbps = sample.goodput_kbps.min(eff_cap_kbps); }
-        if scenario == TwinScenario::Jitter { sample.jitter_ms += latency_add; }
-        if outage { sample.connect_success_pct = 0.0; }
+        sample.loss_pct = if new_pkts > 0 {
+            (step_dropped as f64 * 100.0 / new_pkts as f64).max(loss_pct)
+        } else {
+            loss_pct
+        };
+        if scenario == TwinScenario::Throttle {
+            sample.goodput_kbps = sample.goodput_kbps.min(eff_cap_kbps);
+        }
+        if scenario == TwinScenario::Jitter {
+            sample.jitter_ms += latency_add;
+        }
+        if outage {
+            sample.connect_success_pct = 0.0;
+        }
         severity_sum += sample.severity() as f64;
     }
 
     latencies.sort_by(|a, b| a.total_cmp(b));
     let mean_latency = latencies.iter().sum::<f64>() / latencies.len().max(1) as f64;
-    let p95_idx = ((latencies.len() as f64 * 0.95).ceil() as usize).saturating_sub(1).min(latencies.len().saturating_sub(1));
+    let p95_idx = ((latencies.len() as f64 * 0.95).ceil() as usize)
+        .saturating_sub(1)
+        .min(latencies.len().saturating_sub(1));
     let elapsed_secs = steps as f64 / 10.0;
     let goodput_kbps = delivered as f64 * packet_bits / elapsed_secs.max(0.1) / 1000.0;
     Some(DigitalTwinReport {
-        scenario, steps, packets_generated: generated, packets_delivered: delivered,
-        packets_dropped: dropped, mean_latency_ms: mean_latency, p95_latency_ms: latencies[p95_idx],
-        peak_queue_packets: peak_queue, goodput_kbps, mean_severity: severity_sum / steps as f64,
+        scenario,
+        steps,
+        packets_generated: generated,
+        packets_delivered: delivered,
+        packets_dropped: dropped,
+        mean_latency_ms: mean_latency,
+        p95_latency_ms: latencies[p95_idx],
+        peak_queue_packets: peak_queue,
+        goodput_kbps,
+        mean_severity: severity_sum / steps as f64,
     })
 }
 
@@ -1596,53 +2024,120 @@ pub struct AdaptiveExperimentManager {
 }
 
 impl Default for AdaptiveExperimentManager {
-    fn default() -> Self { Self { observations: Vec::with_capacity(MAX_EXPERIMENTS), max_records: MAX_EXPERIMENTS } }
+    fn default() -> Self {
+        Self {
+            observations: Vec::with_capacity(MAX_EXPERIMENTS),
+            max_records: MAX_EXPERIMENTS,
+        }
+    }
 }
 
 impl AdaptiveExperimentManager {
     pub fn record(&mut self, observation: ExperimentObservation) -> bool {
-        if observation.samples == 0 || !observation.baseline_severity.is_finite()
-            || !observation.candidate_severity.is_finite() { return false; }
-        if self.observations.len() == self.max_records { self.observations.remove(0); }
+        if observation.samples == 0
+            || !observation.baseline_severity.is_finite()
+            || !observation.candidate_severity.is_finite()
+        {
+            return false;
+        }
+        if self.observations.len() == self.max_records {
+            self.observations.remove(0);
+        }
         self.observations.push(observation);
         true
     }
 
     pub fn next_scenario(&self) -> TwinScenario {
-        let all = [TwinScenario::Clean, TwinScenario::AddedLatency, TwinScenario::RandomLoss,
-            TwinScenario::Jitter, TwinScenario::Throttle, TwinScenario::IntermittentOutage];
+        let all = [
+            TwinScenario::Clean,
+            TwinScenario::AddedLatency,
+            TwinScenario::RandomLoss,
+            TwinScenario::Jitter,
+            TwinScenario::Throttle,
+            TwinScenario::IntermittentOutage,
+        ];
         let mut best = all[0];
         let mut best_score = f64::NEG_INFINITY;
         let total = self.observations.len().max(1) as f64;
         for scenario in all {
-            let rows: Vec<_> = self.observations.iter().filter(|o| o.scenario == scenario).collect();
-            let score = if rows.is_empty() { 1_000.0 } else {
-                let mean_gain = rows.iter().map(|o| o.baseline_severity - o.candidate_severity).sum::<f64>() / rows.len() as f64;
+            let rows: Vec<_> = self
+                .observations
+                .iter()
+                .filter(|o| o.scenario == scenario)
+                .collect();
+            let score = if rows.is_empty() {
+                1_000.0
+            } else {
+                let mean_gain = rows
+                    .iter()
+                    .map(|o| o.baseline_severity - o.candidate_severity)
+                    .sum::<f64>()
+                    / rows.len() as f64;
                 mean_gain + (2.0 * total.ln() / rows.len() as f64).sqrt()
             };
-            if score > best_score { best_score = score; best = scenario; }
+            if score > best_score {
+                best_score = score;
+                best = scenario;
+            }
         }
         best
     }
 
-    pub fn run_next_scenario(&mut self, base: NetworkSample, steps: usize, cfg: DigitalTwinConfig, budget: &mut HardResourceBudget) -> Option<DigitalTwinReport> {
-        if !budget.reserve_experiments(1) || !budget.reserve_observation(std::mem::size_of::<ExperimentObservation>()) { return None; }
+    pub fn run_next_scenario(
+        &mut self,
+        base: NetworkSample,
+        steps: usize,
+        cfg: DigitalTwinConfig,
+        budget: &mut HardResourceBudget,
+    ) -> Option<DigitalTwinReport> {
+        if !budget.reserve_experiments(1)
+            || !budget.reserve_observation(std::mem::size_of::<ExperimentObservation>())
+        {
+            return None;
+        }
         let scenario = self.next_scenario();
         let report = simulate_packet_twin(base, scenario, steps, cfg)?;
-        let _ = self.record(ExperimentObservation { scenario, baseline_severity: base.severity() as f64, candidate_severity: report.mean_severity, samples: report.steps });
+        let _ = self.record(ExperimentObservation {
+            scenario,
+            baseline_severity: base.severity() as f64,
+            candidate_severity: report.mean_severity,
+            samples: report.steps,
+        });
         Some(report)
     }
 
-    pub fn compare_configs(&mut self, base: NetworkSample, scenario: TwinScenario, steps: usize, baseline_cfg: DigitalTwinConfig, candidate_cfg: DigitalTwinConfig, budget: &mut HardResourceBudget) -> Option<(DigitalTwinReport, DigitalTwinReport)> {
-        if !budget.reserve_experiments(2) || !budget.reserve_observation(std::mem::size_of::<ExperimentObservation>()) { return None; }
-        let candidate_cfg = DigitalTwinConfig { random_seed: baseline_cfg.random_seed, ..candidate_cfg };
+    pub fn compare_configs(
+        &mut self,
+        base: NetworkSample,
+        scenario: TwinScenario,
+        steps: usize,
+        baseline_cfg: DigitalTwinConfig,
+        candidate_cfg: DigitalTwinConfig,
+        budget: &mut HardResourceBudget,
+    ) -> Option<(DigitalTwinReport, DigitalTwinReport)> {
+        if !budget.reserve_experiments(2)
+            || !budget.reserve_observation(std::mem::size_of::<ExperimentObservation>())
+        {
+            return None;
+        }
+        let candidate_cfg = DigitalTwinConfig {
+            random_seed: baseline_cfg.random_seed,
+            ..candidate_cfg
+        };
         let baseline = simulate_packet_twin(base, scenario, steps, baseline_cfg)?;
         let candidate = simulate_packet_twin(base, scenario, steps, candidate_cfg)?;
-        let _ = self.record(ExperimentObservation { scenario, baseline_severity: baseline.mean_severity, candidate_severity: candidate.mean_severity, samples: steps.max(1) });
+        let _ = self.record(ExperimentObservation {
+            scenario,
+            baseline_severity: baseline.mean_severity,
+            candidate_severity: candidate.mean_severity,
+            samples: steps.max(1),
+        });
         Some((baseline, candidate))
     }
 
-    pub fn observations(&self) -> &[ExperimentObservation] { &self.observations }
+    pub fn observations(&self) -> &[ExperimentObservation] {
+        &self.observations
+    }
 }
 
 /// Unified tactical directive emitted by Intelligence v5 to steer all harsh-network cores
@@ -1677,11 +2172,20 @@ impl TacticalAdvice {
         flow_guillotine: bool,
         drift_detected: bool,
     ) -> Self {
-        let loss = if loss_pct.is_finite() { loss_pct.clamp(0.0, 100.0) } else { 50.0 };
+        let loss = if loss_pct.is_finite() {
+            loss_pct.clamp(0.0, 100.0)
+        } else {
+            50.0
+        };
         let open_loop = matches!(mode, NetworkMode::Critical) || ack_timeouts >= 3;
         let micro_survival = matches!(mode, NetworkMode::Critical) || loss >= 45.0;
-        let microflow = flow_guillotine || matches!(mode, NetworkMode::Degraded | NetworkMode::Critical);
-        let hedge = drift_detected || matches!(mode, NetworkMode::Watch | NetworkMode::Degraded | NetworkMode::Critical);
+        let microflow =
+            flow_guillotine || matches!(mode, NetworkMode::Degraded | NetworkMode::Critical);
+        let hedge = drift_detected
+            || matches!(
+                mode,
+                NetworkMode::Watch | NetworkMode::Degraded | NetworkMode::Critical
+            );
         match mode {
             NetworkMode::Normal => Self {
                 mode,
@@ -1718,7 +2222,11 @@ impl TacticalAdvice {
                 fec_confidence: 0.99,
                 force_open_loop_rain: open_loop,
                 enable_low_entropy_cover: true,
-                suggested_wire_mtu: if pmtu_drop || micro_survival { 500 } else { 960 },
+                suggested_wire_mtu: if pmtu_drop || micro_survival {
+                    500
+                } else {
+                    960
+                },
                 kavir_stride: 2,
                 require_canary_probe: true,
                 micro_survival,
@@ -1767,8 +2275,16 @@ impl ChangePointDetector {
     pub fn new(slack: f64, threshold: f64) -> Self {
         Self {
             baseline: 0.0,
-            slack: if slack.is_finite() { slack.max(0.5) } else { 5.0 },
-            threshold: if threshold.is_finite() { threshold.max(1.0) } else { 40.0 },
+            slack: if slack.is_finite() {
+                slack.max(0.5)
+            } else {
+                5.0
+            },
+            threshold: if threshold.is_finite() {
+                threshold.max(1.0)
+            } else {
+                40.0
+            },
             cusum: 0.0,
             samples: 0,
         }
@@ -1780,7 +2296,11 @@ impl ChangePointDetector {
         }
         self.samples = self.samples.saturating_add(1);
         if self.samples <= 5 {
-            self.baseline = if self.samples == 1 { value } else { 0.7 * self.baseline + 0.3 * value };
+            self.baseline = if self.samples == 1 {
+                value
+            } else {
+                0.7 * self.baseline + 0.3 * value
+            };
             return false;
         }
         let delta = value - self.baseline - self.slack;
@@ -1794,8 +2314,12 @@ impl ChangePointDetector {
         false
     }
 
-    pub fn reset(&mut self) { self.cusum = 0.0; }
-    pub fn cusum(&self) -> f64 { self.cusum }
+    pub fn reset(&mut self) {
+        self.cusum = 0.0;
+    }
+    pub fn cusum(&self) -> f64 {
+        self.cusum
+    }
 }
 
 /// Detects ISP "Flow Guillotine" censorship (fresh flows fast, older flows throttled > 65%).
@@ -1811,7 +2335,11 @@ impl FlowGuillotineDetector {
             return false;
         }
         if flow_age_secs <= 15 && flow_bytes < 1_500_000 {
-            self.early_kbps = if self.early_kbps <= 1.0 { current_kbps } else { 0.7 * self.early_kbps + 0.3 * current_kbps };
+            self.early_kbps = if self.early_kbps <= 1.0 {
+                current_kbps
+            } else {
+                0.7 * self.early_kbps + 0.3 * current_kbps
+            };
             self.late_drop_streak = 0;
             return false;
         }
@@ -1824,7 +2352,9 @@ impl FlowGuillotineDetector {
         }
         self.late_drop_streak >= 2
     }
-    pub fn is_guillotined(&self) -> bool { self.late_drop_streak >= 2 }
+    pub fn is_guillotined(&self) -> bool {
+        self.late_drop_streak >= 2
+    }
 }
 
 /// Detects silent one-way / ACK-drop blackholes where handshake succeeds while return path dies.
@@ -1843,8 +2373,12 @@ impl AsymmetricBlackholeDetector {
         }
         self.consecutive_stalls >= 3
     }
-    pub fn is_blackholed(&self) -> bool { self.consecutive_stalls >= 3 }
-    pub fn reset(&mut self) { self.consecutive_stalls = 0; }
+    pub fn is_blackholed(&self) -> bool {
+        self.consecutive_stalls >= 3
+    }
+    pub fn reset(&mut self) {
+        self.consecutive_stalls = 0;
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1867,10 +2401,20 @@ pub struct FlightRecorder {
 impl FlightRecorder {
     pub fn new(cap: usize) -> Self {
         let cap = cap.clamp(16, 1024);
-        Self { cap, entries: VecDeque::with_capacity(cap) }
+        Self {
+            cap,
+            entries: VecDeque::with_capacity(cap),
+        }
     }
 
-    pub fn record(&mut self, category: &str, carrier: &str, detail: &str, loss_pct: f64, rtt_ms: f64) {
+    pub fn record(
+        &mut self,
+        category: &str,
+        carrier: &str,
+        detail: &str,
+        loss_pct: f64,
+        rtt_ms: f64,
+    ) {
         if self.entries.len() >= self.cap {
             self.entries.pop_front();
         }
@@ -1879,13 +2423,25 @@ impl FlightRecorder {
             category: category.chars().take(24).collect(),
             carrier: carrier.chars().take(24).collect(),
             detail: detail.chars().take(160).collect(),
-            loss_pct: if loss_pct.is_finite() { loss_pct.clamp(0.0, 100.0) } else { 0.0 },
-            rtt_ms: if rtt_ms.is_finite() && rtt_ms >= 0.0 { rtt_ms } else { 0.0 },
+            loss_pct: if loss_pct.is_finite() {
+                loss_pct.clamp(0.0, 100.0)
+            } else {
+                0.0
+            },
+            rtt_ms: if rtt_ms.is_finite() && rtt_ms >= 0.0 {
+                rtt_ms
+            } else {
+                0.0
+            },
         });
     }
 
-    pub fn len(&self) -> usize { self.entries.len() }
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 
     pub fn recent(&self, n: usize) -> Vec<IncidentRecord> {
         let skip = self.entries.len().saturating_sub(n);
@@ -1897,7 +2453,11 @@ impl FlightRecorder {
         if items.is_empty() {
             return "flight-recorder: no incidents recorded yet\n".to_string();
         }
-        let mut out = format!("flight-recorder (last {} of {}):\n", items.len(), self.entries.len());
+        let mut out = format!(
+            "flight-recorder (last {} of {}):\n",
+            items.len(),
+            self.entries.len()
+        );
         for it in items {
             out.push_str(&format!(
                 "  {} [{:<12}] {:<10} loss={:4.1}% rtt={:5.0}ms  {}\n",
@@ -1918,24 +2478,49 @@ mod tests {
     use super::*;
 
     fn healthy() -> NetworkSample {
-        NetworkSample { rtt_ms: 40.0, baseline_rtt_ms: 40.0, jitter_ms: 4.0, loss_pct: 0.0, retransmit_pct: 0.0, goodput_kbps: 5000.0, connect_success_pct: 100.0 }
+        NetworkSample {
+            rtt_ms: 40.0,
+            baseline_rtt_ms: 40.0,
+            jitter_ms: 4.0,
+            loss_pct: 0.0,
+            retransmit_pct: 0.0,
+            goodput_kbps: 5000.0,
+            connect_success_pct: 100.0,
+        }
     }
 
     #[test]
     fn predictor_and_controller_behave_with_hysteresis() {
         let mut p = PredictiveEngine::new(4);
-        for loss in [0.0, 2.0, 5.0, 10.0] { let mut s = healthy(); s.loss_pct = loss; let _ = p.observe(s); }
-        let mut s = healthy(); s.loss_pct = 15.0;
+        for loss in [0.0, 2.0, 5.0, 10.0] {
+            let mut s = healthy();
+            s.loss_pct = loss;
+            let _ = p.observe(s);
+        }
+        let mut s = healthy();
+        s.loss_pct = 15.0;
         let result = p.observe(s);
         assert!(result.trend_per_sample > 0.0 && result.projected_severity >= result.severity_now);
 
         let mut c = AdaptiveController::new(Duration::from_secs(1));
         let now = Instant::now();
         assert_eq!(c.observe(90, now), NetworkMode::Normal);
-        assert_eq!(c.observe(90, now + Duration::from_secs(2)), NetworkMode::Degraded);
-        assert_eq!(c.observe(90, now + Duration::from_secs(4)), NetworkMode::Degraded);
-        assert_eq!(c.observe(90, now + Duration::from_secs(6)), NetworkMode::Degraded);
-        assert_eq!(c.observe(90, now + Duration::from_secs(8)), NetworkMode::Critical);
+        assert_eq!(
+            c.observe(90, now + Duration::from_secs(2)),
+            NetworkMode::Degraded
+        );
+        assert_eq!(
+            c.observe(90, now + Duration::from_secs(4)),
+            NetworkMode::Degraded
+        );
+        assert_eq!(
+            c.observe(90, now + Duration::from_secs(6)),
+            NetworkMode::Degraded
+        );
+        assert_eq!(
+            c.observe(90, now + Duration::from_secs(8)),
+            NetworkMode::Critical
+        );
     }
 
     #[test]
@@ -1960,13 +2545,25 @@ mod tests {
         let mut c = AdaptiveController::new(Duration::from_secs(20));
         let t0 = Instant::now();
         assert_eq!(c.observe(100, t0), NetworkMode::Normal);
-        assert_eq!(c.observe(100, t0 + Duration::from_secs(1)), NetworkMode::Normal);
-        assert_eq!(c.observe(100, t0 + Duration::from_secs(2)), NetworkMode::Critical);
+        assert_eq!(
+            c.observe(100, t0 + Duration::from_secs(1)),
+            NetworkMode::Normal
+        );
+        assert_eq!(
+            c.observe(100, t0 + Duration::from_secs(2)),
+            NetworkMode::Critical
+        );
         // a lone spike must not do it
         let mut c = AdaptiveController::new(Duration::from_secs(20));
         assert_eq!(c.observe(100, t0), NetworkMode::Normal);
-        assert_eq!(c.observe(10, t0 + Duration::from_secs(1)), NetworkMode::Normal);
-        assert_eq!(c.observe(100, t0 + Duration::from_secs(2)), NetworkMode::Normal);
+        assert_eq!(
+            c.observe(10, t0 + Duration::from_secs(1)),
+            NetworkMode::Normal
+        );
+        assert_eq!(
+            c.observe(100, t0 + Duration::from_secs(2)),
+            NetworkMode::Normal
+        );
     }
 
     #[test]
@@ -1980,9 +2577,18 @@ mod tests {
     fn bandit_survives_nan_measurements() {
         let mut b = CarrierBandit::default();
         b.record(NetworkMode::Normal, "wss", true, f64::NAN, f64::NAN);
-        b.record(NetworkMode::Normal, "wss", true, f64::INFINITY, f64::NEG_INFINITY);
+        b.record(
+            NetworkMode::Normal,
+            "wss",
+            true,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
         let (reward, pulls) = b.arm_reward(NetworkMode::Normal, "wss").unwrap();
-        assert!(reward.is_finite() && (0.0..=1.0).contains(&reward), "reward poisoned: {reward}");
+        assert!(
+            reward.is_finite() && (0.0..=1.0).contains(&reward),
+            "reward poisoned: {reward}"
+        );
         assert_eq!(pulls, 2);
         b.record(NetworkMode::Normal, "tcp", true, 40.0, 0.0);
         assert!(b.select(NetworkMode::Normal, &["wss", "tcp"]).is_some());
@@ -2003,10 +2609,14 @@ mod tests {
     #[test]
     fn path_registry_is_bounded_and_ranks_healthier_path_first() {
         let mut p = PathIntelligence::default();
-        let mut bad = healthy(); bad.loss_pct = 15.0;
-        p.observe("bad", bad).unwrap(); p.observe("good", healthy()).unwrap();
+        let mut bad = healthy();
+        bad.loss_pct = 15.0;
+        p.observe("bad", bad).unwrap();
+        p.observe("good", healthy()).unwrap();
         assert_eq!(p.rank()[0].path_id, "good");
-        for i in 0..MAX_PATHS { let _ = p.observe(&format!("p{i}"), healthy()); }
+        for i in 0..MAX_PATHS {
+            let _ = p.observe(&format!("p{i}"), healthy());
+        }
         assert!(p.len() <= MAX_PATHS);
     }
 
@@ -2028,7 +2638,10 @@ mod tests {
         let g_slow = slow_path.paths["p"].ewma_goodput_kbps;
         // idle uses the normal alpha; a measured collapse is punished faster
         assert!(g_idle > 4_000.0, "idle sample demoted the path: {g_idle}");
-        assert!(g_slow < 3_000.0, "measured collapse not reacted to: {g_slow}");
+        assert!(
+            g_slow < 3_000.0,
+            "measured collapse not reacted to: {g_slow}"
+        );
     }
 
     #[test]
@@ -2047,18 +2660,33 @@ mod tests {
 
     #[test]
     fn v0151_outage_phase_depends_on_seed_but_is_deterministic() {
-        let mk = |seed| DigitalTwinConfig { random_seed: seed, outage_period_steps: 40, outage_length_steps: 6, ..Default::default() };
-        let a1 = simulate_packet_twin(healthy(), TwinScenario::IntermittentOutage, 400, mk(1)).unwrap();
-        let a2 = simulate_packet_twin(healthy(), TwinScenario::IntermittentOutage, 400, mk(1)).unwrap();
+        let mk = |seed| DigitalTwinConfig {
+            random_seed: seed,
+            outage_period_steps: 40,
+            outage_length_steps: 6,
+            ..Default::default()
+        };
+        let a1 =
+            simulate_packet_twin(healthy(), TwinScenario::IntermittentOutage, 400, mk(1)).unwrap();
+        let a2 =
+            simulate_packet_twin(healthy(), TwinScenario::IntermittentOutage, 400, mk(1)).unwrap();
         assert_eq!(a1, a2);
         let first = outage_schedule_start(&mk(1)).3;
-        assert!((2..40u64).any(|s| outage_schedule_start(&mk(s)).3 != first), "outage phase must depend on the seed");
+        assert!(
+            (2..40u64).any(|s| outage_schedule_start(&mk(s)).3 != first),
+            "outage phase must depend on the seed"
+        );
         assert!((1..40u64).all(|s| outage_schedule_start(&mk(s)).3 < 40));
     }
 
     #[test]
     fn packet_twin_builds_queue_under_throttle_and_is_deterministic() {
-        let cfg = DigitalTwinConfig { link_capacity_kbps: 2_500.0, offered_load_kbps: 2_000.0, queue_capacity_packets: 16, ..Default::default() };
+        let cfg = DigitalTwinConfig {
+            link_capacity_kbps: 2_500.0,
+            offered_load_kbps: 2_000.0,
+            queue_capacity_packets: 16,
+            ..Default::default()
+        };
         let a = simulate_packet_twin(healthy(), TwinScenario::Throttle, 200, cfg).unwrap();
         let b = simulate_packet_twin(healthy(), TwinScenario::Throttle, 200, cfg).unwrap();
         assert_eq!(a, b);
@@ -2083,10 +2711,16 @@ mod tests {
     #[test]
     fn platt_calibration_and_artifact_roundtrip() {
         let mut c = RiskCalibrator::default();
-        let examples: Vec<_> = (0..40).map(|i| CalibrationExample {
-            score: if i < 20 { 10.0 + i as f64 } else { 70.0 + (i - 20) as f64 },
-            degraded_within_horizon: i >= 20,
-        }).collect();
+        let examples: Vec<_> = (0..40)
+            .map(|i| CalibrationExample {
+                score: if i < 20 {
+                    10.0 + i as f64
+                } else {
+                    70.0 + (i - 20) as f64
+                },
+                degraded_within_horizon: i >= 20,
+            })
+            .collect();
         assert!(c.fit(&examples));
         let bytes = c.to_artifact_bytes().unwrap();
         let restored = RiskCalibrator::from_artifact_bytes(&bytes).unwrap();
@@ -2094,28 +2728,67 @@ mod tests {
         assert!(RiskCalibrator::default().probability(90.0).is_none());
         assert!(RiskCalibrator::from_artifact_bytes(&bytes[..31]).is_err());
         let metrics = restored.evaluate(&examples).unwrap();
-        assert!(metrics.brier_score.is_finite() && metrics.log_loss.is_finite() && metrics.expected_calibration_error.is_finite());
+        assert!(
+            metrics.brier_score.is_finite()
+                && metrics.log_loss.is_finite()
+                && metrics.expected_calibration_error.is_finite()
+        );
     }
 
     #[test]
     fn unified_observer_and_experiments_respect_budget() {
         let mut intelligence = NetworkIntelligence::new();
         let now = Instant::now();
-        assert!(intelligence.observe("path-a", healthy(), now).unwrap().degradation_probability.is_none());
-        let examples: Vec<_> = (0..40).map(|i| CalibrationExample {
-            score: if i < 20 { 10.0 + i as f64 } else { 70.0 + (i - 20) as f64 },
-            degraded_within_horizon: i >= 20,
-        }).collect();
+        assert!(intelligence
+            .observe("path-a", healthy(), now)
+            .unwrap()
+            .degradation_probability
+            .is_none());
+        let examples: Vec<_> = (0..40)
+            .map(|i| CalibrationExample {
+                score: if i < 20 {
+                    10.0 + i as f64
+                } else {
+                    70.0 + (i - 20) as f64
+                },
+                degraded_within_horizon: i >= 20,
+            })
+            .collect();
         assert!(intelligence.fit_calibrator(&examples));
-        assert!(intelligence.observe("path-a", healthy(), now + Duration::from_secs(1)).unwrap().degradation_probability.is_some());
+        assert!(intelligence
+            .observe("path-a", healthy(), now + Duration::from_secs(1))
+            .unwrap()
+            .degradation_probability
+            .is_some());
 
         let mut manager = AdaptiveExperimentManager::default();
         let mut budget = HardResourceBudget::new(100, 3, 16_384);
         assert_eq!(manager.next_scenario(), TwinScenario::Clean);
-        assert!(manager.run_next_scenario(healthy(), 100, DigitalTwinConfig::default(), &mut budget).is_some());
-        let base_cfg = DigitalTwinConfig { link_capacity_kbps: 500.0, offered_load_kbps: 1_500.0, queue_capacity_packets: 8, ..Default::default() };
-        let cand_cfg = DigitalTwinConfig { link_capacity_kbps: 3_000.0, offered_load_kbps: 1_500.0, queue_capacity_packets: 8, ..Default::default() };
-        let (a, b) = manager.compare_configs(healthy(), TwinScenario::Throttle, 200, base_cfg, cand_cfg, &mut budget).unwrap();
+        assert!(manager
+            .run_next_scenario(healthy(), 100, DigitalTwinConfig::default(), &mut budget)
+            .is_some());
+        let base_cfg = DigitalTwinConfig {
+            link_capacity_kbps: 500.0,
+            offered_load_kbps: 1_500.0,
+            queue_capacity_packets: 8,
+            ..Default::default()
+        };
+        let cand_cfg = DigitalTwinConfig {
+            link_capacity_kbps: 3_000.0,
+            offered_load_kbps: 1_500.0,
+            queue_capacity_packets: 8,
+            ..Default::default()
+        };
+        let (a, b) = manager
+            .compare_configs(
+                healthy(),
+                TwinScenario::Throttle,
+                200,
+                base_cfg,
+                cand_cfg,
+                &mut budget,
+            )
+            .unwrap();
         assert_eq!(a.packets_generated, b.packets_generated);
         assert!(b.goodput_kbps >= a.goodput_kbps);
         assert!(!budget.reserve_experiment());
@@ -2138,7 +2811,10 @@ mod bandit_learning_tests {
         assert_eq!(fresh[0].3, 3);
         assert!(fresh[0].2 > 0.75);
         let stale = b.table_at(1_000 + 10 * DAY);
-        assert_eq!(stale[0].3, 0, "after ten half-lives almost nothing is believed");
+        assert_eq!(
+            stale[0].3, 0,
+            "after ten half-lives almost nothing is believed"
+        );
         assert!((stale[0].2 - 0.5).abs() < 0.01);
         // a clock that goes backwards must not amplify anything
         let back = b.table_at(500);
@@ -2162,7 +2838,9 @@ mod bandit_learning_tests {
     fn damaged_state_files_are_survivable() {
         let text = "P|zz\nB|bogus|x|0.5|1|1\nB|normal||0.5|1|1\nB|normal|nan|NaN|1|1\nB|normal|inf|inf|1|1\nB|normal|y|9.0|5|1\nB|normal|short\nnonsense\n";
         let b = CarrierBandit::from_text(text);
-        let (r, n) = b.arm_reward(NetworkMode::Normal, "y").expect("the one valid line is kept");
+        let (r, n) = b
+            .arm_reward(NetworkMode::Normal, "y")
+            .expect("the one valid line is kept");
         assert_eq!(r, 1.0, "reward is clamped into 0..=1");
         assert_eq!(n, 5);
         assert!(b.arm_reward(NetworkMode::Normal, "nan").is_none());
@@ -2191,7 +2869,12 @@ mod bandit_learning_tests {
 
     #[test]
     fn network_mode_names_roundtrip() {
-        for m in [NetworkMode::Normal, NetworkMode::Watch, NetworkMode::Degraded, NetworkMode::Critical] {
+        for m in [
+            NetworkMode::Normal,
+            NetworkMode::Watch,
+            NetworkMode::Degraded,
+            NetworkMode::Critical,
+        ] {
             assert_eq!(NetworkMode::parse(m.as_str()), Some(m));
         }
         assert_eq!(NetworkMode::parse("???"), None);
@@ -2213,8 +2896,14 @@ mod bandit_learning_tests {
         let alone = build(None);
         let shared = build(Some(1_998)); // tcp failed 2 s earlier: network-wide
         let independent = build(Some(1_970)); // 30 s earlier: unrelated
-        assert!(shared > alone, "shared-fate failure must hurt less ({shared} vs {alone})");
-        assert!((independent - alone).abs() < 1e-9, "an old failure elsewhere changes nothing");
+        assert!(
+            shared > alone,
+            "shared-fate failure must hurt less ({shared} vs {alone})"
+        );
+        assert!(
+            (independent - alone).abs() < 1e-9,
+            "an old failure elsewhere changes nothing"
+        );
     }
 
     #[test]
@@ -2223,11 +2912,17 @@ mod bandit_learning_tests {
         for _ in 0..50 {
             b.record_at(NetworkMode::Normal, "udp", false, 400.0, 100.0, 5_000);
         }
-        assert_eq!(b.arm_reward(NetworkMode::Normal, "udp").unwrap().1, 1 + BANDIT_BURST_MAX as u64);
+        assert_eq!(
+            b.arm_reward(NetworkMode::Normal, "udp").unwrap().1,
+            1 + BANDIT_BURST_MAX as u64
+        );
         assert_eq!(b.total_pulls, 1 + BANDIT_BURST_MAX as u64);
         // the next second is accepted again
         b.record_at(NetworkMode::Normal, "udp", true, 40.0, 0.0, 5_001);
-        assert_eq!(b.arm_reward(NetworkMode::Normal, "udp").unwrap().1, 2 + BANDIT_BURST_MAX as u64);
+        assert_eq!(
+            b.arm_reward(NetworkMode::Normal, "udp").unwrap().1,
+            2 + BANDIT_BURST_MAX as u64
+        );
     }
 
     #[test]
@@ -2241,7 +2936,10 @@ mod bandit_learning_tests {
             b.record_at(NetworkMode::Normal, "udp", false, 0.0, 100.0, 2000 + i);
         }
         let after = b.arm_reward(NetworkMode::Normal, "udp").unwrap().0;
-        assert!(after < before * 0.35, "3 failures must sharply drop reward: {before} -> {after}");
+        assert!(
+            after < before * 0.35,
+            "3 failures must sharply drop reward: {before} -> {after}"
+        );
 
         let mut b2 = CarrierBandit::default();
         for _ in 0..10 {
@@ -2249,7 +2947,10 @@ mod bandit_learning_tests {
         }
         let pulls_before = b2.arm_reward(NetworkMode::Normal, "wss").unwrap().1;
         b2.record_at(NetworkMode::Normal, "wss", false, 400.0, 100.0, 9000);
-        assert_eq!(b2.arm_reward(NetworkMode::Normal, "wss").unwrap().1, pulls_before + 1);
+        assert_eq!(
+            b2.arm_reward(NetworkMode::Normal, "wss").unwrap().1,
+            pulls_before + 1
+        );
     }
 
     #[test]
@@ -2262,7 +2963,9 @@ mod bandit_learning_tests {
         assert_eq!(adv.recommended_morph, "quic");
 
         let mut cp = ChangePointDetector::new(5.0, 35.0);
-        for _ in 0..8 { assert!(!cp.observe(40.0)); }
+        for _ in 0..8 {
+            assert!(!cp.observe(40.0));
+        }
         assert!((0..6).any(|_| cp.observe(65.0)));
 
         let mut fg = FlowGuillotineDetector::default();
@@ -2285,17 +2988,38 @@ mod bandit_learning_tests {
     #[test]
     fn idle_samples_do_not_drag_path_goodput_and_stale_paths_decay_to_neutral() {
         let mut pi = PathIntelligence::default();
-        let busy = NetworkSample { rtt_ms: 60.0, baseline_rtt_ms: 55.0, jitter_ms: 3.0, loss_pct: 0.0, retransmit_pct: 0.0, goodput_kbps: 8000.0, connect_success_pct: 100.0 };
-        for _ in 0..6 { pi.observe("sbsx://x", busy); }
+        let busy = NetworkSample {
+            rtt_ms: 60.0,
+            baseline_rtt_ms: 55.0,
+            jitter_ms: 3.0,
+            loss_pct: 0.0,
+            retransmit_pct: 0.0,
+            goodput_kbps: 8000.0,
+            connect_success_pct: 100.0,
+        };
+        for _ in 0..6 {
+            pi.observe("sbsx://x", busy);
+        }
         let score_busy = pi.score_for("sbsx://x").unwrap().0;
-        let idle = NetworkSample { goodput_kbps: 0.0, ..busy };
-        for _ in 0..10 { pi.observe("sbsx://x", idle); }
+        let idle = NetworkSample {
+            goodput_kbps: 0.0,
+            ..busy
+        };
+        for _ in 0..10 {
+            pi.observe("sbsx://x", idle);
+        }
         let score_idle = pi.score_for("sbsx://x").unwrap().0;
-        assert!(score_idle > score_busy - 3.0, "busy {score_busy} idle {score_idle}");
+        assert!(
+            score_idle > score_busy - 3.0,
+            "busy {score_busy} idle {score_idle}"
+        );
         // Staleness: far-future ranking pulls the score toward 50.
         let later = Instant::now() + Duration::from_secs(3600);
         let stale = pi.rank_at(later)[0].score;
-        assert!((stale - 50.0).abs() < (score_idle - 50.0).abs(), "stale {stale}");
+        assert!(
+            (stale - 50.0).abs() < (score_idle - 50.0).abs(),
+            "stale {stale}"
+        );
     }
 
     #[test]
@@ -2309,8 +3033,12 @@ mod bandit_learning_tests {
             b.record_at(NetworkMode::Normal, "sbsx", true, 60.0, 0.0, t0 + i * 61);
             b.record_at(NetworkMode::Normal, "wss", false, 900.0, 90.0, t0 + i * 61);
         }
-        let (r_sbsx, n) = b.hourly_reward_at(hour, "sbsx", t0 + 700).expect("hourly sbsx");
-        let (r_wss, _) = b.hourly_reward_at(hour, "wss", t0 + 700).expect("hourly wss");
+        let (r_sbsx, n) = b
+            .hourly_reward_at(hour, "sbsx", t0 + 700)
+            .expect("hourly sbsx");
+        let (r_wss, _) = b
+            .hourly_reward_at(hour, "wss", t0 + 700)
+            .expect("hourly wss");
         assert!(n >= 5 && r_sbsx > r_wss + 0.3, "sbsx {r_sbsx} wss {r_wss}");
         let back = CarrierBandit::from_text(&b.to_text());
         assert!(back.hourly_reward_at(hour, "sbsx", t0 + 700).is_some());

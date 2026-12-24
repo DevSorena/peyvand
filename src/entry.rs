@@ -7,8 +7,8 @@ use crate::adapt::{self, Adapt, AdaptCfg, Condition, Event, Sig, Stage, Tuning};
 use crate::camo::CamoCfg;
 use crate::control::{self, ControlState};
 use crate::forward::{self, ForwardMode, ForwardProto, ForwardRegistry, ForwardSpec};
-use crate::l3::{KernelForwardRule, KernelTransparentForwarder};
 use crate::health::{self, Exits, FailureKind};
+use crate::l3::{KernelForwardRule, KernelTransparentForwarder};
 use crate::link::{self, BridgeReplayCache, Link};
 use crate::mux::{MuxCarrier, MuxOpenResult, ResumableOpenResult};
 use crate::recovery::{AdaptiveRuntime, TransportEvent};
@@ -53,8 +53,15 @@ pub const MAX_CONCURRENT_DIALS_OTHER: usize = 8;
 /// Per-member concurrent-dial cap for an `--exit` address.
 pub fn member_dial_cap(addr: &str) -> usize {
     const DATAGRAM_SCHEMES: &[&str] = &[
-        "udp://", "sbsx://", "auto://", "zalzal://", "shabnam://", "sarab://",
-        "badsaba://", "ktunnel://", "fnt://",
+        "udp://",
+        "sbsx://",
+        "auto://",
+        "zalzal://",
+        "shabnam://",
+        "sarab://",
+        "badsaba://",
+        "ktunnel://",
+        "fnt://",
     ];
     if DATAGRAM_SCHEMES.iter().any(|p| addr.starts_with(p)) {
         MAX_CONCURRENT_DIALS_DATAGRAM
@@ -65,7 +72,8 @@ pub fn member_dial_cap(addr: &str) -> usize {
 
 fn global_dial_sem() -> Arc<Semaphore> {
     static SEM: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
-    SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DIALS))).clone()
+    SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_DIALS)))
+        .clone()
 }
 
 fn member_dial_sem(addr: &str) -> Arc<Semaphore> {
@@ -328,7 +336,11 @@ impl LinkPool {
         n
     }
 
-    fn evict_expired_and_pop_for_check(&self, max_age: Duration, check_after: Duration) -> Option<Link> {
+    fn evict_expired_and_pop_for_check(
+        &self,
+        max_age: Duration,
+        check_after: Duration,
+    ) -> Option<Link> {
         let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
         let before = q.len();
         q.retain(|l| l.age() <= max_age);
@@ -442,13 +454,7 @@ impl MuxPool {
     /// Configured carrier target, shrunk to one warm carrier in idle
     /// mode (adaptive idle probing; demand snaps back to full).
     fn effective_target(&self) -> usize {
-        crate::pool::idle_targets(
-            crate::pool::idle_mode(),
-            1,
-            1,
-            self.target_carriers,
-        )
-        .1
+        crate::pool::idle_targets(crate::pool::idle_mode(), 1, 1, self.target_carriers).1
     }
 
     fn drain_excess_idle_carriers(&self, keep: usize) -> usize {
@@ -506,9 +512,13 @@ impl MuxPool {
             // Growth because of load is done in the background by `warm`: a request must never wait
             // for a brand-new carrier's handshake when a working one is already there (that made the
             // first burst of short requests several seconds slower on every carrier type).
-            let below_target = self.carriers.lock().unwrap_or_else(|e| e.into_inner()).len() < self.effective_target();
-            let carrier_degraded =
-                carrier.addr().is_some_and(crate::health::addr_is_degraded);
+            let below_target = self
+                .carriers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+                < self.effective_target();
+            let carrier_degraded = carrier.addr().is_some_and(crate::health::addr_is_degraded);
             if !carrier_degraded && (!below_target || carrier.load() < 2) {
                 return Some(carrier);
             }
@@ -653,7 +663,11 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
     });
     adapt::install(adapt.clone());
     adapt::spawn_ticker(adapt.clone(), MAX_SOCKS_CONNS);
-    let dialers = if cfg.adapt && direct_mode { cfg.pool_max.max(base_pool) } else { base_pool };
+    let dialers = if cfg.adapt && direct_mode {
+        cfg.pool_max.max(base_pool)
+    } else {
+        base_pool
+    };
     let pool = LinkPool::new(dialers);
     let exits = Exits::new(cfg.exits.clone());
     exits.set_policy(cfg.pool_policy.clone());
@@ -672,7 +686,11 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
             (false, false, false) => "tcp",
         }
     } else if cfg.require_channel_binding {
-        if cfg.mux { "bridge+cb+mux" } else { "bridge+cb" }
+        if cfg.mux {
+            "bridge+cb+mux"
+        } else {
+            "bridge+cb"
+        }
     } else if cfg.mux {
         "bridge+mux"
     } else {
@@ -770,10 +788,10 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                 };
                 let mode = if adaptive_idle {
                     crate::pool::idle_mode_decide(
-                    healthy,
-                    crate::pool::secs_since_demand(crate::util::now_unix()),
-                    crate::pool::secs_since_suspicion(crate::util::now_unix()),
-                    weak,
+                        healthy,
+                        crate::pool::secs_since_demand(crate::util::now_unix()),
+                        crate::pool::secs_since_suspicion(crate::util::now_unix()),
+                        weak,
                     )
                 } else {
                     crate::pool::IdleMode::Active
@@ -807,14 +825,19 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                 }
                 if crate::stealth::is_idle() {
                     let n = pool_sw.drain_all();
-                    let m = mux_sw.as_ref().map(|mp| mp.drain_idle_carriers()).unwrap_or(0);
+                    let m = mux_sw
+                        .as_ref()
+                        .map(|mp| mp.drain_idle_carriers())
+                        .unwrap_or(0);
                     if n > 0 || m > 0 {
                         eprintln!("[stealth] idle: closed {n} pooled link(s) and {m} idle mux carrier(s); rebuilt lazily on next request");
                     }
                     continue;
                 }
                 for _ in 0..per_sweep {
-                    let Some(mut lk) = pool_sw.evict_expired_and_pop_for_check(eff_max_age, check_after) else {
+                    let Some(mut lk) =
+                        pool_sw.evict_expired_and_pop_for_check(eff_max_age, check_after)
+                    else {
                         break;
                     };
                     if lk.ping(KEEPALIVE_TIMEOUT).await {
@@ -880,7 +903,8 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
             "[entry] accepting authenticated bridges on {addr} (hs_cap={MAX_BRIDGE_HANDSHAKES}, per_prefix={MAX_BRIDGE_HS_PER_PREFIX}, active_cap={MAX_ACTIVE_BRIDGES})"
         );
         let (cfg, pool, ctl) = (cfg.clone(), pool.clone(), ctl.clone());
-        let hs_limiter = BridgeHandshakeLimiter::new(MAX_BRIDGE_HANDSHAKES, MAX_BRIDGE_HS_PER_PREFIX);
+        let hs_limiter =
+            BridgeHandshakeLimiter::new(MAX_BRIDGE_HANDSHAKES, MAX_BRIDGE_HS_PER_PREFIX);
         let active_sem = Arc::new(Semaphore::new(MAX_ACTIVE_BRIDGES));
         let replay = Arc::new(BridgeReplayCache::new());
         tokio::spawn(async move {
@@ -917,7 +941,8 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
     if let Some(egress_bind) = cfg.egress_bridge.clone() {
         let up_socks = cfg.socks.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::rescue::serve_egress_bridge(egress_bind, up_socks, vec![]).await {
+            if let Err(e) = crate::rescue::serve_egress_bridge(egress_bind, up_socks, vec![]).await
+            {
                 eprintln!("[egress-bridge] stopped: {e}");
             }
         });
@@ -928,7 +953,11 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
             if transport::requires_carrier_secret(&cfg.exits) && cfg.camo.is_none() {
                 bail!("sbsx://, udp://, ktunnel://, wss://, fnt://, gost:// and peyvand-gost-relay-* exits require --camo-secret");
             }
-            let udp_auth_key = cfg.camo.as_ref().map(|c| c.secret.clone()).unwrap_or_default();
+            let udp_auth_key = cfg
+                .camo
+                .as_ref()
+                .map(|c| c.secret.clone())
+                .unwrap_or_default();
             Arc::new(AutoTransport {
                 camo: cfg.camo.clone(),
                 udp_auth_key,
@@ -966,9 +995,17 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                     let t0 = Instant::now();
                     // auto:// cascades through several carriers before tcp; an 8 s cap
                     // killed it before the working stage (same bug as the pool dial).
-                    let dial_budget = if addr.starts_with("auto://") { Duration::from_secs(25) } else { Duration::from_secs(8) };
+                    let dial_budget = if addr.starts_with("auto://") {
+                        Duration::from_secs(25)
+                    } else {
+                        Duration::from_secs(8)
+                    };
                     let s = timeout(dial_budget, txp.dial(&addr)).await??;
-                    let l = timeout(Duration::from_secs(8), link::initiate(s, &kcfg.key, kcfg.exit_pub_for(&addr))).await??;
+                    let l = timeout(
+                        Duration::from_secs(8),
+                        link::initiate(s, &kcfg.key, kcfg.exit_pub_for(&addr)),
+                    )
+                    .await??;
                     drop(l);
                     Ok::<Duration, anyhow::Error>(t0.elapsed())
                 }
@@ -993,12 +1030,15 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
             ));
         }
         // Startup brief so the operator sees what is running after setup.
-        eprintln!("{}", crate::live_ops::render_brief(
-            "entry",
-            Some(&exits),
-            Some(&adaptive),
-            cfg.autopilot_state.as_deref(),
-        ));
+        eprintln!(
+            "{}",
+            crate::live_ops::render_brief(
+                "entry",
+                Some(&exits),
+                Some(&adaptive),
+                cfg.autopilot_state.as_deref(),
+            )
+        );
         for idx in 0..dialers {
             let (cfg, pool, exits, tx_impl, adaptive, ctl, adapt) = (
                 cfg.clone(),
@@ -1076,9 +1116,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                             // half-open probing resumes when a cooldown
                             // expires, at most a few seconds later.
                             let wait = if msg.contains("no selectable exits") {
-                                Duration::from_millis(
-                                    crate::util::rand_range(1_500, 3_500) as u64,
-                                )
+                                Duration::from_millis(crate::util::rand_range(1_500, 3_500) as u64)
                             } else {
                                 stats::LINK_FAIL.fetch_add(1, Relaxed);
                                 stats::log_err_rl(&format!("[entry] dial: {e}"));
@@ -1195,9 +1233,9 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
         if spec.mode == ForwardMode::KernelTransparent {
             for lport in spec.listen_start..=spec.listen_end {
                 let (th, tp) = spec.target_for_listen_port(lport);
-                let tip: std::net::Ipv4Addr = th
-                    .parse()
-                    .map_err(|_| anyhow::anyhow!("kernel transparent forward requires IPv4 target (got '{th}')"))?;
+                let tip: std::net::Ipv4Addr = th.parse().map_err(|_| {
+                    anyhow::anyhow!("kernel transparent forward requires IPv4 target (got '{th}')")
+                })?;
                 kernel_rules.push(KernelForwardRule {
                     proto: spec.proto.as_str(),
                     listen_port: lport,
@@ -1447,7 +1485,12 @@ async fn dial_once(
             Ok(Err(e)) => return Err((e, Stage::Connect)),
             Err(el) => return Err((anyhow::Error::from(el), Stage::Connect)),
         };
-        match timeout(ht, link::initiate(stream, &cfg.key, cfg.exit_pub_for(&addr))).await {
+        match timeout(
+            ht,
+            link::initiate(stream, &cfg.key, cfg.exit_pub_for(&addr)),
+        )
+        .await
+        {
             Ok(Ok(l)) => Ok(l),
             Ok(Err(e)) => Err((e, Stage::Handshake)),
             Err(el) => Err((anyhow::Error::from(el), Stage::Handshake)),
@@ -1461,7 +1504,9 @@ async fn dial_once(
             let rtt = t0.elapsed();
             exits.ok(&addr, rtt);
             adaptive.record_with_path(
-                TransportEvent::ConnectOk { rtt_ms: rtt.as_millis() as u32 },
+                TransportEvent::ConnectOk {
+                    rtt_ms: rtt.as_millis() as u32,
+                },
                 stats::STREAMS_ACTIVE.load(Relaxed).max(0) as u32,
                 &addr,
             );
@@ -1478,7 +1523,9 @@ async fn dial_once(
             }
             let ev = match kind {
                 FailureKind::Timeout => TransportEvent::HandshakeTimeout,
-                FailureKind::Reset => TransportEvent::EarlyReset { bytes_transferred: 0 },
+                FailureKind::Reset => TransportEvent::EarlyReset {
+                    bytes_transferred: 0,
+                },
                 FailureKind::Other => TransportEvent::ConnectFail,
             };
             let stage_tag = match stage {
@@ -1495,7 +1542,9 @@ async fn dial_once(
             if let Some((score, obs)) = adaptive.path_score(&addr) {
                 exits.update_path_intel(&addr, score, obs);
             }
-            adapt::record_global(Event::DialFail { sig: Sig::from_error(&e, stage) });
+            adapt::record_global(Event::DialFail {
+                sig: Sig::from_error(&e, stage),
+            });
             Err(anyhow::anyhow!("exit {addr}: {e}"))
         }
     }
@@ -1525,10 +1574,15 @@ async fn dial(
 ) -> Result<Link> {
     let t = dial_tuning(cfg);
     let Some(a1) = exits.pick() else {
-        adapt::record_global(Event::DialFail { sig: Sig::CircuitOpen });
+        adapt::record_global(Event::DialFail {
+            sig: Sig::CircuitOpen,
+        });
         bail!("no selectable exits")
     };
-    let _pick1 = PickGuard { exits, addr: a1.clone() };
+    let _pick1 = PickGuard {
+        exits,
+        addr: a1.clone(),
+    };
     if t.hedge < 2 {
         return dial_once(exits, cfg, tx_impl, adaptive, a1, t).await;
     }
@@ -1536,7 +1590,10 @@ async fn dial(
     // pick_other() registered a pending slot only when it returned Some;
     // the a1-clone fallback registered nothing, so guard only a real pick.
     let _pick2 = if a2 != a1 {
-        Some(PickGuard { exits, addr: a2.clone() })
+        Some(PickGuard {
+            exits,
+            addr: a2.clone(),
+        })
     } else {
         None
     };
@@ -1574,7 +1631,13 @@ async fn accept_bridge(
     link::tune(&s);
     let auth_res = timeout(
         BRIDGE_AUTH_TIMEOUT,
-        link::auth_respond(&mut s, &cfg.key, &cfg.allowed_bridges, replay, cfg.require_channel_binding),
+        link::auth_respond(
+            &mut s,
+            &cfg.key,
+            &cfg.allowed_bridges,
+            replay,
+            cfg.require_channel_binding,
+        ),
     )
     .await;
     drop(hs_guard);
@@ -1594,9 +1657,12 @@ async fn accept_bridge(
 
     // Bridge starts Exit TCP+Camo dial only after auth_respond finishes; allow enough
     // budget for Bridge->Exit connect + Camo TLS 1.3 flight + Noise IK under lossy paths.
-    let lk = timeout(Duration::from_secs(25), link::initiate(stream, &cfg.key, &cfg.exit_pub))
-        .await??
-        .with_permit(active_permit);
+    let lk = timeout(
+        Duration::from_secs(25),
+        link::initiate(stream, &cfg.key, &cfg.exit_pub),
+    )
+    .await??
+    .with_permit(active_permit);
     if !pool.push_wait(lk, ctl).await {
         bail!("pool closed or draining");
     }
@@ -1686,7 +1752,9 @@ async fn acquire_inner(
             timeout(left, pool.pop()).await.ok()
         };
         *waited += t_get.elapsed();
-        let Some(mut lk) = got else { return Acquired::Unavailable };
+        let Some(mut lk) = got else {
+            return Acquired::Unavailable;
+        };
 
         let age = lk.age();
         // Idle mode deliberately keeps warm links up to 10x max_age
@@ -1698,7 +1766,12 @@ async fn acquire_inner(
         if lk.send(req).await.is_err() {
             dead += 1;
             adapt::record_global(Event::AcquireDead { age });
-            adaptive.record(TransportEvent::EarlyReset { bytes_transferred: 0 }, 0);
+            adaptive.record(
+                TransportEvent::EarlyReset {
+                    bytes_transferred: 0,
+                },
+                0,
+            );
             continue;
         }
         let resp_wait = deadline
@@ -1770,7 +1843,8 @@ async fn handle_socks(
                     }
                 } else {
                     let opened =
-                        match timeout(overall, mp.open_tcp(pool, cfg, direct, &adaptive, &addr)).await
+                        match timeout(overall, mp.open_tcp(pool, cfg, direct, &adaptive, &addr))
+                            .await
                         {
                             Ok(r) => r,
                             Err(_) => MuxOpenResult::CarrierDead,
@@ -1795,7 +1869,9 @@ async fn handle_socks(
             // 2. Fallback to dedicated single-stream Link
             let mut req = vec![1u8];
             req.extend_from_slice(&addr);
-            let left = overall.saturating_sub(t_open.elapsed()).max(Duration::from_secs(4));
+            let left = overall
+                .saturating_sub(t_open.elapsed())
+                .max(Duration::from_secs(4));
             match acquire_within(pool, cfg, direct, &adaptive, &req, Some(left)).await {
                 Acquired::Link(lk) => {
                     reply(&mut c, 0, None).await;
@@ -1805,14 +1881,18 @@ async fn handle_socks(
                     match &r {
                         Ok(()) => adapt::record_global(Event::LinkClean),
                         Err(e) if adapt::is_hard_tunnel_death(e) => {
-                            adapt::record_global(Event::LinkDied { age: age0 + t_pipe.elapsed() })
+                            adapt::record_global(Event::LinkDied {
+                                age: age0 + t_pipe.elapsed(),
+                            })
                         }
                         Err(_) => {}
                     }
                     r
                 }
                 Acquired::Refused => {
-                    stats::log_err_rl("[entry] SOCKS CONNECT refused by the exit (target unreachable or refused)");
+                    stats::log_err_rl(
+                        "[entry] SOCKS CONNECT refused by the exit (target unreachable or refused)",
+                    );
                     reply(&mut c, 5, None).await;
                     Ok(())
                 }
@@ -1935,7 +2015,10 @@ mod tests {
         let pool = LinkPool::new(128);
         let r1 = pool.try_reserve_dial(2).expect("first reservation");
         let r2 = pool.try_reserve_dial(2).expect("second reservation");
-        assert!(pool.try_reserve_dial(2).is_none(), "target met: park socketless");
+        assert!(
+            pool.try_reserve_dial(2).is_none(),
+            "target met: park socketless"
+        );
         drop(r1);
         let _r3 = pool.try_reserve_dial(2).expect("released slot reusable");
         drop(r2);
@@ -1957,13 +2040,21 @@ mod tests {
     #[tokio::test]
     async fn neg_bridge_handshake_prefix_flood_bounded() {
         let lim = BridgeHandshakeLimiter::new(8, 2);
-        let g1 = lim.try_acquire("2001:4860:4860:1::1".parse().unwrap()).unwrap();
-        let g2 = lim.try_acquire("2001:4860:4860:1::2".parse().unwrap()).unwrap();
-        assert!(lim.try_acquire("2001:4860:4860:1::3".parse().unwrap()).is_none());
+        let g1 = lim
+            .try_acquire("2001:4860:4860:1::1".parse().unwrap())
+            .unwrap();
+        let g2 = lim
+            .try_acquire("2001:4860:4860:1::2".parse().unwrap())
+            .unwrap();
+        assert!(lim
+            .try_acquire("2001:4860:4860:1::3".parse().unwrap())
+            .is_none());
         let g_clean = lim.try_acquire("198.51.100.5".parse().unwrap());
         assert!(g_clean.is_some());
         drop(g1);
-        assert!(lim.try_acquire("2001:4860:4860:1::4".parse().unwrap()).is_some());
+        assert!(lim
+            .try_acquire("2001:4860:4860:1::4".parse().unwrap())
+            .is_some());
         drop(g2);
     }
 
@@ -1974,7 +2065,9 @@ mod tests {
 
         let srv = tokio::spawn(async move {
             let (mut s, _) = l.accept().await.unwrap();
-            assert!(timeout(Duration::from_millis(250), socks_handshake(&mut s)).await.is_err());
+            assert!(timeout(Duration::from_millis(250), socks_handshake(&mut s))
+                .await
+                .is_err());
 
             let (mut s2, _) = l.accept().await.unwrap();
             assert!(socks_handshake(&mut s2).await.is_err());
@@ -1995,8 +2088,12 @@ mod tests {
         assert_eq!(rep, [5, 0xff]);
 
         let mut c3 = TcpStream::connect(addr).await.unwrap();
-        c3.write_all(b"GET / HTTP/1.1
-").await.unwrap();
+        c3.write_all(
+            b"GET / HTTP/1.1
+",
+        )
+        .await
+        .unwrap();
         drop(c3);
 
         srv.await.unwrap();

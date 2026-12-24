@@ -73,7 +73,12 @@ impl CovertPulse {
         if payload.len() > PULSE_MAX_PAYLOAD {
             return None;
         }
-        Some(Self { op, epoch, seq, payload })
+        Some(Self {
+            op,
+            epoch,
+            seq,
+            payload,
+        })
     }
 
     pub fn seal(&self, key: &[u8]) -> Option<Vec<u8>> {
@@ -202,7 +207,9 @@ mod tests {
     fn seal_open_under_96_bytes_and_rejects_replay_and_tamper() {
         let mut tx = PulseEngine::new();
         let mut rx = PulseEngine::new();
-        let wire = tx.emit(PulseOp::BlackoutAlert, 42, b"siphon:ready").unwrap();
+        let wire = tx
+            .emit(PulseOp::BlackoutAlert, 42, b"siphon:ready")
+            .unwrap();
         assert!(wire.len() <= 96);
 
         let decoded = rx.ingest(&wire).unwrap();
@@ -211,7 +218,9 @@ mod tests {
 
         assert!(rx.ingest(&wire).is_none());
 
-        let mut wire2 = tx.emit(PulseOp::SwitchExit, 42, b"masque://edge:443").unwrap();
+        let mut wire2 = tx
+            .emit(PulseOp::SwitchExit, 42, b"masque://edge:443")
+            .unwrap();
         wire2[PULSE_HDR_LEN] ^= 0x01;
         assert!(rx.ingest(&wire2).is_none());
     }

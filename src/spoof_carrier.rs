@@ -167,8 +167,14 @@ pub struct SpoofConfig {
 impl SpoofConfig {
     pub fn new_default(role: SpoofRole, local_public_ip: String, peer_public_ip: String) -> Self {
         let (wg_local, wg_peer) = match role {
-            SpoofRole::Local => (SPOOF_LOCAL_WG_IP.to_string(), SPOOF_REMOTE_WG_IP.to_string()),
-            SpoofRole::Remote => (SPOOF_REMOTE_WG_IP.to_string(), SPOOF_LOCAL_WG_IP.to_string()),
+            SpoofRole::Local => (
+                SPOOF_LOCAL_WG_IP.to_string(),
+                SPOOF_REMOTE_WG_IP.to_string(),
+            ),
+            SpoofRole::Remote => (
+                SPOOF_REMOTE_WG_IP.to_string(),
+                SPOOF_LOCAL_WG_IP.to_string(),
+            ),
         };
         Self {
             enabled: false,
@@ -255,13 +261,18 @@ impl SpoofConfig {
             .parse()
             .with_context(|| format!("invalid peer_public_ip '{}'", self.peer_public_ip))?;
         if !peer.is_ipv4() {
-            bail!("peer_public_ip '{}' must be IPv4 (spoof core works over IPv4 only)", self.peer_public_ip);
+            bail!(
+                "peer_public_ip '{}' must be IPv4 (spoof core works over IPv4 only)",
+                self.peer_public_ip
+            );
         }
         if self.spoof_ips.is_empty() {
             bail!("spoof_ips must contain at least one whitelisted IPv4 address");
         }
         for ip in &self.spoof_ips {
-            let parsed: IpAddr = ip.parse().with_context(|| format!("invalid spoof IP '{ip}'"))?;
+            let parsed: IpAddr = ip
+                .parse()
+                .with_context(|| format!("invalid spoof IP '{ip}'"))?;
             if !parsed.is_ipv4() {
                 bail!("spoof source IP '{ip}' must be IPv4");
             }
@@ -291,7 +302,10 @@ impl SpoofConfig {
     pub fn pubkey_from_priv(priv_b64: &str) -> Result<String> {
         let raw = hjson::b64_decode(priv_b64.trim())?;
         if raw.len() != 32 {
-            bail!("WireGuard private key must decode to 32 bytes (got {})", raw.len());
+            bail!(
+                "WireGuard private key must decode to 32 bytes (got {})",
+                raw.len()
+            );
         }
         let mut sk = [0u8; 32];
         sk.copy_from_slice(&raw);
@@ -494,7 +508,11 @@ table inet {t} {{\n\
             {
                 bail!("spf1_ bundle has invalid WireGuard addresses");
             }
-            if hjson::b64_decode(&iran_wg_pub).map(|v| v.len()).unwrap_or(0) != 32 {
+            if hjson::b64_decode(&iran_wg_pub)
+                .map(|v| v.len())
+                .unwrap_or(0)
+                != 32
+            {
                 bail!("spf1_ bundle has invalid iran_wg_pub");
             }
             let foreign_pub = Self::pubkey_from_priv(&foreign_wg_priv)?;
@@ -522,9 +540,18 @@ table inet {t} {{\n\
             let mut s = prev.clone();
             s.role = SpoofRole::Remote;
             s.peer_public_ip = m.get("ip").cloned().context("missing ip")?;
-            s.listen_port = m.get("lp").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_SPOOF_PORT);
-            s.recv_port = m.get("rp").and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_RECV_PORT);
-            s.spoof_port = m.get("sp").and_then(|v| v.parse().ok()).unwrap_or(s.listen_port);
+            s.listen_port = m
+                .get("lp")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_SPOOF_PORT);
+            s.recv_port = m
+                .get("rp")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(DEFAULT_RECV_PORT);
+            s.spoof_port = m
+                .get("sp")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(s.listen_port);
             if let Some(st) = m.get("st") {
                 s.send_transport = SpoofTransport::parse(st)?;
             }
@@ -701,7 +728,10 @@ table inet {t} {{\n\
     }
 
     pub fn save_state(&self, paths: &SpoofPaths) -> Result<()> {
-        hjson::write_atomic(&paths.state_path(), self.to_json().to_string_pretty().as_bytes())
+        hjson::write_atomic(
+            &paths.state_path(),
+            self.to_json().to_string_pretty().as_bytes(),
+        )
     }
 }
 
@@ -718,7 +748,10 @@ pub struct SpoofHealth {
 /// Uses `sysrun` (respects `dry-run` mode cleanly for tests and `--plan`).
 pub fn apply_spoof(cfg: &SpoofConfig, paths: &SpoofPaths, use_native_core: bool) -> Result<String> {
     cfg.ready()?;
-    if !use_native_core && !sysrun::is_dry_run() && !std::path::Path::new(&paths.spoof_bin).is_file() {
+    if !use_native_core
+        && !sysrun::is_dry_run()
+        && !std::path::Path::new(&paths.spoof_bin).is_file()
+    {
         bail!(
             "spoof binary '{}' not installed (pass --native to run Peyvand's built-in raw-socket core)",
             paths.spoof_bin
@@ -789,7 +822,13 @@ pub fn stop_spoof() -> Result<()> {
     let wg_unit = format!("wg-quick@{SPOOF_IFACE}");
     let _ = sysrun::run(&crate::v!["systemctl", "disable", "--now", &wg_unit]);
     let _ = sysrun::run(&crate::v!["systemctl", "disable", "--now", SPOOF_CORE_SVC]);
-    let _ = sysrun::run(&crate::v!["nft", "delete", "table", "inet", SPOOF_NFT_TABLE]);
+    let _ = sysrun::run(&crate::v![
+        "nft",
+        "delete",
+        "table",
+        "inet",
+        SPOOF_NFT_TABLE
+    ]);
     Ok(())
 }
 
@@ -799,8 +838,16 @@ pub fn open_spoof_firewall(cfg: &SpoofConfig) {
         return;
     }
     if cfg.role == SpoofRole::Remote && cfg.listen_port > 0 {
-        let _ = sysrun::run(&crate::v!["ufw", "allow", format!("{}/tcp", cfg.listen_port)]);
-        let _ = sysrun::run(&crate::v!["ufw", "allow", format!("{}/udp", cfg.listen_port)]);
+        let _ = sysrun::run(&crate::v![
+            "ufw",
+            "allow",
+            format!("{}/tcp", cfg.listen_port)
+        ]);
+        let _ = sysrun::run(&crate::v![
+            "ufw",
+            "allow",
+            format!("{}/udp", cfg.listen_port)
+        ]);
         let _ = sysrun::run(&crate::v!["ufw", "allow", "in", "on", SPOOF_IFACE]);
     }
     if cfg.role == SpoofRole::Local {
@@ -809,7 +856,14 @@ pub fn open_spoof_firewall(cfg: &SpoofConfig) {
             let _ = sysrun::run(&crate::v!["ufw", "allow", format!("{}/udp", cfg.recv_port)]);
         }
         if cfg.forwarding() {
-            let _ = sysrun::run(&crate::v!["ufw", "route", "allow", "out", "on", SPOOF_IFACE]);
+            let _ = sysrun::run(&crate::v![
+                "ufw",
+                "route",
+                "allow",
+                "out",
+                "on",
+                SPOOF_IFACE
+            ]);
             let _ = sysrun::run(&crate::v!["ufw", "route", "allow", "in", "on", SPOOF_IFACE]);
         }
     }
@@ -860,8 +914,14 @@ pub fn parse_port_spec(spec: &str) -> Result<Vec<u16>> {
             continue;
         }
         if let Some((a, b)) = t.split_once('-') {
-            let lo: u16 = a.trim().parse().with_context(|| format!("bad port range '{t}'"))?;
-            let hi: u16 = b.trim().parse().with_context(|| format!("bad port range '{t}'"))?;
+            let lo: u16 = a
+                .trim()
+                .parse()
+                .with_context(|| format!("bad port range '{t}'"))?;
+            let hi: u16 = b
+                .trim()
+                .parse()
+                .with_context(|| format!("bad port range '{t}'"))?;
             if lo == 0 || hi < lo || (hi - lo) > 2000 {
                 bail!("invalid port range '{t}'");
             }
@@ -996,7 +1056,10 @@ pub fn parse_spoof_tester_output(out: &str) -> Vec<SpoofTesterResult> {
     res
 }
 
-pub fn run_spoof_tester(req: SpoofTesterRequest, paths: &SpoofPaths) -> Result<Vec<SpoofTesterResult>> {
+pub fn run_spoof_tester(
+    req: SpoofTesterRequest,
+    paths: &SpoofPaths,
+) -> Result<Vec<SpoofTesterResult>> {
     let req = req.normalize();
     let src_file = format!("{}/tester-sources.txt", paths.spoof_dir);
     let mut body = req.sources.join("\n");
@@ -1140,7 +1203,11 @@ pub fn build_spoof_ipv4_packet(
 }
 
 /// Extracts payload from a received raw IPv4 packet matching expected transport & destination port.
-pub fn parse_spoof_ipv4_packet(pkt: &[u8], expected_transport: SpoofTransport, expected_dst_port: u16) -> Option<&[u8]> {
+pub fn parse_spoof_ipv4_packet(
+    pkt: &[u8],
+    expected_transport: SpoofTransport,
+    expected_dst_port: u16,
+) -> Option<&[u8]> {
     if pkt.len() < 20 || (pkt[0] >> 4) != 4 {
         return None;
     }
@@ -1264,10 +1331,14 @@ impl RawSpoofEngine {
                 self.cfg.listen_port,
             ),
         };
-        let udp = Arc::new(UdpSocket::bind(&local_bind).await.context("bind local WG UDP pipe")?);
-        let last_wg_client: Arc<std::sync::Mutex<Option<SocketAddr>>> = Arc::new(std::sync::Mutex::new(
-            wg_target.and_then(|s| s.parse().ok()),
-        ));
+        let udp = Arc::new(
+            UdpSocket::bind(&local_bind)
+                .await
+                .context("bind local WG UDP pipe")?,
+        );
+        let last_wg_client: Arc<std::sync::Mutex<Option<SocketAddr>>> = Arc::new(
+            std::sync::Mutex::new(wg_target.and_then(|s| s.parse().ok())),
+        );
 
         let dst_port = match self.cfg.role {
             SpoofRole::Local => self.cfg.listen_port,
@@ -1286,7 +1357,9 @@ impl RawSpoofEngine {
             while !stop_rx.load(Ordering::Relaxed) {
                 match (&raw_rx).read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        if let Some(payload) = parse_spoof_ipv4_packet(&buf[..n], expected_tr, recv_port) {
+                        if let Some(payload) =
+                            parse_spoof_ipv4_packet(&buf[..n], expected_tr, recv_port)
+                        {
                             let target = *last_rx.lock().unwrap_or_else(|e| e.into_inner());
                             if let Some(addr) = target {
                                 let _ = rt.block_on(udp_rx.send_to(payload, addr));
@@ -1494,7 +1567,9 @@ mod tests {
 
     #[test]
     fn x25519_matches_rfc7748_vector() {
-        let sk = crate::util::unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a").unwrap();
+        let sk =
+            crate::util::unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+                .unwrap();
         let mut sk_arr = [0u8; 32];
         sk_arr.copy_from_slice(&sk);
         let pk = x25519_public_from_private(&sk_arr);
@@ -1510,7 +1585,11 @@ mod tests {
         assert_eq!(inet_checksum(&hdr), 0xb861);
 
         let payload = b"wg-encrypted-frame-payload";
-        for tr in [SpoofTransport::Udp, SpoofTransport::Tcp, SpoofTransport::Icmp] {
+        for tr in [
+            SpoofTransport::Udp,
+            SpoofTransport::Tcp,
+            SpoofTransport::Icmp,
+        ] {
             let pkt = build_spoof_ipv4_packet(
                 Ipv4Addr::new(1, 1, 1, 1),
                 Ipv4Addr::new(203, 0, 113, 20),
@@ -1575,7 +1654,11 @@ mod tests {
 
         sysrun::set_dry_run(true);
         let _ = sysrun::take_log();
-        let mut cfg = SpoofConfig::new_default(SpoofRole::Local, "198.51.100.1".into(), "203.0.113.2".into());
+        let mut cfg = SpoofConfig::new_default(
+            SpoofRole::Local,
+            "198.51.100.1".into(),
+            "203.0.113.2".into(),
+        );
         cfg.spoof_ips = vec!["1.1.1.1".into()];
         cfg.forward_ports = vec![443];
         let _ = cfg.make_peyvand_bundle().unwrap();
@@ -1584,8 +1667,12 @@ mod tests {
         assert!(msg.contains("Spoof tunnel is up"));
         stop_spoof().unwrap();
         let log = sysrun::take_log();
-        assert!(log.iter().any(|l| l.contains("systemctl restart spoof-core")));
-        assert!(log.iter().any(|l| l.contains("systemctl restart wg-quick@wg-spoof")));
+        assert!(log
+            .iter()
+            .any(|l| l.contains("systemctl restart spoof-core")));
+        assert!(log
+            .iter()
+            .any(|l| l.contains("systemctl restart wg-quick@wg-spoof")));
         sysrun::set_dry_run(false);
     }
 }

@@ -35,7 +35,13 @@ pub struct FleetAdvisory {
 }
 
 impl FleetAdvisory {
-    fn encode_body(ts_unix: u64, loss_per_mille: u16, rtt_ms: u16, severity: u8, carrier: &str) -> [u8; BODY_LEN] {
+    fn encode_body(
+        ts_unix: u64,
+        loss_per_mille: u16,
+        rtt_ms: u16,
+        severity: u8,
+        carrier: &str,
+    ) -> [u8; BODY_LEN] {
         let mut body = [0u8; BODY_LEN];
         body[0..4].copy_from_slice(ORACLE_MAGIC);
         body[4..12].copy_from_slice(&ts_unix.to_be_bytes());
@@ -76,7 +82,9 @@ impl FleetAdvisory {
         if !ed25519::verify(trusted_pub, body, &sig) {
             return None;
         }
-        let ts_unix = u64::from_be_bytes([body[4], body[5], body[6], body[7], body[8], body[9], body[10], body[11]]);
+        let ts_unix = u64::from_be_bytes([
+            body[4], body[5], body[6], body[7], body[8], body[9], body[10], body[11],
+        ]);
         if ts_unix > now_unix.saturating_add(ORACLE_MAX_FUTURE_SKEW_SECS) {
             return None;
         }
@@ -87,7 +95,10 @@ impl FleetAdvisory {
         let rtt_ms = u16::from_be_bytes([body[14], body[15]]);
         let severity = body[16].min(100);
         let raw_c = &body[17..BODY_LEN];
-        let end = raw_c.iter().position(|&b| b == 0).unwrap_or(CARRIER_FIELD_LEN);
+        let end = raw_c
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(CARRIER_FIELD_LEN);
         let carrier = std::str::from_utf8(&raw_c[..end]).ok()?.trim().to_string();
         if carrier.is_empty() {
             return None;
@@ -170,7 +181,13 @@ impl FleetPathOracle {
     }
 
     /// Returns `true` when at least `quorum` distinct trusted nodes report severity >= `min_severity`.
-    pub fn is_carrier_under_attack(&self, carrier: &str, quorum: usize, min_severity: f64, now_unix: u64) -> bool {
+    pub fn is_carrier_under_attack(
+        &self,
+        carrier: &str,
+        quorum: usize,
+        min_severity: f64,
+        now_unix: u64,
+    ) -> bool {
         let (n, mean_sev, _) = self.carrier_threat(carrier, now_unix);
         n >= quorum.max(1) && mean_sev >= min_severity
     }
@@ -216,8 +233,7 @@ impl ActiveProbeMimic {
         }
         // Attribute: ERROR-CODE (0x0009), len=15 ("Bad Request"), padded to 16 bytes
         let attr: [u8; 20] = [
-            0x00, 0x09, 0x00, 0x0F,
-            0x00, 0x00, 0x04, 0x00, // class 4, number 00 => 400
+            0x00, 0x09, 0x00, 0x0F, 0x00, 0x00, 0x04, 0x00, // class 4, number 00 => 400
             b'B', b'a', b'd', b' ', b'R', b'e', b'q', b'u', b'e', b's', b't', 0x00,
         ];
         let mut out = Vec::with_capacity(40);
@@ -246,7 +262,8 @@ mod tests {
         let w1 = FleetAdvisory::sign_wire(&s1, now - 5, 420, 310, 88, "udp");
         let w2 = FleetAdvisory::sign_wire(&s2, now - 2, 510, 380, 92, "udp");
         let w_rogue = FleetAdvisory::sign_wire(&rogue_s, now, 999, 999, 100, "baran");
-        let w_stale = FleetAdvisory::sign_wire(&s1, now - ORACLE_TTL_SECS - 10, 500, 200, 90, "wss");
+        let w_stale =
+            FleetAdvisory::sign_wire(&s1, now - ORACLE_TTL_SECS - 10, 500, 200, 90, "wss");
 
         assert!(oracle.ingest_wire(&w1, now).is_some());
         assert!(!oracle.is_carrier_under_attack("udp", 2, 80.0, now));
@@ -264,7 +281,9 @@ mod tests {
 
     #[test]
     fn active_probe_mimic_crafts_valid_quic_and_stun_decoys() {
-        let quic_probe = [0xC0u8, 0x00, 0x00, 0x00, 0x01, 4, 1, 2, 3, 4, 3, 9, 8, 7, 0, 0];
+        let quic_probe = [
+            0xC0u8, 0x00, 0x00, 0x00, 0x01, 4, 1, 2, 3, 4, 3, 9, 8, 7, 0, 0,
+        ];
         let vn = ActiveProbeMimic::quic_version_negotiation(&quic_probe).expect("vn");
         assert_eq!(&vn[1..5], &[0, 0, 0, 0]);
         assert_eq!(&vn[6..9], &[9, 8, 7]); // swapped SCID -> DCID

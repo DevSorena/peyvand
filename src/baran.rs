@@ -254,7 +254,11 @@ impl Decoder {
 
     pub fn push(&mut self, seq: u32, symbol: &[u8]) -> Result<Push> {
         if symbol.len() != self.sym_len {
-            bail!("symbol length {} != generation symbol length {}", symbol.len(), self.sym_len);
+            bail!(
+                "symbol length {} != generation symbol length {}",
+                symbol.len(),
+                self.sym_len
+            );
         }
         if self.is_complete() {
             return Ok(Push::Redundant);
@@ -298,7 +302,11 @@ impl Decoder {
             }
             self.rows[p] = Some(Row { mask, data });
             self.rank += 1;
-            return Ok(if self.is_complete() { Push::Complete } else { Push::Innovative });
+            return Ok(if self.is_complete() {
+                Push::Complete
+            } else {
+                Push::Innovative
+            });
         }
     }
 
@@ -365,8 +373,16 @@ fn binom_tail_ge(n: usize, s: f64, need: usize) -> f64 {
 /// are, with probability `1 - 2^-extra` for `extra` rows beyond `k`).
 pub fn packets_to_send(k: usize, loss: f64, confidence: f64) -> usize {
     let k = k.clamp(1, MAX_K);
-    let loss = if loss.is_finite() { loss.clamp(0.0, 0.95) } else { 0.95 };
-    let conf = if confidence.is_finite() { confidence.clamp(0.5, 0.9999) } else { 0.99 };
+    let loss = if loss.is_finite() {
+        loss.clamp(0.0, 0.95)
+    } else {
+        0.95
+    };
+    let conf = if confidence.is_finite() {
+        confidence.clamp(0.5, 0.9999)
+    } else {
+        0.99
+    };
     let c = conf.sqrt();
     let extra = (-(1.0 - c).log2()).ceil().max(1.0) as usize;
     let need = k + extra;
@@ -426,7 +442,10 @@ pub struct PacketMeta {
 }
 
 fn xor_keystream(keys: &BaranKeys, salt: &[u8; SALT_LEN], gen_id: u32, seq: u32, buf: &mut [u8]) {
-    let seed = hmac(&keys.enc, &[salt, &gen_id.to_be_bytes(), &seq.to_be_bytes()]);
+    let seed = hmac(
+        &keys.enc,
+        &[salt, &gen_id.to_be_bytes(), &seq.to_be_bytes()],
+    );
     for (ctr, chunk) in buf.chunks_mut(32).enumerate() {
         let mut h = Sha256::new();
         h.update(seed);
@@ -529,7 +548,10 @@ pub fn open(keys: &BaranKeys, raw: &[u8]) -> Option<(PacketMeta, Vec<u8>)> {
 
 /// `(sent_estimate, received)` for one path, saturated to 16 bits.
 pub fn ack_entry(sent: u32, received: u32) -> (u16, u16) {
-    (sent.min(u16::MAX as u32) as u16, received.min(u16::MAX as u32) as u16)
+    (
+        sent.min(u16::MAX as u32) as u16,
+        received.min(u16::MAX as u32) as u16,
+    )
 }
 
 pub fn encode_ack(paths: &[(u16, u16)]) -> Vec<u8> {
@@ -654,7 +676,9 @@ impl Sprayer {
 
     /// Feedback for one path: of `sent` packets the receiver saw `received`.
     pub fn report_window(&mut self, i: usize, sent: u32, received: u32, now: Instant) {
-        let Some(p) = self.paths.get_mut(i) else { return };
+        let Some(p) = self.paths.get_mut(i) else {
+            return;
+        };
         if sent == 0 {
             return;
         }
@@ -704,7 +728,11 @@ impl Sprayer {
         if eligible_count == 0 {
             return (0..self.paths.len()).min_by_key(|&i| self.paths[i].quarantined_until);
         }
-        let base_rtt = if base_rtt.is_finite() { base_rtt.max(1.0) } else { 60.0 };
+        let base_rtt = if base_rtt.is_finite() {
+            base_rtt.max(1.0)
+        } else {
+            60.0
+        };
         let weight = |p: &PathState| -> f64 {
             let delivery = ((1.0 - p.loss).max(0.0)).powi(2);
             let rtt_factor = (base_rtt / p.rtt_ms.max(base_rtt)).clamp(0.25, 1.0);
@@ -752,7 +780,11 @@ impl PathReplayGuard {
         let d = seq_diff(path_seq, self.highest);
         if d > 0 {
             let shift = d as u32;
-            self.bitmap = if shift >= 64 { 1 } else { (self.bitmap << shift) | 1 };
+            self.bitmap = if shift >= 64 {
+                1
+            } else {
+                (self.bitmap << shift) | 1
+            };
             self.highest = path_seq;
             true
         } else {
@@ -802,7 +834,9 @@ impl AdaptiveRainController {
 
     pub fn record_push(&mut self, outcome: Push) {
         match outcome {
-            Push::Innovative | Push::Complete => self.innovative = self.innovative.saturating_add(1),
+            Push::Innovative | Push::Complete => {
+                self.innovative = self.innovative.saturating_add(1)
+            }
             Push::Redundant => self.redundant = self.redundant.saturating_add(1),
         }
     }
@@ -821,14 +855,19 @@ impl AdaptiveRainController {
         k: usize,
         est_loss: f64,
     ) -> (usize, bool) {
-        let open_loop = matches!(mode, crate::intelligence::NetworkMode::Critical) || self.ack_timeouts >= 3;
+        let open_loop =
+            matches!(mode, crate::intelligence::NetworkMode::Critical) || self.ack_timeouts >= 3;
         let (conf, floor) = match mode {
             crate::intelligence::NetworkMode::Normal => (0.95, 0.0),
             crate::intelligence::NetworkMode::Watch => (0.975, 0.08),
             crate::intelligence::NetworkMode::Degraded => (0.99, 0.18),
             crate::intelligence::NetworkMode::Critical => (0.999, 0.45),
         };
-        let loss = if est_loss.is_finite() { est_loss.clamp(floor, 0.92) } else { 0.50 };
+        let loss = if est_loss.is_finite() {
+            est_loss.clamp(floor, 0.92)
+        } else {
+            0.50
+        };
         (packets_to_send(k, loss, conf).min(MAX_SEND), open_loop)
     }
 
@@ -911,7 +950,11 @@ impl SeqLossMeter {
         let d = seq_diff(seq, self.highest);
         if d > 0 {
             let shift = d as u32;
-            self.bitmap = if shift >= 64 { 1 } else { (self.bitmap << shift) | 1 };
+            self.bitmap = if shift >= 64 {
+                1
+            } else {
+                (self.bitmap << shift) | 1
+            };
             self.highest = seq;
             self.window_received += 1;
         } else {
@@ -971,17 +1014,23 @@ impl ShapeProfile {
         if bins.is_empty() || bins.iter().any(|&(l, w)| l < lo || l > 1500 || w == 0) {
             return None;
         }
-        Some(Self { bins: bins.to_vec() })
+        Some(Self {
+            bins: bins.to_vec(),
+        })
     }
 
     /// Mostly full-size packets with a tail of small ones (bulk HTTPS/QUIC download).
     pub fn bulk_https() -> Self {
-        Self { bins: vec![(1252, 70), (1100, 15), (540, 8), (140, 7)] }
+        Self {
+            bins: vec![(1252, 70), (1100, 15), (540, 8), (140, 7)],
+        }
     }
 
     /// Small, regular packets (VoIP-like).
     pub fn voip() -> Self {
-        Self { bins: vec![(120, 35), (172, 45), (214, 20)] }
+        Self {
+            bins: vec![(120, 35), (172, 45), (214, 20)],
+        }
     }
 
     /// Draws a wire length from the profile using the random value `r`.
@@ -1003,12 +1052,16 @@ impl ShapeProfile {
 
 /// Symbol length that makes a packet `wire_len` bytes long (before padding).
 pub fn symbol_len_for_wire(wire_len: usize) -> usize {
-    wire_len.saturating_sub(WIRE_OVERHEAD).clamp(MIN_SYMBOL, MAX_SYMBOL)
+    wire_len
+        .saturating_sub(WIRE_OVERHEAD)
+        .clamp(MIN_SYMBOL, MAX_SYMBOL)
 }
 
 /// Padding that brings a packet with `sym_len` bytes of symbol up to `wire_len` (capped).
 pub fn pad_for_wire(wire_len: usize, sym_len: usize) -> usize {
-    wire_len.saturating_sub(WIRE_OVERHEAD + sym_len).min(MAX_PAD)
+    wire_len
+        .saturating_sub(WIRE_OVERHEAD + sym_len)
+        .min(MAX_PAD)
 }
 
 #[cfg(test)]
@@ -1027,7 +1080,14 @@ mod tests {
     #[test]
     fn packets_round_trip_and_reject_tampering() {
         let k = keys();
-        let meta = PacketMeta { gen_id: 7, seq: 3, data_len: 500, sym_len: 100, path_seq: 9, flags: 0 };
+        let meta = PacketMeta {
+            gen_id: 7,
+            seq: 3,
+            data_len: 500,
+            sym_len: 100,
+            path_seq: 9,
+            flags: 0,
+        };
         let sym = data(100, 1);
         let raw = seal(&k, &meta, &sym, 40);
         assert_eq!(raw.len(), WIRE_OVERHEAD + 100 + 40);
@@ -1049,26 +1109,65 @@ mod tests {
     #[test]
     fn wire_has_no_static_bytes() {
         let k = keys();
-        let meta = PacketMeta { gen_id: 1, seq: 0, data_len: 100, sym_len: 100, path_seq: 0, flags: 0 };
+        let meta = PacketMeta {
+            gen_id: 1,
+            seq: 0,
+            data_len: 100,
+            sym_len: 100,
+            path_seq: 0,
+            flags: 0,
+        };
         let sym = data(100, 2);
         let a = seal(&k, &meta, &sym, 0);
         let b = seal(&k, &meta, &sym, 0);
         assert_ne!(a[..SALT_LEN], b[..SALT_LEN], "salts must differ");
         let same = a.iter().zip(b.iter()).filter(|(x, y)| x == y).count();
-        assert!(same < a.len() / 4, "two seals of one packet share {same} of {} bytes", a.len());
+        assert!(
+            same < a.len() / 4,
+            "two seals of one packet share {same} of {} bytes",
+            a.len()
+        );
     }
 
     #[test]
     fn open_validates_geometry_even_with_a_valid_tag() {
         // A peer holding the key can still send nonsense: the receiver must not trust the sizes.
         let k = keys();
-        let bad_sym = PacketMeta { gen_id: 1, seq: 0, data_len: 100, sym_len: 10, path_seq: 0, flags: 0 };
+        let bad_sym = PacketMeta {
+            gen_id: 1,
+            seq: 0,
+            data_len: 100,
+            sym_len: 10,
+            path_seq: 0,
+            flags: 0,
+        };
         assert!(open(&k, &seal(&k, &bad_sym, &data(10, 3), 0)).is_none());
-        let bad_len = PacketMeta { gen_id: 1, seq: 0, data_len: 0, sym_len: 100, path_seq: 0, flags: 0 };
+        let bad_len = PacketMeta {
+            gen_id: 1,
+            seq: 0,
+            data_len: 0,
+            sym_len: 100,
+            path_seq: 0,
+            flags: 0,
+        };
         assert!(open(&k, &seal(&k, &bad_len, &data(100, 3), 0)).is_none());
-        let huge = PacketMeta { gen_id: 1, seq: 0, data_len: u32::MAX, sym_len: 100, path_seq: 0, flags: 0 };
+        let huge = PacketMeta {
+            gen_id: 1,
+            seq: 0,
+            data_len: u32::MAX,
+            sym_len: 100,
+            path_seq: 0,
+            flags: 0,
+        };
         assert!(open(&k, &seal(&k, &huge, &data(100, 3), 0)).is_none());
-        let ack_with_data = PacketMeta { gen_id: 1, seq: 0, data_len: 5, sym_len: 9, path_seq: 0, flags: FLAG_ACK };
+        let ack_with_data = PacketMeta {
+            gen_id: 1,
+            seq: 0,
+            data_len: 5,
+            sym_len: 9,
+            path_seq: 0,
+            flags: FLAG_ACK,
+        };
         assert!(open(&k, &seal(&k, &ack_with_data, &data(9, 3), 0)).is_none());
     }
 
@@ -1080,7 +1179,14 @@ mod tests {
         let mut dec = Decoder::new(1, d.len(), 100).unwrap();
         for seq in 0..50u32 {
             let r = dec.push(seq, &e.symbol(seq)).unwrap();
-            assert_eq!(r, if seq == 49 { Push::Complete } else { Push::Innovative });
+            assert_eq!(
+                r,
+                if seq == 49 {
+                    Push::Complete
+                } else {
+                    Push::Innovative
+                }
+            );
         }
         assert_eq!(dec.finish().unwrap(), d);
     }
@@ -1097,7 +1203,10 @@ mod tests {
             dec.push(seq, &e.symbol(seq)).unwrap();
             seq += 1;
             pushed += 1;
-            assert!(pushed < e.k() + 40, "rank must fill after a few extra packets");
+            assert!(
+                pushed < e.k() + 40,
+                "rank must fill after a few extra packets"
+            );
         }
         assert_eq!(dec.finish().unwrap(), d);
     }
@@ -1133,12 +1242,18 @@ mod tests {
     #[test]
     fn planner_matches_the_loss_and_stays_bounded() {
         let clean = packets_to_send(32, 0.0, 0.99);
-        assert!(clean > 32 && clean <= 32 + 10, "lossless needs only a few spare rows: {clean}");
+        assert!(
+            clean > 32 && clean <= 32 + 10,
+            "lossless needs only a few spare rows: {clean}"
+        );
         let mut last = clean;
         for loss in [0.1, 0.3, 0.5, 0.7] {
             let n = packets_to_send(32, loss, 0.99);
             assert!(n >= last, "more loss must never mean fewer packets");
-            assert!(n as f64 >= 32.0 / (1.0 - loss), "cannot beat the Shannon bound");
+            assert!(
+                n as f64 >= 32.0 / (1.0 - loss),
+                "cannot beat the Shannon bound"
+            );
             last = n;
         }
         assert_eq!(packets_to_send(64, 0.95, 0.9999), MAX_SEND);
@@ -1166,7 +1281,10 @@ mod tests {
                 ok += 1;
             }
         }
-        assert!(ok >= 190, "only {ok}/200 generations decoded with a 0.99 plan");
+        assert!(
+            ok >= 190,
+            "only {ok}/200 generations decoded with a 0.99 plan"
+        );
     }
 
     #[test]
@@ -1179,7 +1297,14 @@ mod tests {
         assert!(decode_ack(&[2, 0, 0, 0, 0]).is_none()); // claims 2 paths, carries 1
         assert!(decode_ack(&[17]).is_none()); // more than MAX_ACK_PATHS
         let k = keys();
-        let meta = PacketMeta { gen_id: 4, seq: 1, data_len: 0, sym_len: enc.len() as u16, path_seq: 0, flags: FLAG_ACK | FLAG_DONE };
+        let meta = PacketMeta {
+            gen_id: 4,
+            seq: 1,
+            data_len: 0,
+            sym_len: enc.len() as u16,
+            path_seq: 0,
+            flags: FLAG_ACK | FLAG_DONE,
+        };
         let (m, body) = open(&k, &seal(&k, &meta, &enc, 12)).expect("ack frame");
         assert!(m.flags & FLAG_DONE != 0);
         assert_eq!(decode_ack(&body).unwrap(), dec);
@@ -1193,9 +1318,15 @@ mod tests {
             s.report_window(1, 100, 50, t0); // path 1 loses about half
         }
         s.report_window(2, 10, 0, t0);
-        assert!(!s.is_quarantined(2, t0), "10 silent packets are not enough yet");
+        assert!(
+            !s.is_quarantined(2, t0),
+            "10 silent packets are not enough yet"
+        );
         s.report_window(2, 10, 0, t0);
-        assert!(s.is_quarantined(2, t0), "20 silent packets in a row must quarantine");
+        assert!(
+            s.is_quarantined(2, t0),
+            "20 silent packets in a row must quarantine"
+        );
         assert!(!s.is_quarantined(2, t0 + Duration::from_secs(6)));
 
         let mut count = [0u32; 3];
@@ -1203,7 +1334,10 @@ mod tests {
             count[s.pick(t0).unwrap()] += 1;
         }
         assert_eq!(count[2], 0, "quarantined path must get nothing");
-        assert!(count[0] > 2 * count[1], "clean path should clearly out-carry the lossy one: {count:?}");
+        assert!(
+            count[0] > 2 * count[1],
+            "clean path should clearly out-carry the lossy one: {count:?}"
+        );
         assert!(count[1] > 0, "the lossy path still carries something");
 
         // after the quarantine the path is probed again, at a neutral estimate
@@ -1225,7 +1359,10 @@ mod tests {
         s.report_window(0, 20, 0, t0);
         s.report_window(1, 20, 0, t0);
         assert!(s.is_quarantined(0, t0) && s.is_quarantined(1, t0));
-        assert!(s.pick(t0).is_some(), "with every path down it must still pick one");
+        assert!(
+            s.pick(t0).is_some(),
+            "with every path down it must still pick one"
+        );
         s.report_window(9, 5, 5, t0); // unknown path: ignored, no panic
     }
 
@@ -1263,11 +1400,16 @@ mod tests {
             *hist.entry(p.sample_wire_len(r.next_u64())).or_insert(0u32) += 1;
         }
         assert_eq!(hist.len(), 3);
-        assert!(hist[&172] > hist[&120] && hist[&120] > hist[&214], "{hist:?}");
+        assert!(
+            hist[&172] > hist[&120] && hist[&120] > hist[&214],
+            "{hist:?}"
+        );
         for len in [120usize, 172, 214, 1252, 1100, 540, 140] {
             let sym = symbol_len_for_wire(len);
             assert!((MIN_SYMBOL..=MAX_SYMBOL).contains(&sym));
-            assert!(WIRE_OVERHEAD + sym + pad_for_wire(len, sym) >= len.min(WIRE_OVERHEAD + MAX_SYMBOL));
+            assert!(
+                WIRE_OVERHEAD + sym + pad_for_wire(len, sym) >= len.min(WIRE_OVERHEAD + MAX_SYMBOL)
+            );
         }
         assert!(ShapeProfile::new(&[]).is_none());
         assert!(ShapeProfile::new(&[(50, 1)]).is_none()); // below the minimum packet
@@ -1285,7 +1427,11 @@ mod tests {
         let payload = data(6_000, 77);
         let enc = Encoder::new(42, &payload, 100).unwrap();
         let mut sprayer = Sprayer::new(3);
-        let mut meters = [SeqLossMeter::default(), SeqLossMeter::default(), SeqLossMeter::default()];
+        let mut meters = [
+            SeqLossMeter::default(),
+            SeqLossMeter::default(),
+            SeqLossMeter::default(),
+        ];
         let mut path_seq = [0u16; 3];
         let (mut sent, mut got) = ([0u32; 3], [0u32; 3]);
         let mut rng = SplitMix(2024);
@@ -1318,12 +1464,18 @@ mod tests {
             }
         }
         assert_eq!(dec.unwrap().finish().unwrap(), payload);
-        assert!(sprayer.is_quarantined(2, t0), "dead path must have been quarantined");
+        assert!(
+            sprayer.is_quarantined(2, t0),
+            "dead path must have been quarantined"
+        );
         // the receiver-side meter agrees with the truth on the lossy path (within sampling noise)
         let (s1, r1) = meters[1].take_window();
         if s1 >= 30 {
             let measured = loss_pct(s1, r1);
-            assert!((measured - 40.0).abs() < 25.0, "measured {measured}% on a 40 % path");
+            assert!(
+                (measured - 40.0).abs() < 25.0,
+                "measured {measured}% on a 40 % path"
+            );
         }
     }
 
@@ -1342,7 +1494,10 @@ mod tests {
         for _ in 0..200 {
             cnt[s.pick(t0).unwrap()] += 1;
         }
-        assert!(cnt[0] > cnt[1] * 2, "lower-RTT path must carry significantly more: {cnt:?}");
+        assert!(
+            cnt[0] > cnt[1] * 2,
+            "lower-RTT path must carry significantly more: {cnt:?}"
+        );
 
         let mut rg = PathReplayGuard::default();
         assert!(rg.accept(10));
@@ -1360,7 +1515,8 @@ mod tests {
         ctrl.record_ack_timeout();
         ctrl.record_ack_timeout();
         ctrl.record_ack_timeout();
-        let (budget, open_loop) = ctrl.plan_for_mode(crate::intelligence::NetworkMode::Degraded, 16, 0.25);
+        let (budget, open_loop) =
+            ctrl.plan_for_mode(crate::intelligence::NetworkMode::Degraded, 16, 0.25);
         assert!(open_loop);
         assert!(budget >= 24 && budget <= MAX_SEND);
         let snap = ctrl.take_snapshot(100, 80, false);

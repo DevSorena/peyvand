@@ -11,7 +11,7 @@ Peyvand is one public MIT repository: Rust source, CI and static-musl release wo
    # optional: real Telegram delivery (sends ONE test message)
    sudo TG_TOKEN=<bot token> TG_CHAT=<chat id> bash scripts/server_verify.sh
    ```
-   It builds with the pinned toolchain (Rust 1.85.0), runs every test, the root-only checks
+   It builds with the pinned toolchain (Rust 1.88.0), runs every test, the root-only checks
    (netns/tc, GRE, FOU, nft, WireGuard, raw-socket spoof, systemd unit verification), `chaos.sh`,
    `netem.sh`, `stress.sh` (clean + netem), `stress_harsh.sh` in shadow and active mode, the A/B gate,
    the NLP replay audit and `stress_harsh_300_ab.sh`. Result: `<out>/server_verify_report.txt`.

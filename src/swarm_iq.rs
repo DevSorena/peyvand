@@ -68,7 +68,10 @@ impl IntelPacket {
         }
         let regime_code: u8 = p[4].parse().map_err(|_| "bad regime code".to_string())?;
         let split_csv = |s: &str| -> Vec<String> {
-            s.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()
+            s.split(',')
+                .filter(|x| !x.is_empty())
+                .map(|x| x.to_string())
+                .collect()
         };
         Ok(Self {
             ts,
@@ -97,7 +100,11 @@ impl Default for SwarmLedger {
 
 impl SwarmLedger {
     pub fn new(quorum: usize) -> Self {
-        Self { trusted_peers: HashMap::new(), latest_by_peer: HashMap::new(), quorum: quorum.max(1) }
+        Self {
+            trusted_peers: HashMap::new(),
+            latest_by_peer: HashMap::new(),
+            quorum: quorum.max(1),
+        }
     }
 
     pub fn add_trusted_peer(&mut self, peer_id: &str, pubkey: [u8; 32]) {
@@ -112,7 +119,10 @@ impl SwarmLedger {
             return Err("malformed ki1".to_string());
         }
         let peer_id = p[2];
-        let pk = self.trusted_peers.get(peer_id).ok_or_else(|| "untrusted peer".to_string())?;
+        let pk = self
+            .trusted_peers
+            .get(peer_id)
+            .ok_or_else(|| "untrusted peer".to_string())?;
         let pkt = IntelPacket::verify_line(pk, line, now)?;
         if let Some(prev) = self.latest_by_peer.get(peer_id) {
             if pkt.ts <= prev.ts {
@@ -124,14 +134,20 @@ impl SwarmLedger {
     }
 
     fn fresh_packets(&self, now: u64) -> Vec<&IntelPacket> {
-        self.latest_by_peer.values().filter(|p| now.abs_diff(p.ts) <= DEFAULT_FRESH_SECS).collect()
+        self.latest_by_peer
+            .values()
+            .filter(|p| now.abs_diff(p.ts) <= DEFAULT_FRESH_SECS)
+            .collect()
     }
 
     pub fn consensus_burned_snis(&self, now: u64) -> Vec<String> {
         let mut counts: HashMap<&str, HashSet<&str>> = HashMap::new();
         for pkt in self.fresh_packets(now) {
             for sni in &pkt.burned_snis {
-                counts.entry(sni.as_str()).or_default().insert(pkt.peer_id.as_str());
+                counts
+                    .entry(sni.as_str())
+                    .or_default()
+                    .insert(pkt.peer_id.as_str());
             }
         }
         let mut out: Vec<String> = counts
@@ -147,7 +163,10 @@ impl SwarmLedger {
         let mut counts: HashMap<&str, HashSet<&str>> = HashMap::new();
         for pkt in self.fresh_packets(now) {
             for leak in &pkt.live_leaks {
-                counts.entry(leak.as_str()).or_default().insert(pkt.peer_id.as_str());
+                counts
+                    .entry(leak.as_str())
+                    .or_default()
+                    .insert(pkt.peer_id.as_str());
             }
         }
         let mut out: Vec<String> = counts
@@ -164,7 +183,11 @@ impl SwarmLedger {
         for pkt in self.fresh_packets(now) {
             *counts.entry(pkt.regime).or_insert(0) += 1;
         }
-        counts.into_iter().filter(|(_, c)| *c >= self.quorum).max_by_key(|(_, c)| *c).map(|(r, _)| r)
+        counts
+            .into_iter()
+            .filter(|(_, c)| *c >= self.quorum)
+            .max_by_key(|(_, c)| *c)
+            .map(|(r, _)| r)
     }
 
     pub fn status(&self, now: u64) -> String {
@@ -203,7 +226,10 @@ mod tests {
             burned_snis: vec!["bad.ir".into()],
             live_leaks: vec!["10.1.1.53".into()],
         };
-        let p2 = IntelPacket { peer_id: "n2".into(), ..p1.clone() };
+        let p2 = IntelPacket {
+            peer_id: "n2".into(),
+            ..p1.clone()
+        };
         let rogue = IntelPacket {
             ts: 1000,
             peer_id: "rogue".into(),
@@ -223,8 +249,17 @@ mod tests {
         ledger.ingest_line(&l2, 1010).unwrap();
         ledger.ingest_line(&l3, 1010).unwrap();
 
-        assert_eq!(ledger.consensus_burned_snis(1010), vec!["bad.ir".to_string()]);
-        assert_eq!(ledger.consensus_live_leaks(1010), vec!["10.1.1.53".to_string()]);
-        assert_eq!(ledger.consensus_regime(1010), Some(CensorRegime::InternationalBlackout));
+        assert_eq!(
+            ledger.consensus_burned_snis(1010),
+            vec!["bad.ir".to_string()]
+        );
+        assert_eq!(
+            ledger.consensus_live_leaks(1010),
+            vec!["10.1.1.53".to_string()]
+        );
+        assert_eq!(
+            ledger.consensus_regime(1010),
+            Some(CensorRegime::InternationalBlackout)
+        );
     }
 }

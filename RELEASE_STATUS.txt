@@ -1,46 +1,30 @@
-Peyvand Tunnel v0.52.0 — advanced FRP variants fixed and really deployable
+Peyvand Tunnel v0.53.0 — quality/CI hardening + carrier fail-loud
 ====================================================================
-STATUS: RELEASED 2026-12-18 (tag v0.52.0)
+STATUS: RELEASED 2026-12-24 (tag v0.53.0)
 
-What was broken: live audit (Iran Entry <-> foreign Exit, frp 0.72.1)
-found none of the 7 advanced FRP variants deployable end-to-end from
-the manager (print-only menu) and most rendered configs broken:
-wss direct to frps (unsupported upstream), tcpmux port = bindPort,
-xtcp/sudp invalid remotePort + no visitor, stealth missing cert files,
-forced PROXY-protocol v2 poisoning the Exit handshake, control and
-forwarded ports conflated, pair-test crowning TCP-accept-only rows.
-
-Fixes: real two-side manager deploy; TLS control with generated
-self-signed cert pinned via trustedCaFile (cert travels in bundle);
-wss-cdn renders websocket + inner TLS (true wss needs a CDN/proxy
-front); tcpmux on control+1 with per-port domains, dead https proxy
-removed; xtcp/sudp visitor unit on Iran, STUN top-level, remotePort
-removed (sudp visitor is UDP-only, cannot carry the TCP carrier);
-PPv2 off by default; separate control/forwarded ports + validation;
-frps/frpc verify -c preflight; pair-test requires authenticated echo
-for FRP rows; install.sh version-checks existing frp binaries.
+What changed:
+- Carrier scheme fail-loud: unknown/non-dialable scheme:// errors instead
+  of silently dialing plain TCP; is_dialable (34/46) locked to
+  needs_multi_transport by tests.
+- CI: fmt --check, clippy -D correctness (full features), full-feature
+  tests + release build; tree rustfmt-formatted, clippy --fix applied.
+- Weekly stress: median-of-reps cell verdicts, exact completeness,
+  FAIL vs INCOMPLETE split, ::error annotation, run logs in artifact,
+  deduped issue alarm on scheduled failure. ab_compare: missing clean =
+  exit 2, goodput-only drop no longer fails gate.
+- Identical branches merged (deadman_mesh, nafas FEC), sadaf precedence.
+- Hot-path panic audit: production panic sites 102 -> 91, CI ratchet.
+- Rust 1.88 toolchain; 17 dependency updates (incl. time 0.3.55).
 
 Tests:
-  - cargo test: 731 passed, 6 failed, 1 ignored. The 6 failures are
-    pre-existing sandbox UDP restrictions (nafas/sbsx/udp_transport
-    loopback, "Operation not permitted"), in files untouched by this
-    release; targeted frp/bundle tests pass.
-  - bash -n install.sh, scripts/peyvand-manager: PASS.
-  - cargo build --release: peyvand 0.52.0.
+  - cargo test --features full: 733 passed, 6 failed, 1 ignored. The 6 are
+    pre-existing sandbox UDP-loopback restrictions (nafas/sbsx/
+    udp_transport/pair-test), identical before/after on Rust 1.88.
+  - tests/scripts_selftest.sh: 13 passed.
+  - pathtest loopback serve+run: tcp/camo/ws/wss/ktunnel ok, udp blocked
+    by sandbox, ssh no server. ghost-plan/rescue/revpath CLI smoke ok.
 
-Live verification (Iran frps <-> Exit frpc, temp ports 17010-17016,
-forwarded 17080/17081, configs exactly as rendered by v0.52.0
-frp-render, real HTTP echo + 5MiB blob from Exit):
-  - frp-kcp-turbo  PASS  echo 0.145s, blob 1,460,975 B/s
-  - frp-wss-cdn    PASS  echo 0.144s, blob 97,964 B/s (websocket+TLS)
-  - frp-stealth-tls PASS echo 0.230s, blob 95,774 B/s
-  - frp-tcpmux-sni PASS  echo 0.110s via HTTP CONNECT, blob 82,539 B/s
-  - frp-xtcp       PASS  echo 0.129s (hole-punch success), blob 168,778 B/s
-  - frp-sudp       PASS  UDP echo RTT 0.203s
-  - frp-quic       BLOCKED by QUIC-specific DPI on this Iran path
-                   (config verify ok; login timeout, zero packets
-                   arrived in earlier tcpdump; KCP/plain UDP pass)
-  Note: TCP-variant blob speeds this run (~82-169 KB/s) were far below
-  the earlier opposite-direction corrected-config runs (~4.4-6.2 MB/s);
-  path was degraded. Main pool 1080 generate_204=204 before and after;
-  all temp processes cleaned up.
+Pending (needs owner-supplied servers, NOT passed):
+  - Live Iran<->Exit pair-test for v0.53.0.
+  - ghost/mesh/lb/rescue/revpath live on real servers.
+  - Telegram event bot real send.

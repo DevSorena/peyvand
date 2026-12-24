@@ -93,8 +93,12 @@ pub fn validate_cidr_str(cidr: &str) -> Result<(IpAddr, u8)> {
     let (ip_s, pfx_s) = cidr
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("CIDR must be IP/PREFIX (got '{cidr}')"))?;
-    let ip: IpAddr = ip_s.parse().with_context(|| format!("invalid IP in CIDR '{cidr}'"))?;
-    let pfx: u8 = pfx_s.parse().with_context(|| format!("invalid prefix in CIDR '{cidr}'"))?;
+    let ip: IpAddr = ip_s
+        .parse()
+        .with_context(|| format!("invalid IP in CIDR '{cidr}'"))?;
+    let pfx: u8 = pfx_s
+        .parse()
+        .with_context(|| format!("invalid prefix in CIDR '{cidr}'"))?;
     let max_pfx = if ip.is_ipv4() { 32 } else { 128 };
     if pfx > max_pfx {
         bail!("CIDR prefix {pfx} > {max_pfx}");
@@ -135,7 +139,9 @@ impl LinuxTunDevice {
             .read(true)
             .write(true)
             .open("/dev/net/tun")
-            .context("failed to open /dev/net/tun (requires root / CAP_NET_ADMIN and tun kernel module)")?;
+            .context(
+                "failed to open /dev/net/tun (requires root / CAP_NET_ADMIN and tun kernel module)",
+            )?;
 
         let mut ifr = [0u8; 40];
         let name_bytes = cfg.if_name.as_bytes();
@@ -190,11 +196,7 @@ impl LinuxTunDevice {
 
 /// Bidirectional L3 packet pump bridging a Linux `TUN` interface and an encrypted `Link`.
 #[cfg(target_os = "linux")]
-pub async fn bridge_tun_over_link(
-    tun: LinuxTunDevice,
-    link: Link,
-    cfg: TunConfig,
-) -> Result<()> {
+pub async fn bridge_tun_over_link(tun: LinuxTunDevice, link: Link, cfg: TunConfig) -> Result<()> {
     use std::io::{Read, Write};
 
     let (mut lr, mut lw) = link.split();
@@ -204,7 +206,12 @@ pub async fn bridge_tun_over_link(
     let route_policy = Arc::new(RoutePolicy::new(cfg.allow_private_routes));
     let mode = cfg.mode;
     let gre_key = cfg.gre_key;
-    let local_v4 = match cfg.local_cidr.split('/').next().and_then(|s| s.parse::<IpAddr>().ok()) {
+    let local_v4 = match cfg
+        .local_cidr
+        .split('/')
+        .next()
+        .and_then(|s| s.parse::<IpAddr>().ok())
+    {
         Some(IpAddr::V4(v4)) => v4,
         _ => Ipv4Addr::new(10, 200, 0, 1),
     };
@@ -428,7 +435,7 @@ impl IpipEncap {
         hdr[0] = 0x45; // IPv4, IHL=5
         hdr[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
         hdr[6] = 0x40; // DF
-        hdr[8] = 64;   // TTL
+        hdr[8] = 64; // TTL
         hdr[9] = proto;
         hdr[12..16].copy_from_slice(&src.octets());
         hdr[16..20].copy_from_slice(&dst.octets());
@@ -575,7 +582,9 @@ impl RoutePolicy {
             bail!("IP packet too short");
         }
         let dst = match ip_pkt[0] >> 4 {
-            4 => IpAddr::V4(Ipv4Addr::new(ip_pkt[16], ip_pkt[17], ip_pkt[18], ip_pkt[19])),
+            4 => IpAddr::V4(Ipv4Addr::new(
+                ip_pkt[16], ip_pkt[17], ip_pkt[18], ip_pkt[19],
+            )),
             6 => {
                 if ip_pkt.len() < 40 {
                     bail!("IPv6 packet too short");
@@ -590,10 +599,12 @@ impl RoutePolicy {
             bail!("L3 anti-SSRF policy blocked destination {dst}");
         }
         let routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(routes.iter().find(|r| r.matches(dst)).map(|r| r.via_exit.clone()))
+        Ok(routes
+            .iter()
+            .find(|r| r.matches(dst))
+            .map(|r| r.via_exit.clone()))
     }
 }
-
 
 /// Kernel-Level Transparent Port Forwarding preserving the real client source IP (`mode=kernel`).
 ///
@@ -634,24 +645,85 @@ impl KernelTransparentForwarder {
     pub fn render_apply_commands(&self) -> Vec<Vec<String>> {
         let mut cmds: Vec<Vec<String>> = vec![
             vec!["sysctl".into(), "-w".into(), "net.ipv4.ip_forward=1".into()],
-            vec!["iptables".into(), "-t".into(), "nat".into(), "-N".into(), "PEYVAND_PREROUTING".into()],
-            vec!["iptables".into(), "-t".into(), "nat".into(), "-F".into(), "PEYVAND_PREROUTING".into()],
-            vec!["iptables".into(), "-t".into(), "mangle".into(), "-N".into(), "PEYVAND_MANGLE".into()],
-            vec!["iptables".into(), "-t".into(), "mangle".into(), "-F".into(), "PEYVAND_MANGLE".into()],
-            vec!["ip".into(), "route".into(), "replace".into(), "default".into(), "dev".into(), self.tun_if.clone(), "table".into(), "151".into()],
-            vec!["ip".into(), "rule".into(), "add".into(), "fwmark".into(), "0x518".into(), "table".into(), "151".into()],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "nat".into(),
+                "-N".into(),
+                "PEYVAND_PREROUTING".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "nat".into(),
+                "-F".into(),
+                "PEYVAND_PREROUTING".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-N".into(),
+                "PEYVAND_MANGLE".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-F".into(),
+                "PEYVAND_MANGLE".into(),
+            ],
+            vec![
+                "ip".into(),
+                "route".into(),
+                "replace".into(),
+                "default".into(),
+                "dev".into(),
+                self.tun_if.clone(),
+                "table".into(),
+                "151".into(),
+            ],
+            vec![
+                "ip".into(),
+                "rule".into(),
+                "add".into(),
+                "fwmark".into(),
+                "0x518".into(),
+                "table".into(),
+                "151".into(),
+            ],
         ];
         for r in &self.rules {
             let dst = format!("{}:{}", r.target_ip, r.target_port);
             cmds.push(vec![
-                "iptables".into(), "-t".into(), "nat".into(), "-A".into(), "PEYVAND_PREROUTING".into(),
-                "-p".into(), r.proto.into(), "--dport".into(), r.listen_port.to_string(),
-                "-j".into(), "DNAT".into(), "--to-destination".into(), dst,
+                "iptables".into(),
+                "-t".into(),
+                "nat".into(),
+                "-A".into(),
+                "PEYVAND_PREROUTING".into(),
+                "-p".into(),
+                r.proto.into(),
+                "--dport".into(),
+                r.listen_port.to_string(),
+                "-j".into(),
+                "DNAT".into(),
+                "--to-destination".into(),
+                dst,
             ]);
             cmds.push(vec![
-                "iptables".into(), "-t".into(), "mangle".into(), "-A".into(), "PEYVAND_MANGLE".into(),
-                "-p".into(), r.proto.into(), "--dport".into(), r.listen_port.to_string(),
-                "-j".into(), "MARK".into(), "--set-mark".into(), "0x518".into(),
+                "iptables".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-A".into(),
+                "PEYVAND_MANGLE".into(),
+                "-p".into(),
+                r.proto.into(),
+                "--dport".into(),
+                r.listen_port.to_string(),
+                "-j".into(),
+                "MARK".into(),
+                "--set-mark".into(),
+                "0x518".into(),
             ]);
         }
         cmds
@@ -659,14 +731,68 @@ impl KernelTransparentForwarder {
 
     pub fn render_cleanup_commands(&self) -> Vec<Vec<String>> {
         vec![
-            vec!["iptables".into(), "-t".into(), "nat".into(), "-D".into(), "PREROUTING".into(), "-j".into(), "PEYVAND_PREROUTING".into()],
-            vec!["iptables".into(), "-t".into(), "nat".into(), "-F".into(), "PEYVAND_PREROUTING".into()],
-            vec!["iptables".into(), "-t".into(), "nat".into(), "-X".into(), "PEYVAND_PREROUTING".into()],
-            vec!["iptables".into(), "-t".into(), "mangle".into(), "-D".into(), "PREROUTING".into(), "-j".into(), "PEYVAND_MANGLE".into()],
-            vec!["iptables".into(), "-t".into(), "mangle".into(), "-F".into(), "PEYVAND_MANGLE".into()],
-            vec!["iptables".into(), "-t".into(), "mangle".into(), "-X".into(), "PEYVAND_MANGLE".into()],
-            vec!["ip".into(), "rule".into(), "del".into(), "fwmark".into(), "0x518".into(), "table".into(), "151".into()],
-            vec!["ip".into(), "route".into(), "flush".into(), "table".into(), "151".into()],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "nat".into(),
+                "-D".into(),
+                "PREROUTING".into(),
+                "-j".into(),
+                "PEYVAND_PREROUTING".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "nat".into(),
+                "-F".into(),
+                "PEYVAND_PREROUTING".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "nat".into(),
+                "-X".into(),
+                "PEYVAND_PREROUTING".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-D".into(),
+                "PREROUTING".into(),
+                "-j".into(),
+                "PEYVAND_MANGLE".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-F".into(),
+                "PEYVAND_MANGLE".into(),
+            ],
+            vec![
+                "iptables".into(),
+                "-t".into(),
+                "mangle".into(),
+                "-X".into(),
+                "PEYVAND_MANGLE".into(),
+            ],
+            vec![
+                "ip".into(),
+                "rule".into(),
+                "del".into(),
+                "fwmark".into(),
+                "0x518".into(),
+                "table".into(),
+                "151".into(),
+            ],
+            vec![
+                "ip".into(),
+                "route".into(),
+                "flush".into(),
+                "table".into(),
+                "151".into(),
+            ],
         ]
     }
 
@@ -687,7 +813,15 @@ impl KernelTransparentForwarder {
             .unwrap_or(false);
         if !has_nat {
             let st = Command::new("iptables")
-                .args(["-t", "nat", "-I", "PREROUTING", "1", "-j", "PEYVAND_PREROUTING"])
+                .args([
+                    "-t",
+                    "nat",
+                    "-I",
+                    "PREROUTING",
+                    "1",
+                    "-j",
+                    "PEYVAND_PREROUTING",
+                ])
                 .status()?;
             if !st.success() {
                 bail!("failed to install PEYVAND_PREROUTING iptables jump rule");
@@ -700,7 +834,15 @@ impl KernelTransparentForwarder {
             .unwrap_or(false);
         if !has_mangle {
             let st = Command::new("iptables")
-                .args(["-t", "mangle", "-I", "PREROUTING", "1", "-j", "PEYVAND_MANGLE"])
+                .args([
+                    "-t",
+                    "mangle",
+                    "-I",
+                    "PREROUTING",
+                    "1",
+                    "-j",
+                    "PEYVAND_MANGLE",
+                ])
                 .status()?;
             if !st.success() {
                 bail!("failed to install PEYVAND_MANGLE iptables jump rule");
@@ -759,10 +901,16 @@ mod tests {
         rp.add_route(CidrRoute::parse("1.1.1.0/24", "exit-cf:443").unwrap());
 
         let p_cf = sample_ipv4_pkt(Ipv4Addr::new(1, 1, 1, 1));
-        assert_eq!(rp.resolve_packet_exit(&p_cf).unwrap().as_deref(), Some("exit-cf:443"));
+        assert_eq!(
+            rp.resolve_packet_exit(&p_cf).unwrap().as_deref(),
+            Some("exit-cf:443")
+        );
 
         let p_other = sample_ipv4_pkt(Ipv4Addr::new(8, 8, 8, 8));
-        assert_eq!(rp.resolve_packet_exit(&p_other).unwrap().as_deref(), Some("exit-default:443"));
+        assert_eq!(
+            rp.resolve_packet_exit(&p_other).unwrap().as_deref(),
+            Some("exit-default:443")
+        );
 
         let p_ssrf = sample_ipv4_pkt(Ipv4Addr::new(10, 0, 0, 5));
         assert!(rp.resolve_packet_exit(&p_ssrf).is_err());

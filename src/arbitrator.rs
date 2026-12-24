@@ -159,7 +159,9 @@ impl Default for EmissionBudget {
 
 impl EmissionBudget {
     pub fn new() -> Self {
-        Self { stamps: VecDeque::new() }
+        Self {
+            stamps: VecDeque::new(),
+        }
     }
 
     pub fn limit_per_min(world: WorldMode) -> usize {
@@ -173,7 +175,11 @@ impl EmissionBudget {
     }
 
     pub fn allow(&mut self, world: WorldMode, now: u64) -> bool {
-        while self.stamps.front().is_some_and(|&t| now.saturating_sub(t) >= 60) {
+        while self
+            .stamps
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) >= 60)
+        {
             self.stamps.pop_front();
         }
         if self.stamps.len() >= Self::limit_per_min(world) {
@@ -184,7 +190,10 @@ impl EmissionBudget {
     }
 
     pub fn used_last_min(&self, now: u64) -> usize {
-        self.stamps.iter().filter(|&&t| now.saturating_sub(t) < 60).count()
+        self.stamps
+            .iter()
+            .filter(|&&t| now.saturating_sub(t) < 60)
+            .count()
     }
 }
 
@@ -234,14 +243,19 @@ impl Arbitrator {
 
     pub fn twin_precheck(pb: &Playbook, ev: &EvidenceBundle) -> i32 {
         let mut score = 50i32;
-        if matches!(ev.world, WorldMode::DomesticSurvival | WorldMode::FullIsolation) {
+        if matches!(
+            ev.world,
+            WorldMode::DomesticSurvival | WorldMode::FullIsolation
+        ) {
             if pb.carrier == "siphon" {
                 score += 40;
             } else {
                 score -= 25;
             }
         }
-        if ev.world == WorldMode::TieredAllowlist && (pb.carrier == "masque" || pb.carrier == "media") {
+        if ev.world == WorldMode::TieredAllowlist
+            && (pb.carrier == "masque" || pb.carrier == "media")
+        {
             score += if pb.carrier == "masque" { 35 } else { 30 };
         }
         if ev.fix == SurgicalFix::TaintAndRotateSni && pb.carrier == "chrono" {
@@ -253,7 +267,10 @@ impl Arbitrator {
         if ev.loss_pct > 15.0 && pb.fec_pct >= 25 {
             score += 25;
         }
-        if ev.fix == SurgicalFix::LowerMayflyBytesAndSplit && pb.phantom_split && pb.mayfly_cap_mb <= 64 {
+        if ev.fix == SurgicalFix::LowerMayflyBytesAndSplit
+            && pb.phantom_split
+            && pb.mayfly_cap_mb <= 64
+        {
             score += 25;
         }
         if ev.fix == SurgicalFix::EnableGhostDesync && pb.ghost_desync {
@@ -264,7 +281,10 @@ impl Arbitrator {
 
     pub fn arbitrate(&mut self, ev: &EvidenceBundle, now: u64) -> Option<String> {
         if self.pending.is_some()
-            && !matches!(ev.world, WorldMode::DomesticSurvival | WorldMode::FullIsolation)
+            && !matches!(
+                ev.world,
+                WorldMode::DomesticSurvival | WorldMode::FullIsolation
+            )
         {
             return None;
         }
@@ -308,7 +328,12 @@ impl Arbitrator {
         Some(chosen.name)
     }
 
-    pub fn verify_or_rollback(&mut self, post_goodput: f64, post_rst: f64, now: u64) -> Option<String> {
+    pub fn verify_or_rollback(
+        &mut self,
+        post_goodput: f64,
+        post_rst: f64,
+        now: u64,
+    ) -> Option<String> {
         let trial = self.pending.as_ref()?;
         if now.saturating_sub(trial.started_at) < VERIFY_WINDOW_SECS {
             return None;
@@ -320,10 +345,14 @@ impl Arbitrator {
 
         if goodput_regressed || rst_regressed {
             let bad_name = self.active.name.clone();
-            self.tabu.insert(bad_name.clone(), now.saturating_add(TABU_COOLDOWN_SECS));
+            self.tabu
+                .insert(bad_name.clone(), now.saturating_add(TABU_COOLDOWN_SECS));
             self.active = trial.previous;
             self.rollbacks = self.rollbacks.saturating_add(1);
-            Some(format!("rollback {} -> {} (tabu {}s)", bad_name, self.active.name, TABU_COOLDOWN_SECS))
+            Some(format!(
+                "rollback {} -> {} (tabu {}s)",
+                bad_name, self.active.name, TABU_COOLDOWN_SECS
+            ))
         } else {
             self.commits = self.commits.saturating_add(1);
             Some(format!("commit {}", self.active.name))
@@ -398,7 +427,9 @@ mod tests {
             loss_pct: 5.0,
             rst_per_min: 4.0,
         };
-        let picked = arb.arbitrate(&ev, 100).expect("should switch to dpi_stealth_split");
+        let picked = arb
+            .arbitrate(&ev, 100)
+            .expect("should switch to dpi_stealth_split");
         assert_eq!(picked, "pb_dpi_stealth_split");
 
         let res = arb.verify_or_rollback(200.0, 9.0, 125).unwrap();

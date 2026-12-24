@@ -20,7 +20,10 @@ pub fn init_process_start() {
 }
 
 pub fn uptime_secs() -> u64 {
-    PROCESS_START.get().map(|t| t.elapsed().as_secs()).unwrap_or(0)
+    PROCESS_START
+        .get()
+        .map(|t| t.elapsed().as_secs())
+        .unwrap_or(0)
 }
 
 /// Window telemetry written by `netwatch` (0/1 = tunnel down/up).
@@ -225,12 +228,21 @@ pub fn render(exits: Option<&Exits>) -> String {
     let mut s = String::new();
     // `# TYPE` metadata lets Prometheus/Grafana apply rate() to counters correctly (`*_total`).
     let mut line = |name: &str, v: i64| {
-        let kind = if name.ends_with("_total") { "counter" } else { "gauge" };
-        s.push_str(&format!("# TYPE peyvand_{name} {kind}\npeyvand_{name} {v}\n"));
+        let kind = if name.ends_with("_total") {
+            "counter"
+        } else {
+            "gauge"
+        };
+        s.push_str(&format!(
+            "# TYPE peyvand_{name} {kind}\npeyvand_{name} {v}\n"
+        ));
     };
     line("uptime_seconds", uptime_secs() as i64);
     line("tunnel_up", TUNNEL_UP.load(Relaxed));
-    line("netwatch_outages_total", NETWATCH_OUTAGES.load(Relaxed) as i64);
+    line(
+        "netwatch_outages_total",
+        NETWATCH_OUTAGES.load(Relaxed) as i64,
+    );
     line("netwatch_wakes_total", NETWATCH_WAKES.load(Relaxed) as i64);
     line("last_outage_seconds", LAST_OUTAGE_SECS.load(Relaxed) as i64);
     line("last_resume_ms", LAST_RESUME_MS.load(Relaxed) as i64);
@@ -244,107 +256,341 @@ pub fn render(exits: Option<&Exits>) -> String {
     line("link_failures_total", LINK_FAIL.load(Relaxed) as i64);
     line("camo_accepted_total", CAMO_OK.load(Relaxed) as i64);
     line("camo_fallback_total", CAMO_FALLBACK.load(Relaxed) as i64);
-    line("clock_skew_dropped_total", CLOCK_SKEW_DROPPED.load(Relaxed) as i64);
-    line("pool_keepalive_dropped_total", POOL_KEEPALIVE_DROPPED.load(Relaxed) as i64);
+    line(
+        "clock_skew_dropped_total",
+        CLOCK_SKEW_DROPPED.load(Relaxed) as i64,
+    );
+    line(
+        "pool_keepalive_dropped_total",
+        POOL_KEEPALIVE_DROPPED.load(Relaxed) as i64,
+    );
     line("adapt_condition", crate::adapt::CONDITION.load(Relaxed)); // 0 normal 1 degraded 2 hostile 3 blackout 4 recovering
     line("adapt_pool_target", crate::adapt::POOL_TARGET.load(Relaxed));
-    line("adapt_bottleneck_mask", crate::adapt::BOTTLENECKS.load(Relaxed)); // 1 pool_starved 2 exit_slow 4 stale_pool 8 socks_saturated
-    line("adapt_pattern_kill_age_seconds", crate::adapt::KILL_AGE_S.load(Relaxed));
-    line("adapt_pattern_outage_period_seconds", crate::adapt::OUTAGE_PERIOD_S.load(Relaxed));
-    line("adapt_pattern_outage_length_seconds", crate::adapt::OUTAGE_LEN_S.load(Relaxed));
-    line("adapt_recoveries_total", crate::adapt::RECOVERIES.load(Relaxed) as i64);
-    line("adapt_blackout_seconds_total", crate::adapt::BLACKOUT_SECS.load(Relaxed) as i64);
-    line("adapt_hedged_dials_total", crate::adapt::HEDGED_DIALS.load(Relaxed) as i64);
-    line("adapt_transitions_total", crate::adapt::TRANSITIONS.load(Relaxed) as i64);
-    line("adaptive_actions_total", ADAPTIVE_ACTIONS.load(Relaxed) as i64);
-    line("adaptive_chunk_bytes", ADAPTIVE_CHUNK_BYTES.load(Relaxed) as i64);
+    line(
+        "adapt_bottleneck_mask",
+        crate::adapt::BOTTLENECKS.load(Relaxed),
+    ); // 1 pool_starved 2 exit_slow 4 stale_pool 8 socks_saturated
+    line(
+        "adapt_pattern_kill_age_seconds",
+        crate::adapt::KILL_AGE_S.load(Relaxed),
+    );
+    line(
+        "adapt_pattern_outage_period_seconds",
+        crate::adapt::OUTAGE_PERIOD_S.load(Relaxed),
+    );
+    line(
+        "adapt_pattern_outage_length_seconds",
+        crate::adapt::OUTAGE_LEN_S.load(Relaxed),
+    );
+    line(
+        "adapt_recoveries_total",
+        crate::adapt::RECOVERIES.load(Relaxed) as i64,
+    );
+    line(
+        "adapt_blackout_seconds_total",
+        crate::adapt::BLACKOUT_SECS.load(Relaxed) as i64,
+    );
+    line(
+        "adapt_hedged_dials_total",
+        crate::adapt::HEDGED_DIALS.load(Relaxed) as i64,
+    );
+    line(
+        "adapt_transitions_total",
+        crate::adapt::TRANSITIONS.load(Relaxed) as i64,
+    );
+    line(
+        "adaptive_actions_total",
+        ADAPTIVE_ACTIONS.load(Relaxed) as i64,
+    );
+    line(
+        "adaptive_chunk_bytes",
+        ADAPTIVE_CHUNK_BYTES.load(Relaxed) as i64,
+    );
     line("nlp_last_intent", NLP_LAST_INTENT.load(Relaxed));
     line("nlp_actions_total", NLP_ACTIONS.load(Relaxed) as i64);
     line("nlp_reverts_total", NLP_REVERTS.load(Relaxed) as i64);
-    line("nlp_rate_limited_total", NLP_RATE_LIMITED.load(Relaxed) as i64);
-    line("nlp_persist_failures_total", NLP_PERSIST_FAILURES.load(Relaxed) as i64);
-    line("nlp_recommendations_total", NLP_RECOMMENDATIONS.load(Relaxed) as i64);
-    line("nlp_abstentions_total", NLP_ABSTENTIONS.load(Relaxed) as i64);
-    line("nlp_online_updates_total", NLP_ONLINE_UPDATES.load(Relaxed) as i64);
-    line("nlp_candidate_updates_total", NLP_CANDIDATE_UPDATES.load(Relaxed) as i64);
-    line("nlp_link_loss_per_mille", NLP_LINK_LOSS_PER_MILLE.load(Relaxed) as i64);
+    line(
+        "nlp_rate_limited_total",
+        NLP_RATE_LIMITED.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_persist_failures_total",
+        NLP_PERSIST_FAILURES.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_recommendations_total",
+        NLP_RECOMMENDATIONS.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_abstentions_total",
+        NLP_ABSTENTIONS.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_online_updates_total",
+        NLP_ONLINE_UPDATES.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_candidate_updates_total",
+        NLP_CANDIDATE_UPDATES.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_loss_per_mille",
+        NLP_LINK_LOSS_PER_MILLE.load(Relaxed) as i64,
+    );
     line("nlp_link_rtt_ms", NLP_LINK_RTT_MS.load(Relaxed) as i64);
-    line("nlp_link_base_rtt_ms", NLP_LINK_BASE_RTT_MS.load(Relaxed) as i64);
-    line("nlp_link_jitter_ms", NLP_LINK_JITTER_MS.load(Relaxed) as i64);
-    line("nlp_link_retransmit_tenths_pct", NLP_LINK_RETRANSMIT_TENTHS.load(Relaxed) as i64);
-    line("nlp_link_has_stall", NLP_LINK_HAS_STALL.load(Relaxed) as i64);
-    line("nlp_link_stall_bytes", NLP_LINK_STALL_BYTES.load(Relaxed) as i64);
-    line("nlp_link_rx_idle_ms", NLP_LINK_RX_IDLE_MS.load(Relaxed) as i64);
-    line("nlp_link_resets_last_min", NLP_LINK_RESETS_LAST_MIN.load(Relaxed) as i64);
-    line("nlp_link_connect_fail_per_mille", NLP_LINK_CONNECT_FAIL_PER_MILLE.load(Relaxed) as i64);
-    line("nlp_link_big_frames_lost", NLP_LINK_BIG_FRAMES_LOST.load(Relaxed) as i64);
-    line("nlp_link_small_frames_ok", NLP_LINK_SMALL_FRAMES_OK.load(Relaxed) as i64);
+    line(
+        "nlp_link_base_rtt_ms",
+        NLP_LINK_BASE_RTT_MS.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_jitter_ms",
+        NLP_LINK_JITTER_MS.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_retransmit_tenths_pct",
+        NLP_LINK_RETRANSMIT_TENTHS.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_has_stall",
+        NLP_LINK_HAS_STALL.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_stall_bytes",
+        NLP_LINK_STALL_BYTES.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_rx_idle_ms",
+        NLP_LINK_RX_IDLE_MS.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_resets_last_min",
+        NLP_LINK_RESETS_LAST_MIN.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_connect_fail_per_mille",
+        NLP_LINK_CONNECT_FAIL_PER_MILLE.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_big_frames_lost",
+        NLP_LINK_BIG_FRAMES_LOST.load(Relaxed) as i64,
+    );
+    line(
+        "nlp_link_small_frames_ok",
+        NLP_LINK_SMALL_FRAMES_OK.load(Relaxed) as i64,
+    );
     line("intelligence_mode", INTELLIGENCE_MODE.load(Relaxed));
-    line("intelligence_predicted_severity", INTELLIGENCE_PREDICTED_SEVERITY.load(Relaxed) as i64);
-    line("intelligence_projected_severity", INTELLIGENCE_PROJECTED_SEVERITY.load(Relaxed) as i64);
-    line("intelligence_degradation_likely", INTELLIGENCE_DEGRADATION_LIKELY.load(Relaxed) as i64);
-    line("intelligence_path_score_tenths", INTELLIGENCE_PATH_SCORE_TENTHS.load(Relaxed) as i64);
-    line("intelligence_measured_goodput_kbps", (INTELLIGENCE_GOODPUT_BPS.load(Relaxed) / 1000) as i64);
-    line("intelligence_measured_jitter_tenths_ms", INTELLIGENCE_JITTER_TENTHS_MS.load(Relaxed) as i64);
-    line("intelligence_degradation_probability_milli", INTELLIGENCE_RISK_PROB_MILLI.load(Relaxed) as i64);
-    line("intelligence_risk_calibrated", INTELLIGENCE_RISK_CALIBRATED.load(Relaxed) as i64);
-    line("intelligence_calibration_samples", INTELLIGENCE_CALIBRATION_SAMPLES.load(Relaxed) as i64);
-    line("path_intel_adjustments_total", PATH_INTEL_ADJUSTMENTS.load(Relaxed) as i64);
-    line("udp_loss_per_mille", UDP_LOSS_PER_MILLE.load(Relaxed) as i64);
+    line(
+        "intelligence_predicted_severity",
+        INTELLIGENCE_PREDICTED_SEVERITY.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_projected_severity",
+        INTELLIGENCE_PROJECTED_SEVERITY.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_degradation_likely",
+        INTELLIGENCE_DEGRADATION_LIKELY.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_path_score_tenths",
+        INTELLIGENCE_PATH_SCORE_TENTHS.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_measured_goodput_kbps",
+        (INTELLIGENCE_GOODPUT_BPS.load(Relaxed) / 1000) as i64,
+    );
+    line(
+        "intelligence_measured_jitter_tenths_ms",
+        INTELLIGENCE_JITTER_TENTHS_MS.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_degradation_probability_milli",
+        INTELLIGENCE_RISK_PROB_MILLI.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_risk_calibrated",
+        INTELLIGENCE_RISK_CALIBRATED.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_calibration_samples",
+        INTELLIGENCE_CALIBRATION_SAMPLES.load(Relaxed) as i64,
+    );
+    line(
+        "path_intel_adjustments_total",
+        PATH_INTEL_ADJUSTMENTS.load(Relaxed) as i64,
+    );
+    line(
+        "udp_loss_per_mille",
+        UDP_LOSS_PER_MILLE.load(Relaxed) as i64,
+    );
     line("mux_carriers_active", MUX_CARRIERS_ACTIVE.load(Relaxed));
-    line("mux_streams_opened_total", MUX_STREAMS_OPENED.load(Relaxed) as i64);
-    line("resumable_sessions_active", RESUMABLE_SESSIONS_ACTIVE.load(Relaxed));
-    line("sessions_resumed_total", SESSIONS_RESUMED.load(Relaxed) as i64);
-    line("session_retransmits_total", SESSION_RETRANSMITS.load(Relaxed) as i64);
+    line(
+        "mux_streams_opened_total",
+        MUX_STREAMS_OPENED.load(Relaxed) as i64,
+    );
+    line(
+        "resumable_sessions_active",
+        RESUMABLE_SESSIONS_ACTIVE.load(Relaxed),
+    );
+    line(
+        "sessions_resumed_total",
+        SESSIONS_RESUMED.load(Relaxed) as i64,
+    );
+    line(
+        "session_retransmits_total",
+        SESSION_RETRANSMITS.load(Relaxed) as i64,
+    );
     line("l3_packets_tx_total", L3_PACKETS_TX.load(Relaxed) as i64);
     line("l3_packets_rx_total", L3_PACKETS_RX.load(Relaxed) as i64);
-    line("rekey_rotations_total", REKEY_ROTATIONS.load(Relaxed) as i64);
-    line("udp_transport_sessions_active", UDP_TRANSPORT_SESSIONS.load(Relaxed));
-    line("ktunnel_sessions_active", KTUNNEL_SESSIONS_ACTIVE.load(Relaxed));
+    line(
+        "rekey_rotations_total",
+        REKEY_ROTATIONS.load(Relaxed) as i64,
+    );
+    line(
+        "udp_transport_sessions_active",
+        UDP_TRANSPORT_SESSIONS.load(Relaxed),
+    );
+    line(
+        "ktunnel_sessions_active",
+        KTUNNEL_SESSIONS_ACTIVE.load(Relaxed),
+    );
     line("ktunnel_flows_active", KTUNNEL_FLOWS_ACTIVE.load(Relaxed));
-    line("udp_retransmits_total", UDP_RETRANSMITS.load(Relaxed) as i64);
-    line("udp_fec_recovered_total", UDP_FEC_RECOVERED.load(Relaxed) as i64);
+    line(
+        "udp_retransmits_total",
+        UDP_RETRANSMITS.load(Relaxed) as i64,
+    );
+    line(
+        "udp_fec_recovered_total",
+        UDP_FEC_RECOVERED.load(Relaxed) as i64,
+    );
     line("udp_fec_group_size", UDP_FEC_GROUP_K.load(Relaxed) as i64);
-    line("udp_sessions_evicted_total", UDP_SESSIONS_EVICTED.load(Relaxed) as i64);
-    line("udp_sessions_dropped_cap_total", UDP_SESSIONS_DROPPED_CAP.load(Relaxed) as i64);
-    line("udp_half_open_expired_total", UDP_HALF_OPEN_EXPIRED.load(Relaxed) as i64);
-    line("udp_channel_drops_total", UDP_CHANNEL_DROPS.load(Relaxed) as i64);
-    line("udp_keepalives_sent_total", UDP_KEEPALIVES_SENT.load(Relaxed) as i64);
+    line(
+        "udp_sessions_evicted_total",
+        UDP_SESSIONS_EVICTED.load(Relaxed) as i64,
+    );
+    line(
+        "udp_sessions_dropped_cap_total",
+        UDP_SESSIONS_DROPPED_CAP.load(Relaxed) as i64,
+    );
+    line(
+        "udp_half_open_expired_total",
+        UDP_HALF_OPEN_EXPIRED.load(Relaxed) as i64,
+    );
+    line(
+        "udp_channel_drops_total",
+        UDP_CHANNEL_DROPS.load(Relaxed) as i64,
+    );
+    line(
+        "udp_keepalives_sent_total",
+        UDP_KEEPALIVES_SENT.load(Relaxed) as i64,
+    );
     line("sbsx_sessions_active", SBSX_SESSIONS_ACTIVE.load(Relaxed));
-    line("sbsx_fec_recovered_total", SBSX_FEC_RECOVERED.load(Relaxed) as i64);
-    line("sbsx_cross_path_shards_total", SBSX_CROSS_PATH_SHARDS.load(Relaxed) as i64);
-    line("sbsx_roam_events_total", SBSX_ROAM_EVENTS.load(Relaxed) as i64);
-    line("sbsx_replay_dropped_total", SBSX_REPLAY_DROPPED.load(Relaxed) as i64);
+    line(
+        "sbsx_fec_recovered_total",
+        SBSX_FEC_RECOVERED.load(Relaxed) as i64,
+    );
+    line(
+        "sbsx_cross_path_shards_total",
+        SBSX_CROSS_PATH_SHARDS.load(Relaxed) as i64,
+    );
+    line(
+        "sbsx_roam_events_total",
+        SBSX_ROAM_EVENTS.load(Relaxed) as i64,
+    );
+    line(
+        "sbsx_replay_dropped_total",
+        SBSX_REPLAY_DROPPED.load(Relaxed) as i64,
+    );
     line("sbsx_profile_active", SBSX_PROFILE_ACTIVE.load(Relaxed));
-    line("predict_prewarm_active", PREDICT_PREWARM_ACTIVE.load(Relaxed));
-    line("stealth_idle_mux_closed_total", STEALTH_IDLE_MUX_CLOSED.load(Relaxed) as i64);
-    line("intelligence_bandit_updates_total", INTELLIGENCE_BANDIT_UPDATES.load(Relaxed) as i64);
+    line(
+        "predict_prewarm_active",
+        PREDICT_PREWARM_ACTIVE.load(Relaxed),
+    );
+    line(
+        "stealth_idle_mux_closed_total",
+        STEALTH_IDLE_MUX_CLOSED.load(Relaxed) as i64,
+    );
+    line(
+        "intelligence_bandit_updates_total",
+        INTELLIGENCE_BANDIT_UPDATES.load(Relaxed) as i64,
+    );
     line("censor_regime", CENSOR_REGIME.load(Relaxed));
     line("censor_confidence", CENSOR_CONFIDENCE.load(Relaxed));
-    line("censor_transitions_total", CENSOR_TRANSITIONS.load(Relaxed) as i64);
-    line("censor_alerts_sent_total", CENSOR_ALERTS_SENT.load(Relaxed) as i64);
-    line("reverse_exits_connected", REVERSE_EXITS_CONNECTED.load(Relaxed));
+    line(
+        "censor_transitions_total",
+        CENSOR_TRANSITIONS.load(Relaxed) as i64,
+    );
+    line(
+        "censor_alerts_sent_total",
+        CENSOR_ALERTS_SENT.load(Relaxed) as i64,
+    );
+    line(
+        "reverse_exits_connected",
+        REVERSE_EXITS_CONNECTED.load(Relaxed),
+    );
     line("ws_sessions_active", WS_SESSIONS_ACTIVE.load(Relaxed));
     line("wss_sessions_active", WSS_SESSIONS_ACTIVE.load(Relaxed));
-    line("ssh_carrier_sessions_active", SSH_CARRIER_SESSIONS.load(Relaxed));
-    line("watchdog_events_total", WATCHDOG_EVENTS.load(Relaxed) as i64);
+    line(
+        "ssh_carrier_sessions_active",
+        SSH_CARRIER_SESSIONS.load(Relaxed),
+    );
+    line(
+        "watchdog_events_total",
+        WATCHDOG_EVENTS.load(Relaxed) as i64,
+    );
     line("fallback_active", FALLBACK_ACTIVE.load(Relaxed));
-    line("fallback_evicted_total", FALLBACK_EVICTED.load(Relaxed) as i64);
-    line("bridge_replay_dropped_total", BRIDGE_REPLAY_DROPPED.load(Relaxed) as i64);
-    line("bridge_handshake_rejected_total", BRIDGE_HS_REJECTED.load(Relaxed) as i64);
-    line("logs_suppressed_total", LOGS_SUPPRESSED.load(Relaxed) as i64);
+    line(
+        "fallback_evicted_total",
+        FALLBACK_EVICTED.load(Relaxed) as i64,
+    );
+    line(
+        "bridge_replay_dropped_total",
+        BRIDGE_REPLAY_DROPPED.load(Relaxed) as i64,
+    );
+    line(
+        "bridge_handshake_rejected_total",
+        BRIDGE_HS_REJECTED.load(Relaxed) as i64,
+    );
+    line(
+        "logs_suppressed_total",
+        LOGS_SUPPRESSED.load(Relaxed) as i64,
+    );
     let decoy_up = DECOY_UP.load(Relaxed);
     if decoy_up >= 0 {
         line("decoy_up", decoy_up);
         line("decoy_rtt_ms", DECOY_RTT_MS.load(Relaxed) as i64);
     }
     let rank_rows: [(&str, i64, i64); 6] = [
-        ("sbsx", RANK_SCORE_SBSX.load(Relaxed), RANK_OK_PM_SBSX.load(Relaxed)),
-        ("udp", RANK_SCORE_UDP.load(Relaxed), RANK_OK_PM_UDP.load(Relaxed)),
-        ("ktunnel", RANK_SCORE_KTUNNEL.load(Relaxed), RANK_OK_PM_KTUNNEL.load(Relaxed)),
-        ("wss", RANK_SCORE_WSS.load(Relaxed), RANK_OK_PM_WSS.load(Relaxed)),
-        ("tcp", RANK_SCORE_TCP.load(Relaxed), RANK_OK_PM_TCP.load(Relaxed)),
-        ("gost", RANK_SCORE_GOST.load(Relaxed), RANK_OK_PM_GOST.load(Relaxed)),
+        (
+            "sbsx",
+            RANK_SCORE_SBSX.load(Relaxed),
+            RANK_OK_PM_SBSX.load(Relaxed),
+        ),
+        (
+            "udp",
+            RANK_SCORE_UDP.load(Relaxed),
+            RANK_OK_PM_UDP.load(Relaxed),
+        ),
+        (
+            "ktunnel",
+            RANK_SCORE_KTUNNEL.load(Relaxed),
+            RANK_OK_PM_KTUNNEL.load(Relaxed),
+        ),
+        (
+            "wss",
+            RANK_SCORE_WSS.load(Relaxed),
+            RANK_OK_PM_WSS.load(Relaxed),
+        ),
+        (
+            "tcp",
+            RANK_SCORE_TCP.load(Relaxed),
+            RANK_OK_PM_TCP.load(Relaxed),
+        ),
+        (
+            "gost",
+            RANK_SCORE_GOST.load(Relaxed),
+            RANK_OK_PM_GOST.load(Relaxed),
+        ),
     ];
     for (carrier, score_t, ok_pm) in rank_rows {
         if score_t >= 0 {
@@ -398,7 +644,9 @@ pub async fn serve(addr: String, exits: Option<Arc<Exits>>) {
         tokio::spawn(async move {
             let _permit = permit;
             let mut buf = [0u8; 512];
-            let n = match tokio::time::timeout(std::time::Duration::from_secs(2), c.read(&mut buf)).await {
+            let n = match tokio::time::timeout(std::time::Duration::from_secs(2), c.read(&mut buf))
+                .await
+            {
                 Ok(Ok(n)) => n,
                 _ => 0,
             };
@@ -408,7 +656,9 @@ pub async fn serve(addr: String, exits: Option<Arc<Exits>>) {
             // needs at least one live exit; exit/bridge roles have no upstream to wait for).
             // Every other path keeps returning metrics, exactly as before.
             let (status, ctype, body) = match path {
-                "/healthz" | "/livez" => ("200 OK", "text/plain; charset=utf-8", "ok\n".to_string()),
+                "/healthz" | "/livez" => {
+                    ("200 OK", "text/plain; charset=utf-8", "ok\n".to_string())
+                }
                 "/readyz" => {
                     let ready = match exits.as_deref() {
                         Some(e) => e.snapshot().iter().any(|x| x.up),
@@ -417,10 +667,18 @@ pub async fn serve(addr: String, exits: Option<Arc<Exits>>) {
                     if ready {
                         ("200 OK", "text/plain; charset=utf-8", "ready\n".to_string())
                     } else {
-                        ("503 Service Unavailable", "text/plain; charset=utf-8", "no live exit\n".to_string())
+                        (
+                            "503 Service Unavailable",
+                            "text/plain; charset=utf-8",
+                            "no live exit\n".to_string(),
+                        )
                     }
                 }
-                _ => ("200 OK", "text/plain; version=0.0.4", render(exits.as_deref())),
+                _ => (
+                    "200 OK",
+                    "text/plain; version=0.0.4",
+                    render(exits.as_deref()),
+                ),
             };
             let resp = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -449,6 +707,8 @@ mod metrics_format_tests {
         assert!(out.contains("peyvand_uptime_seconds "));
         assert!(out.contains("peyvand_build_info{version=\""));
         // every non-comment line must still start with the metric name (script compatibility)
-        assert!(out.lines().all(|l| l.starts_with("peyvand_") || l.starts_with("# TYPE ")));
+        assert!(out
+            .lines()
+            .all(|l| l.starts_with("peyvand_") || l.starts_with("# TYPE ")));
     }
 }

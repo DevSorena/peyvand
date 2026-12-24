@@ -129,7 +129,15 @@ pub fn derive_profile(key: &[u8], epoch: u64, family: Family) -> Profile {
 /// Like `derive_profile` with a per-instance salt. The receiver never needs the grid, so the
 /// salt is free: every client process gets its own grid even when many share one PSK.
 pub fn derive_profile_salted(key: &[u8], epoch: u64, family: Family, salt: u64) -> Profile {
-    let d = prf(key, &[b"grid", &epoch.to_be_bytes(), &[family.code()], &salt.to_be_bytes()]);
+    let d = prf(
+        key,
+        &[
+            b"grid",
+            &epoch.to_be_bytes(),
+            &[family.code()],
+            &salt.to_be_bytes(),
+        ],
+    );
     let mut sizes: Vec<u16> = family
         .anchors()
         .iter()
@@ -270,7 +278,9 @@ static WIRE_BYTES: AtomicU64 = AtomicU64::new(0);
 /// MORPH switches itself off and the carrier keeps working with plain frames.
 pub fn self_check(key: &[u8], p: &Profile) -> bool {
     for len in [MIN_INNER, 200usize, 1216] {
-        let frame: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31).wrapping_add(7)) as u8).collect();
+        let frame: Vec<u8> = (0..len)
+            .map(|i| (i.wrapping_mul(31).wrapping_add(7)) as u8)
+            .collect();
         for r in [0u32, 1] {
             let w = wrap(key, &frame, p, r);
             if w.len() > MAX_WIRE || unwrap(key, &w) != Some(&frame[..]) {
@@ -333,10 +343,17 @@ pub fn profile_for_key(key: &[u8], now: u64) -> Option<Arc<Profile>> {
     let profile = Arc::new(derive_profile_salted(key, epoch, family, instance_salt()));
     if !self_check(key, &profile) {
         BROKEN.store(true, Relaxed);
-        eprintln!("[morph] self-check failed for family {}: MORPH disabled, plain frames are used", family.as_str());
+        eprintln!(
+            "[morph] self-check failed for family {}: MORPH disabled, plain frames are used",
+            family.as_str()
+        );
         return None;
     }
-    *g = Some(Active { epoch, key: key.to_vec(), profile: profile.clone() });
+    *g = Some(Active {
+        epoch,
+        key: key.to_vec(),
+        profile: profile.clone(),
+    });
     Some(profile)
 }
 
@@ -350,7 +367,13 @@ pub fn wrap_in_place(key: &[u8], mut frame: Vec<u8>, p: &Profile, r: u32) -> Vec
     let need = orig_len + TRAILER_LEN;
     let mut fit = p.sizes.iter().map(|&s| s as usize).filter(|&s| s >= need);
     let target = match (fit.next(), fit.next()) {
-        (Some(a), Some(b)) => if r % 4 == 0 { b } else { a },
+        (Some(a), Some(b)) => {
+            if r % 4 == 0 {
+                b
+            } else {
+                a
+            }
+        }
         (Some(a), None) => a,
         (None, _) => need,
     };
@@ -394,13 +417,21 @@ pub fn active_carrier_name() -> Option<&'static str> {
 
 /// `(frames, inner bytes, wire bytes)` since start. Wire minus inner is the padding overhead.
 pub fn overhead() -> (u64, u64, u64) {
-    (WRAPPED_FRAMES.load(Relaxed), INNER_BYTES.load(Relaxed), WIRE_BYTES.load(Relaxed))
+    (
+        WRAPPED_FRAMES.load(Relaxed),
+        INNER_BYTES.load(Relaxed),
+        WIRE_BYTES.load(Relaxed),
+    )
 }
 
 /// One-line status for the live report.
 pub fn status_line() -> String {
     let (frames, inner, wire) = overhead();
-    let pct = if inner > 0 { (wire.saturating_sub(inner)) as f64 * 100.0 / inner as f64 } else { 0.0 };
+    let pct = if inner > 0 {
+        (wire.saturating_sub(inner)) as f64 * 100.0 / inner as f64
+    } else {
+        0.0
+    };
     let (fam, sizes) = {
         let g = CACHE.read().unwrap_or_else(|e| e.into_inner());
         match g.as_ref() {
@@ -408,8 +439,14 @@ pub fn status_line() -> String {
             None => ("-", "[]".to_string()),
         }
     };
-    let broken = if BROKEN.load(Relaxed) { " (DISABLED by self-check)" } else { "" };
-    format!("family {fam}, grid {sizes}, {frames} frames shaped, padding overhead {pct:.1}%{broken}\n")
+    let broken = if BROKEN.load(Relaxed) {
+        " (DISABLED by self-check)"
+    } else {
+        ""
+    };
+    format!(
+        "family {fam}, grid {sizes}, {frames} frames shaped, padding overhead {pct:.1}%{broken}\n"
+    )
 }
 
 /// Random factor in permille, 600..=1600, applied to the inter-burst pacing gap.
@@ -491,7 +528,11 @@ mod tests {
             for len in MIN_INNER..=1216 {
                 for r in [0u32, 1, 2, 3, 4] {
                     let w = wrap(KEY, &fake_frame(len), &p, r);
-                    assert!(p.sizes.contains(&(w.len() as u16)), "len {len} -> {} not in grid", w.len());
+                    assert!(
+                        p.sizes.contains(&(w.len() as u16)),
+                        "len {len} -> {} not in grid",
+                        w.len()
+                    );
                 }
             }
         }
@@ -499,10 +540,17 @@ mod tests {
 
     #[test]
     fn grid_is_key_and_epoch_dependent_but_deterministic() {
-        assert_eq!(derive_profile(KEY, 5, Family::Quic), derive_profile(KEY, 5, Family::Quic));
-        let by_key: HashSet<Vec<u16>> = (0u8..8).map(|i| derive_profile(&[i; 16], 5, Family::Web).sizes).collect();
+        assert_eq!(
+            derive_profile(KEY, 5, Family::Quic),
+            derive_profile(KEY, 5, Family::Quic)
+        );
+        let by_key: HashSet<Vec<u16>> = (0u8..8)
+            .map(|i| derive_profile(&[i; 16], 5, Family::Web).sizes)
+            .collect();
         assert!(by_key.len() > 1, "different keys must give different grids");
-        let by_epoch: HashSet<Vec<u16>> = (0u64..8).map(|e| derive_profile(KEY, e, Family::Video).sizes).collect();
+        let by_epoch: HashSet<Vec<u16>> = (0u64..8)
+            .map(|e| derive_profile(KEY, e, Family::Video).sizes)
+            .collect();
         assert!(by_epoch.len() > 1, "the grid must drift between epochs");
     }
 
@@ -513,7 +561,10 @@ mod tests {
                 let p = derive_profile(KEY, epoch, fam);
                 assert!(p.sizes.windows(2).all(|w| w[0] < w[1]));
                 assert!(p.sizes.iter().all(|&s| (s as usize) <= MAX_WIRE));
-                assert!(*p.sizes.last().unwrap() as usize >= 1216, "bulk frames must fit the grid");
+                assert!(
+                    *p.sizes.last().unwrap() as usize >= 1216,
+                    "bulk frames must fit the grid"
+                );
             }
         }
     }
@@ -528,7 +579,11 @@ mod tests {
         let mut w = wrap(KEY, &f, &p, 0);
         let n = w.len();
         w[n - 1] ^= 0x01;
-        assert_ne!(unwrap(KEY, &w), Some(&f[..]), "a flipped trailer must not decode to the frame");
+        assert_ne!(
+            unwrap(KEY, &w),
+            Some(&f[..]),
+            "a flipped trailer must not decode to the frame"
+        );
     }
 
     #[test]
@@ -574,7 +629,10 @@ mod tests {
         }
         assert_eq!(jitter_gap(Duration::ZERO), Duration::ZERO);
         if !enabled() {
-            assert_eq!(jitter_gap(Duration::from_millis(10)), Duration::from_millis(10));
+            assert_eq!(
+                jitter_gap(Duration::from_millis(10)),
+                Duration::from_millis(10)
+            );
         } else {
             let g = jitter_gap(Duration::from_millis(100));
             assert!(g >= Duration::from_millis(60) && g <= Duration::from_millis(160));
@@ -588,8 +646,14 @@ mod tests {
                 assert!(self_check(KEY, &derive_profile(KEY, epoch, fam)));
             }
         }
-        let too_big = Profile { family: Family::Quic, sizes: vec![2000] };
-        assert!(!self_check(KEY, &too_big), "a grid above MAX_WIRE must be caught");
+        let too_big = Profile {
+            family: Family::Quic,
+            sizes: vec![2000],
+        };
+        assert!(
+            !self_check(KEY, &too_big),
+            "a grid above MAX_WIRE must be caught"
+        );
     }
 
     #[test]
@@ -600,12 +664,22 @@ mod tests {
 
     #[test]
     fn salted_grids_differ_per_instance_but_stay_valid() {
-        let grids: HashSet<Vec<u16>> =
-            (0u64..12).map(|salt| derive_profile_salted(KEY, 5, Family::Web, salt).sizes).collect();
-        assert!(grids.len() > 1, "instances sharing a PSK must not share one grid");
-        assert_eq!(derive_profile(KEY, 5, Family::Web), derive_profile_salted(KEY, 5, Family::Web, 0));
+        let grids: HashSet<Vec<u16>> = (0u64..12)
+            .map(|salt| derive_profile_salted(KEY, 5, Family::Web, salt).sizes)
+            .collect();
+        assert!(
+            grids.len() > 1,
+            "instances sharing a PSK must not share one grid"
+        );
+        assert_eq!(
+            derive_profile(KEY, 5, Family::Web),
+            derive_profile_salted(KEY, 5, Family::Web, 0)
+        );
         for salt in 0u64..40 {
-            assert!(self_check(KEY, &derive_profile_salted(KEY, 9, Family::Quic, salt)));
+            assert!(self_check(
+                KEY,
+                &derive_profile_salted(KEY, 9, Family::Quic, salt)
+            ));
         }
     }
 
@@ -617,7 +691,10 @@ mod tests {
         }
         assert_eq!(jitter_keepalive(Duration::ZERO), Duration::ZERO);
         if !enabled() {
-            assert_eq!(jitter_keepalive(Duration::from_secs(20)), Duration::from_secs(20));
+            assert_eq!(
+                jitter_keepalive(Duration::from_secs(20)),
+                Duration::from_secs(20)
+            );
         } else {
             let d = jitter_keepalive(Duration::from_secs(20));
             assert!(d >= Duration::from_secs(10) && d <= Duration::from_secs(24));

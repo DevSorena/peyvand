@@ -25,7 +25,9 @@ pub fn parse_port_spec(spec: &str) -> Result<Vec<u16>> {
                 (p.clone(), p)
             }
         };
-        let (Ok(lo), Ok(hi)) = (lo, hi) else { bail!("bad port entry: {part}") };
+        let (Ok(lo), Ok(hi)) = (lo, hi) else {
+            bail!("bad port entry: {part}")
+        };
         if lo == 0 || hi < lo {
             bail!("bad port range: {part}");
         }
@@ -48,7 +50,8 @@ pub fn parse_port_spec(spec: &str) -> Result<Vec<u16>> {
 }
 
 fn slot_index(len: usize, secret: &[u8], slot: u64) -> usize {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret).expect("hmac accepts any key length");
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(secret).expect("hmac accepts any key length");
     mac.update(b"peyvand-porthop-v1");
     mac.update(&slot.to_be_bytes());
     let out = mac.finalize().into_bytes();
@@ -108,7 +111,10 @@ mod tests {
 
     #[test]
     fn parses_lists_and_ranges() {
-        assert_eq!(parse_port_spec("443, 8443,20000-20002").unwrap(), vec![443, 8443, 20000, 20001, 20002]);
+        assert_eq!(
+            parse_port_spec("443, 8443,20000-20002").unwrap(),
+            vec![443, 8443, 20000, 20001, 20002]
+        );
         assert_eq!(parse_port_spec("443,443").unwrap(), vec![443]);
     }
 
@@ -134,12 +140,17 @@ mod tests {
     #[test]
     fn different_secret_or_slot_changes_port_eventually() {
         let ports = parse_port_spec("20000-20999").unwrap();
-        let distinct: std::collections::HashSet<u16> =
-            (0..50u64).map(|i| slot_port(&ports, b"k1", i * 30, 30).unwrap()).collect();
+        let distinct: std::collections::HashSet<u16> = (0..50u64)
+            .map(|i| slot_port(&ports, b"k1", i * 30, 30).unwrap())
+            .collect();
         assert!(distinct.len() > 20);
         assert_ne!(
-            (0..20u64).map(|i| slot_port(&ports, b"k1", i * 30, 30).unwrap()).collect::<Vec<_>>(),
-            (0..20u64).map(|i| slot_port(&ports, b"k2", i * 30, 30).unwrap()).collect::<Vec<_>>()
+            (0..20u64)
+                .map(|i| slot_port(&ports, b"k1", i * 30, 30).unwrap())
+                .collect::<Vec<_>>(),
+            (0..20u64)
+                .map(|i| slot_port(&ports, b"k2", i * 30, 30).unwrap())
+                .collect::<Vec<_>>()
         );
     }
 

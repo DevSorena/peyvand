@@ -47,11 +47,26 @@ impl PeyvandLightConfig {
             bail!("role must be 'server' or 'client' (got '{}')", self.role);
         }
         let n = self.tun_name.len();
-        if n == 0 || n > 15 || !self.tun_name.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
-            bail!("interface name '{}' must be 1-15 characters of letters, digits, _ . -", self.tun_name);
+        if n == 0
+            || n > 15
+            || !self
+                .tun_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+        {
+            bail!(
+                "interface name '{}' must be 1-15 characters of letters, digits, _ . -",
+                self.tun_name
+            );
         }
-        let a: Ipv4Addr = self.tun_ip.parse().map_err(|_| anyhow::anyhow!("inner IP '{}' is not a valid IPv4", self.tun_ip))?;
-        let b: Ipv4Addr = self.peer_ip.parse().map_err(|_| anyhow::anyhow!("peer inner IP '{}' is not a valid IPv4", self.peer_ip))?;
+        let a: Ipv4Addr = self
+            .tun_ip
+            .parse()
+            .map_err(|_| anyhow::anyhow!("inner IP '{}' is not a valid IPv4", self.tun_ip))?;
+        let b: Ipv4Addr = self
+            .peer_ip
+            .parse()
+            .map_err(|_| anyhow::anyhow!("peer inner IP '{}' is not a valid IPv4", self.peer_ip))?;
         if a == b {
             bail!("inner IP and peer inner IP must differ (both are {a})");
         }
@@ -60,11 +75,17 @@ impl PeyvandLightConfig {
         }
         if self.role == "server" {
             if !self.listen.is_empty() && self.listen.parse::<SocketAddr>().is_err() {
-                bail!("listen '{}' must be ip:port, e.g. 0.0.0.0:2096", self.listen);
+                bail!(
+                    "listen '{}' must be ip:port, e.g. 0.0.0.0:2096",
+                    self.listen
+                );
             }
         } else {
             if self.remote.parse::<SocketAddr>().is_err() {
-                bail!("remote '{}' must be ip:port, e.g. 203.0.113.9:2096", self.remote);
+                bail!(
+                    "remote '{}' must be ip:port, e.g. 203.0.113.9:2096",
+                    self.remote
+                );
             }
             if !self.local.is_empty() && self.local.parse::<IpAddr>().is_err() {
                 bail!("local bind '{}' is not a valid IP", self.local);
@@ -101,7 +122,11 @@ impl PeyvandLightConfig {
             secret: g("secret", ""),
             tun_name: {
                 let t = g("tun_name", "peyvand_light0");
-                if t.is_empty() { "peyvand_light0".into() } else { t }
+                if t.is_empty() {
+                    "peyvand_light0".into()
+                } else {
+                    t
+                }
             },
             tun_ip: g("tun_ip", "10.200.0.1"),
             peer_ip: g("peer_ip", "10.200.0.2"),
@@ -165,7 +190,15 @@ mod tests {
     fn save_load_roundtrip_survives_awkward_secrets() {
         let dir = std::env::temp_dir().join(format!("peyvand_light-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for secret in ["plain", "00123", "12345678901234567890", "a\"b\\c", "mtu", "role", "with space"] {
+        for secret in [
+            "plain",
+            "00123",
+            "12345678901234567890",
+            "a\"b\\c",
+            "mtu",
+            "role",
+            "with space",
+        ] {
             let p = dir.join("c.json");
             sample(secret).save(&p).unwrap();
             let back = PeyvandLightConfig::load(&p).unwrap();
@@ -206,9 +239,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("peyvand_light-legacy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("old.json");
-        std::fs::write(&p, "{\n  \"role\": \"server\",\n  \"secret\": 00123,\n  \"mtu\": 1380\n}\n").unwrap();
+        std::fs::write(
+            &p,
+            "{\n  \"role\": \"server\",\n  \"secret\": 00123,\n  \"mtu\": 1380\n}\n",
+        )
+        .unwrap();
         let c = PeyvandLightConfig::load(&p).unwrap();
-        assert_eq!((c.role.as_str(), c.secret.as_str(), c.mtu), ("server", "00123", 1380));
+        assert_eq!(
+            (c.role.as_str(), c.secret.as_str(), c.mtu),
+            ("server", "00123", 1380)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -220,7 +260,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("c.json");
         sample("s").save(&p).unwrap();
-        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

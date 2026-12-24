@@ -81,9 +81,27 @@ pub struct Policy {
 
 pub fn policy(t: Tier) -> Policy {
     match t {
-        Tier::Full => Policy { streams: true, max_request_bytes: 0, interactive: true, normal: true, bulk: true },
-        Tier::Slow => Policy { streams: false, max_request_bytes: 16 * 1024, interactive: true, normal: true, bulk: false },
-        Tier::Mailbag => Policy { streams: false, max_request_bytes: 256 * 1024, interactive: true, normal: false, bulk: false },
+        Tier::Full => Policy {
+            streams: true,
+            max_request_bytes: 0,
+            interactive: true,
+            normal: true,
+            bulk: true,
+        },
+        Tier::Slow => Policy {
+            streams: false,
+            max_request_bytes: 16 * 1024,
+            interactive: true,
+            normal: true,
+            bulk: false,
+        },
+        Tier::Mailbag => Policy {
+            streams: false,
+            max_request_bytes: 256 * 1024,
+            interactive: true,
+            normal: false,
+            bulk: false,
+        },
     }
 }
 
@@ -147,7 +165,11 @@ impl Default for Ladder {
 
 impl Ladder {
     pub fn new() -> Ladder {
-        Ladder { tier: Tier::Full, since: 0, cand: None }
+        Ladder {
+            tier: Tier::Full,
+            since: 0,
+            cand: None,
+        }
     }
 
     pub fn tier(&self) -> Tier {
@@ -193,7 +215,11 @@ impl Ladder {
         let mut target = self.target(&inp);
         // promotion moves one step at a time
         if target.level() + 1 < self.tier.level() {
-            target = if self.tier == Tier::Mailbag { Tier::Slow } else { Tier::Full };
+            target = if self.tier == Tier::Mailbag {
+                Tier::Slow
+            } else {
+                Tier::Full
+            };
         }
         if target == self.tier {
             self.cand = None;
@@ -240,7 +266,12 @@ mod tests {
     use super::*;
 
     fn inp(up: bool, kbps: Option<u32>, loss: f64, regime: CensorRegime) -> Input {
-        Input { regime, link_up: up, goodput_kbps: kbps, loss }
+        Input {
+            regime,
+            link_up: up,
+            goodput_kbps: kbps,
+            loss,
+        }
     }
 
     fn healthy() -> Input {
@@ -276,7 +307,13 @@ mod tests {
         let bad = inp(true, Some(2), 0.1, CensorRegime::Clean);
         assert!(l.observe(bad, 0).is_none());
         assert!(l.observe(bad, 59).is_none());
-        assert_eq!(l.observe(bad, 60), Some(Transition { from: Tier::Full, to: Tier::Slow }));
+        assert_eq!(
+            l.observe(bad, 60),
+            Some(Transition {
+                from: Tier::Full,
+                to: Tier::Slow
+            })
+        );
         assert_eq!(l.tier(), Tier::Slow);
         assert_eq!(l.since(), 60);
     }
@@ -296,7 +333,13 @@ mod tests {
         let down = inp(false, None, 1.0, CensorRegime::InternationalBlackout);
         l.observe(down, 0);
         assert!(l.observe(down, 299).is_none());
-        assert_eq!(l.observe(down, 300), Some(Transition { from: Tier::Full, to: Tier::Mailbag }));
+        assert_eq!(
+            l.observe(down, 300),
+            Some(Transition {
+                from: Tier::Full,
+                to: Tier::Mailbag
+            })
+        );
     }
 
     #[test]
@@ -310,11 +353,23 @@ mod tests {
         let good = healthy();
         l.observe(good, 400);
         assert!(l.observe(good, 429).is_none());
-        assert_eq!(l.observe(good, 430), Some(Transition { from: Tier::Mailbag, to: Tier::Slow }));
+        assert_eq!(
+            l.observe(good, 430),
+            Some(Transition {
+                from: Tier::Mailbag,
+                to: Tier::Slow
+            })
+        );
         // then Slow -> Full after 120 more seconds
         l.observe(good, 431);
         assert!(l.observe(good, 550).is_none());
-        assert_eq!(l.observe(good, 551), Some(Transition { from: Tier::Slow, to: Tier::Full }));
+        assert_eq!(
+            l.observe(good, 551),
+            Some(Transition {
+                from: Tier::Slow,
+                to: Tier::Full
+            })
+        );
     }
 
     #[test]
@@ -335,7 +390,9 @@ mod tests {
     #[test]
     fn policies_tighten_down_the_ladder() {
         assert!(policy(Tier::Full).streams && policy(Tier::Full).bulk);
-        assert!(!policy(Tier::Slow).streams && !policy(Tier::Slow).bulk && policy(Tier::Slow).normal);
+        assert!(
+            !policy(Tier::Slow).streams && !policy(Tier::Slow).bulk && policy(Tier::Slow).normal
+        );
         assert!(!policy(Tier::Mailbag).normal && policy(Tier::Mailbag).interactive);
         assert!(policy(Tier::Slow).max_request_bytes < policy(Tier::Mailbag).max_request_bytes);
     }

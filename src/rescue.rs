@@ -9,10 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-pub const DEFAULT_EGRESS_ALLOWED_HOSTS: &[&str] = &[
-    "api.telegram.org",
-    "api.cloudflare.com",
-];
+pub const DEFAULT_EGRESS_ALLOWED_HOSTS: &[&str] = &["api.telegram.org", "api.cloudflare.com"];
 
 pub fn egress_host_allowed(host: &str, port: u16, extra_allowed: &[String]) -> bool {
     if port != 443 {
@@ -67,7 +64,12 @@ pub async fn detect_one_way_block(
     } else {
         format!("Both ICMP and TCP to {addr} failed; check firewall or try Bridge/Spoof mode.")
     };
-    OneWayCheckResult { icmp_ok, tcp_outbound_ok, one_way_suspected, rescue_advice }
+    OneWayCheckResult {
+        icmp_ok,
+        tcp_outbound_ok,
+        one_way_suspected,
+        rescue_advice,
+    }
 }
 
 pub async fn serve_egress_bridge(
@@ -177,6 +179,10 @@ mod tests {
         assert!(egress_host_allowed("API.CLOUDFLARE.COM.", 443, &[]));
         assert!(!egress_host_allowed("api.telegram.org", 80, &[]));
         assert!(!egress_host_allowed("evil.example.com", 443, &[]));
-        assert!(egress_host_allowed("hooks.myorg.ir", 443, &["hooks.myorg.ir".into()]));
+        assert!(egress_host_allowed(
+            "hooks.myorg.ir",
+            443,
+            &["hooks.myorg.ir".into()]
+        ));
     }
 }

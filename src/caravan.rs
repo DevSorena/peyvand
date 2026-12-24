@@ -83,7 +83,13 @@ impl Class {
 
 fn clean(s: &str) -> String {
     s.chars()
-        .map(|c| if c.is_whitespace() || matches!(c, '|' | ',' | '~' | ';') { '_' } else { c })
+        .map(|c| {
+            if c.is_whitespace() || matches!(c, '|' | ',' | '~' | ';') {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -153,7 +159,15 @@ impl Directory {
     }
 
     /// Add or refresh a gateway's advertised data (measurements are kept).
-    pub fn upsert(&mut self, id: &str, addr: &str, uplink: Uplink, advertised_kbps: u32, capacity_clients: u32, now: u64) -> bool {
+    pub fn upsert(
+        &mut self,
+        id: &str,
+        addr: &str,
+        uplink: Uplink,
+        advertised_kbps: u32,
+        capacity_clients: u32,
+        now: u64,
+    ) -> bool {
         let id = clean(id);
         let addr = clean(addr);
         if id.is_empty() || addr.is_empty() {
@@ -185,13 +199,19 @@ impl Directory {
 
     /// Record the outcome of using a gateway. `kbps` / `loss` are measurements when available.
     pub fn observe(&mut self, id: &str, ok: bool, kbps: Option<u32>, loss: Option<f64>, now: u64) {
-        let Some(g) = self.gws.get_mut(id) else { return };
+        let Some(g) = self.gws.get_mut(id) else {
+            return;
+        };
         if ok {
             g.strikes = 0;
             g.banned_until = 0;
             g.last_seen = now;
             if let Some(k) = kbps {
-                g.measured_kbps = if g.measured_kbps <= 0.0 { k as f64 } else { g.measured_kbps * 0.7 + k as f64 * 0.3 };
+                g.measured_kbps = if g.measured_kbps <= 0.0 {
+                    k as f64
+                } else {
+                    g.measured_kbps * 0.7 + k as f64 * 0.3
+                };
             }
             if let Some(l) = loss {
                 if l.is_finite() {
@@ -226,7 +246,11 @@ impl Directory {
     }
 
     fn score(g: &Gateway, now: u64, class: Class) -> f64 {
-        let kbps = if g.measured_kbps > 0.0 { g.measured_kbps } else { g.advertised_kbps as f64 * 0.5 };
+        let kbps = if g.measured_kbps > 0.0 {
+            g.measured_kbps
+        } else {
+            g.advertised_kbps as f64 * 0.5
+        };
         let q = (1.0 - g.loss).clamp(0.02, 1.0);
         let load = 1.0 - (g.clients as f64 / g.capacity_clients.max(1) as f64);
         let age = now.saturating_sub(g.last_seen);
@@ -248,7 +272,11 @@ impl Directory {
             .filter(|g| !g.is_banned(now) && g.clients < g.capacity_clients)
             .map(|g| (Self::score(g, now, class), g))
             .collect();
-        v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(Ordering::Equal).then_with(|| a.1.id.cmp(&b.1.id)));
+        v.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
         v.into_iter().map(|(_, g)| g.id.clone()).collect()
     }
 
@@ -267,7 +295,11 @@ impl Directory {
                 "  {:<12} {:<11} {:>6.0} kbps  loss {:>3.0}%  clients {}/{}  {}\n",
                 g.id,
                 g.uplink.as_str(),
-                if g.measured_kbps > 0.0 { g.measured_kbps } else { g.advertised_kbps as f64 },
+                if g.measured_kbps > 0.0 {
+                    g.measured_kbps
+                } else {
+                    g.advertised_kbps as f64
+                },
                 g.loss * 100.0,
                 g.clients,
                 g.capacity_clients,
@@ -357,7 +389,14 @@ impl Directory {
             .into_iter()
             .map(|id| {
                 let g = &self.gws[id];
-                format!("gw~{}~{}~{}~{}~{}", g.id, g.addr, g.uplink.as_str(), g.advertised_kbps, g.capacity_clients)
+                format!(
+                    "gw~{}~{}~{}~{}~{}",
+                    g.id,
+                    g.addr,
+                    g.uplink.as_str(),
+                    g.advertised_kbps,
+                    g.capacity_clients
+                )
             })
             .collect();
         let body = format!("kg1|{}|{}", now, entries.join(","));
@@ -366,7 +405,13 @@ impl Directory {
     }
 
     /// Verify a `kg1` line and merge its gateways. Returns how many were added or refreshed.
-    pub fn merge_line(&mut self, pubkey: &[u8; 32], line: &str, now: u64, min_ts: u64) -> Result<usize, String> {
+    pub fn merge_line(
+        &mut self,
+        pubkey: &[u8; 32],
+        line: &str,
+        now: u64,
+        min_ts: u64,
+    ) -> Result<usize, String> {
         let parts: Vec<&str> = line.trim().split('|').collect();
         if parts.len() != 4 || parts[0] != "kg1" {
             return Err("not a kg1 line".to_string());
@@ -379,7 +424,9 @@ impl Directory {
             return Err("kg1 line older than one already accepted".to_string());
         }
         let sig_vec = crate::util::unhex(parts[3]).map_err(|_| "bad signature hex".to_string())?;
-        let sig: [u8; 64] = sig_vec.try_into().map_err(|_| "signature must be 64 bytes".to_string())?;
+        let sig: [u8; 64] = sig_vec
+            .try_into()
+            .map_err(|_| "signature must be 64 bytes".to_string())?;
         let body = format!("{}|{}|{}", parts[0], parts[1], parts[2]);
         if !crate::ed25519::verify(pubkey, body.as_bytes(), &sig) {
             return Err("bad signature".to_string());
@@ -390,7 +437,9 @@ impl Directory {
             if f.len() != 6 || f[0] != "gw" {
                 continue;
             }
-            let (Ok(kbps), Ok(cap)) = (f[4].parse::<u32>(), f[5].parse::<u32>()) else { continue };
+            let (Ok(kbps), Ok(cap)) = (f[4].parse::<u32>(), f[5].parse::<u32>()) else {
+                continue;
+            };
             if self.upsert(f[1], f[2], Uplink::parse(f[3]), kbps, cap, now) {
                 n += 1;
             }
@@ -424,7 +473,9 @@ impl<T> PartialOrd for Entry<T> {
 impl<T> Ord for Entry<T> {
     // BinaryHeap is a max-heap; reverse so the smallest finish tag (then the oldest) pops first
     fn cmp(&self, o: &Self) -> Ordering {
-        o.finish.total_cmp(&self.finish).then_with(|| o.seq.cmp(&self.seq))
+        o.finish
+            .total_cmp(&self.finish)
+            .then_with(|| o.seq.cmp(&self.seq))
     }
 }
 
@@ -447,7 +498,12 @@ impl<T> Default for FairScheduler<T> {
 
 impl<T> FairScheduler<T> {
     pub fn new() -> FairScheduler<T> {
-        FairScheduler { heap: BinaryHeap::new(), last_finish: HashMap::new(), vtime: 0.0, seq: 0 }
+        FairScheduler {
+            heap: BinaryHeap::new(),
+            last_finish: HashMap::new(),
+            vtime: 0.0,
+            seq: 0,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -469,7 +525,12 @@ impl<T> FairScheduler<T> {
         let finish = start + (cost.max(1) as f64) / class.weight();
         self.last_finish.insert(key, finish);
         self.seq = self.seq.wrapping_add(1);
-        self.heap.push(Entry { finish, start, seq: self.seq, item });
+        self.heap.push(Entry {
+            finish,
+            start,
+            seq: self.seq,
+            item,
+        });
         Ok(())
     }
 
@@ -499,7 +560,9 @@ pub struct UplinkGate {
 
 impl UplinkGate {
     pub fn new(rate_bytes_per_s: f64, burst_bytes: f64, now_ms: u64) -> UplinkGate {
-        UplinkGate { pacer: Pacer::new(rate_bytes_per_s, burst_bytes, now_ms) }
+        UplinkGate {
+            pacer: Pacer::new(rate_bytes_per_s, burst_bytes, now_ms),
+        }
     }
 
     /// Follow a measured loss rate so the *goodput* target survives it (see `brutal`).
@@ -519,7 +582,6 @@ impl UplinkGate {
         self.pacer.allow(bytes, now_ms)
     }
 }
-
 
 /// Blinded Domestic Rendezvous entry (v0.36): allows Caravan relays to discover each other
 /// inside an isolated domestic network via HMAC-blinded hourly slots and Ed25519 `kr1` records.
@@ -640,7 +702,9 @@ mod tests {
             d.observe("wired1", false, None, None, 1000);
         }
         assert!(d.get("wired1").unwrap().is_banned(1100));
-        assert!(!d.ranked(1100, Class::Normal).contains(&"wired1".to_string()));
+        assert!(!d
+            .ranked(1100, Class::Normal)
+            .contains(&"wired1".to_string()));
         let first = d.get("wired1").unwrap().banned_until;
         d.observe("wired1", false, None, None, 1000);
         let second = d.get("wired1").unwrap().banned_until;
@@ -706,7 +770,8 @@ mod tests {
         for _ in 0..300 {
             s.enqueue(1, Class::Bulk, 1, Class::Bulk).unwrap();
             s.enqueue(1, Class::Normal, 1, Class::Normal).unwrap();
-            s.enqueue(1, Class::Interactive, 1, Class::Interactive).unwrap();
+            s.enqueue(1, Class::Interactive, 1, Class::Interactive)
+                .unwrap();
         }
         let mut c = [0usize; 3];
         for _ in 0..120 {

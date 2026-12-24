@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/DevSorena/peyvand)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/DevSorena/peyvand)](https://github.com/DevSorena/peyvand/stargazers)
 
-آخرین نسخه: **v0.52.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
+آخرین نسخه: **v0.53.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
 
 </div>
 
@@ -34,6 +34,10 @@
 ```
 
 نقش سوم اختیاری است: **Bridge**، فقط وقتی ایران مستقیم به خارج نمی‌رسد.
+
+## تازه‌های v0.53.0
+
+- **ریلیز سخت‌سازی کیفیت و کریرها:** اسکیم کریر ناشناخته یا غیرقابل‌دایل (مثل `baran://` یا تایپو) دیگر بی‌صدا به TCP ساده سقوط نمی‌کند و صریح خطا می‌دهد؛ سازگاری لیست کریرهای قابل‌دایل با مسیر واقعی دایل با تست قفل شد. CI حالا با `--features full` تست و بیلد می‌گیرد و clippy (گروه correctness) و `cargo fmt --check` را واقعاً اجرا می‌کند؛ کل کد rustfmt شد. گیت استرس هفتگی که از ۲۸ نوامبر هر هفته بی‌صدا fail می‌شد اصلاح شد (داوری هر سلول با میانهٔ تکرارها، کامل‌بودن دقیق داده، و آلارم ایشو هنگام شکست زمان‌بندی‌شده). مسیرهای داغ شبکه از نظر panic با `panic=abort` ممیزی شدند و شمار panic-siteهای پروداکشن با رچت CI فقط می‌تواند کم شود. تول‌چین به Rust 1.88 رفت و وابستگی‌ها به‌روز شدند.
 
 ## تازه‌های v0.52.0
 
@@ -309,7 +313,7 @@ peyvand --help
 ```bash
 sudo apt update
 sudo apt install -y curl ca-certificates build-essential pkg-config unzip python3
-# Rust 1.85+ لازم است؛ اگر ندارید: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# Rust 1.88+ لازم است؛ اگر ندارید: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 git clone https://github.com/DevSorena/peyvand.git
 cd peyvand
@@ -339,7 +343,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DevSorena/peyvand/main/insta
 peyvand-manager
 ```
 
-Then run the Setup Wizard from the manager menu. Latest release: [v0.52.0](https://github.com/DevSorena/peyvand/releases/tag/v0.52.0). License: MIT.
+Then run the Setup Wizard from the manager menu. Latest release: [v0.53.0](https://github.com/DevSorena/peyvand/releases/tag/v0.53.0). License: MIT.
 
 ---
 

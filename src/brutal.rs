@@ -15,7 +15,11 @@ pub const MIN_DELIVERY: f64 = 0.25;
 
 /// Rate to *send* so that `target` survives a link that delivers `1 - loss` of what it gets.
 pub fn compensated_rate(target: f64, loss: f64) -> f64 {
-    let l = if loss.is_finite() { loss.clamp(0.0, 1.0) } else { 0.0 };
+    let l = if loss.is_finite() {
+        loss.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let delivery = (1.0 - l).max(MIN_DELIVERY);
     if !target.is_finite() || target <= 0.0 {
         return 0.0;
@@ -35,7 +39,12 @@ pub struct Pacer {
 impl Pacer {
     pub fn new(rate_bytes_per_s: f64, burst_bytes: f64, now_ms: u64) -> Pacer {
         let burst = burst_bytes.max(1.0);
-        Pacer { rate: rate_bytes_per_s.max(0.0), burst, tokens: burst, last_ms: now_ms }
+        Pacer {
+            rate: rate_bytes_per_s.max(0.0),
+            burst,
+            tokens: burst,
+            last_ms: now_ms,
+        }
     }
 
     pub fn rate(&self) -> f64 {
@@ -43,7 +52,11 @@ impl Pacer {
     }
 
     pub fn set_rate(&mut self, rate_bytes_per_s: f64) {
-        self.rate = if rate_bytes_per_s.is_finite() { rate_bytes_per_s.max(0.0) } else { 0.0 };
+        self.rate = if rate_bytes_per_s.is_finite() {
+            rate_bytes_per_s.max(0.0)
+        } else {
+            0.0
+        };
     }
 
     /// Follow a loss estimate: send `compensated_rate(target, loss)` from now on.

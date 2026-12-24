@@ -10,9 +10,9 @@
 
 use crate::stats;
 use crate::util::now_unix;
-use std::sync::atomic::Ordering::Relaxed;
 use std::collections::VecDeque;
 use std::io::ErrorKind;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
@@ -37,8 +37,7 @@ const CB_BURST_THRESHOLD: u32 = 8;
 /// Pure trip decision for timeout/other failures: `fails` consecutive
 /// failures whose first-to-last span is `span`.
 fn cb_timeout_trips(fails: u32, span: Duration) -> bool {
-    fails >= CB_BURST_THRESHOLD
-        || (fails >= CB_TIMEOUT_THRESHOLD && span >= CB_TIMEOUT_MIN_SPAN)
+    fails >= CB_BURST_THRESHOLD || (fails >= CB_TIMEOUT_THRESHOLD && span >= CB_TIMEOUT_MIN_SPAN)
 }
 const HYSTERESIS_RATIO: f64 = 0.85;
 const HYSTERESIS_WINS_NEEDED: u8 = 3;
@@ -365,7 +364,11 @@ impl Exits {
 
     /// Autopilot override: send every new link to `addr` (when selectable) until cleared.
     pub fn force(&self, addr: Option<String>) {
-        *self.forced_at.lock().unwrap_or_else(|e| e.into_inner()) = if addr.is_some() { Some(Instant::now()) } else { None };
+        *self.forced_at.lock().unwrap_or_else(|e| e.into_inner()) = if addr.is_some() {
+            Some(Instant::now())
+        } else {
+            None
+        };
         *self.forced.lock().unwrap_or_else(|e| e.into_inner()) = addr;
     }
 
@@ -382,7 +385,10 @@ impl Exits {
     }
 
     pub fn forced(&self) -> Option<String> {
-        self.forced.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.forced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Quarantine `addr` for new dials for `dur` (quality collapse on its
@@ -405,7 +411,10 @@ impl Exits {
     }
 
     pub fn clear_degraded(&self, addr: &str) {
-        self.degraded.lock().unwrap_or_else(|e| e.into_inner()).remove(addr);
+        self.degraded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(addr);
         if let Some(m) = GLOBAL_DEGRADED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -435,7 +444,11 @@ impl Exits {
     }
 
     pub fn member_count(&self) -> usize {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).exits.len()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .exits
+            .len()
     }
 
     /// True when anything is not plainly healthy (member down, degraded
@@ -454,8 +467,7 @@ impl Exits {
             // serve; it alone must not pin the pool in Active forever
             // (live udp flap would otherwise cancel idle mode entirely).
             .any(|s| {
-                !s.is_dampened(now)
-                    && (s.circuit != CircuitState::Closed || s.is_flapping(now))
+                !s.is_dampened(now) && (s.circuit != CircuitState::Closed || s.is_flapping(now))
             })
     }
 
@@ -496,8 +508,16 @@ impl Exits {
 
     /// Count one live link on `addr` until the returned guard is dropped.
     pub fn slot(&self, addr: &str) -> ExitSlot {
-        *self.inflight.lock().unwrap_or_else(|e| e.into_inner()).entry(addr.to_string()).or_insert(0) += 1;
-        ExitSlot { map: self.inflight.clone(), addr: addr.to_string() }
+        *self
+            .inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(addr.to_string())
+            .or_insert(0) += 1;
+        ExitSlot {
+            map: self.inflight.clone(),
+            addr: addr.to_string(),
+        }
     }
 
     /// Mark one picked dial as finished (established or failed). Every `pick()` /
@@ -511,21 +531,38 @@ impl Exits {
     }
 
     fn note_pick(&self, addr: &str) {
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()).entry(addr.to_string()).or_insert(0) += 1;
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(addr.to_string())
+            .or_insert(0) += 1;
         *self.last_served.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr.to_string());
     }
 
     /// Live + in-flight-dial load per member, for fair-share decisions.
     fn loads(&self) -> std::collections::HashMap<String, u32> {
-        let mut m = self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for (a, n) in self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let mut m = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (a, n) in self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
             *m.entry(a.clone()).or_insert(0) += *n;
         }
         m
     }
 
     pub fn set_drain(&self, addr: &str, drain: bool) -> bool {
-        self.policy.lock().unwrap_or_else(|e| e.into_inner()).set_drain(addr, drain)
+        self.policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_drain(addr, drain)
     }
 
     /// Operator "fail back now": forget the backup that kept serving under `--failback manual`.
@@ -535,10 +572,26 @@ impl Exits {
 
     /// One line of JSON per member for `pool.status`.
     pub fn pool_status_json(&self) -> String {
-        let pol = self.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let cur = self.last_served.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pol = self
+            .policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let inflight = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let cur = self
+            .last_served
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let degraded = self.degraded_set(Instant::now());
         let snaps = self.snapshot();
         let members: Vec<String> = snaps
@@ -576,7 +629,8 @@ impl Exits {
         } else {
             0.0
         };
-        let base = flap_penalty + s.ewma_ms
+        let base = flap_penalty
+            + s.ewma_ms
             + s.jitter_ms * 1.5
             + s.cusum * 0.5
             + s.timeout_fails as f64 * 350.0
@@ -589,7 +643,9 @@ impl Exits {
         if !active || s.circuit != CircuitState::Closed {
             return base;
         }
-        let Some((intel_score, obs)) = s.intel_score else { return base; };
+        let Some((intel_score, obs)) = s.intel_score else {
+            return base;
+        };
         // Need more than 3 samples; a single harsh burst is not a path ranking.
         if obs <= 3 || !intel_score.is_finite() {
             return base;
@@ -601,7 +657,9 @@ impl Exits {
     }
 
     pub fn update_path_intel(&self, addr: &str, score: f64, observations: u64) {
-        if !score.is_finite() { return; }
+        if !score.is_finite() {
+            return;
+        }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = g.exits.iter_mut().find(|s| s.addr == addr) {
             s.intel_score = Some((score.clamp(0.0, 100.0), observations));
@@ -669,13 +727,12 @@ impl Exits {
             .collect();
         let pool = if tested.is_empty() { &closed } else { &tested };
 
-        let best_idx = *pool
+        let Some(&best_idx) = pool
             .iter()
-            .min_by(|&&a, &&b| {
-                Self::score(&g.exits[a])
-                    .total_cmp(&Self::score(&g.exits[b]))
-            })
-            .unwrap();
+            .min_by(|&&a, &&b| Self::score(&g.exits[a]).total_cmp(&Self::score(&g.exits[b])))
+        else {
+            return;
+        };
         let best_addr = g.exits[best_idx].addr.clone();
         let best_score = Self::score(&g.exits[best_idx]);
 
@@ -783,7 +840,11 @@ impl Exits {
                 .filter(|&i| !g.exits[i].is_dampened(now))
                 .collect();
             if !calm.is_empty() && calm.len() < selectable.len() {
-                let forced_addr = self.forced.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let forced_addr = self
+                    .forced
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 selectable = match forced_addr {
                     Some(f) => selectable
                         .into_iter()
@@ -794,7 +855,12 @@ impl Exits {
             }
         }
 
-        if let Some(f) = self.forced.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(f) = self
+            .forced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
             if let Some(&i) = selectable.iter().find(|&&i| g.exits[i].addr == f) {
                 if g.exits[i].circuit == CircuitState::HalfOpen {
                     g.exits[i].half_open_probe_sent = true;
@@ -806,10 +872,18 @@ impl Exits {
         }
 
         {
-            let pol = self.policy.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let pol = self
+                .policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if pol.enabled {
                 let infl = self.loads();
-                let cur = self.last_served.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let cur = self
+                    .last_served
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let cands: Vec<crate::pool::Cand<'_>> = selectable
                     .iter()
                     .map(|&i| crate::pool::Cand {
@@ -820,7 +894,9 @@ impl Exits {
                     .collect();
                 let rnd = u64::from_be_bytes(crate::util::rand_bytes::<8>());
                 let key = rnd; // dial-level picks have no client identity
-                let chosen = pol.choose(&cands, key, rnd, cur.as_deref()).map(|ci| selectable[ci]);
+                let chosen = pol
+                    .choose(&cands, key, rnd, cur.as_deref())
+                    .map(|ci| selectable[ci]);
                 return match chosen {
                     Some(idx) => {
                         if g.exits[idx].circuit == CircuitState::HalfOpen {
@@ -848,7 +924,11 @@ impl Exits {
             .copied()
             .filter(|&i| g.exits[i].circuit == CircuitState::Closed)
             .collect();
-        let fair_pool = if closed.is_empty() { &selectable } else { &closed };
+        let fair_pool = if closed.is_empty() {
+            &selectable
+        } else {
+            &closed
+        };
         let total: u64 = fair_pool.iter().map(|&i| load_of(i) as u64).sum();
         if fair_pool.len() > 1 && total >= (fair_pool.len() as u64) * 2 {
             let floor = total as f64 / fair_pool.len() as f64 / 2.0;
@@ -881,8 +961,7 @@ impl Exits {
                     *selectable
                         .iter()
                         .min_by(|&&a, &&b| {
-                            Self::score(&g.exits[a])
-                                .total_cmp(&Self::score(&g.exits[b]))
+                            Self::score(&g.exits[a]).total_cmp(&Self::score(&g.exits[b]))
                         })
                         .unwrap()
                 })
@@ -917,9 +996,7 @@ impl Exits {
             if g.exits[i].addr == not || !Self::is_selectable_now(&g.exits[i], now) {
                 continue;
             }
-            if any_healthy
-                && (degraded.contains(&g.exits[i].addr) || g.exits[i].is_dampened(now))
-            {
+            if any_healthy && (degraded.contains(&g.exits[i].addr) || g.exits[i].is_dampened(now)) {
                 continue;
             }
             best = match best {
@@ -1027,9 +1104,7 @@ impl Exits {
         if let Some(s) = g.exits.iter_mut().find(|s| s.addr == addr) {
             s.consec_ok = 0;
             s.prune_transitions(now);
-            if s.circuit == CircuitState::Open
-                && s.down_until.is_some_and(|t| t > now)
-            {
+            if s.circuit == CircuitState::Open && s.down_until.is_some_and(|t| t > now) {
                 // Already in Open cooldown: do not escalate fails/down_until from concurrent workers.
             } else {
                 s.fails = s.fails.saturating_add(1);
@@ -1049,8 +1124,7 @@ impl Exits {
                     .unwrap_or(Duration::ZERO);
                 let trip = match kind {
                     FailureKind::Reset => {
-                        s.reset_fails >= CB_RESET_THRESHOLD
-                            || cb_timeout_trips(s.fails, fail_span)
+                        s.reset_fails >= CB_RESET_THRESHOLD || cb_timeout_trips(s.fails, fail_span)
                     }
                     _ => cb_timeout_trips(s.fails, fail_span),
                 };
@@ -1111,7 +1185,10 @@ impl Exits {
     /// Typed error classification walking `anyhow::Error::chain()` (zero fragile string matching).
     pub fn classify_error(err: &anyhow::Error) -> FailureKind {
         for cause in err.chain() {
-            if cause.downcast_ref::<tokio::time::error::Elapsed>().is_some() {
+            if cause
+                .downcast_ref::<tokio::time::error::Elapsed>()
+                .is_some()
+            {
                 return FailureKind::Timeout;
             }
             if let Some(ioe) = cause.downcast_ref::<std::io::Error>() {
@@ -1135,7 +1212,11 @@ impl Exits {
             return vec![AdvisoryHint::NoExitsConfigured];
         }
         let mut hints = Vec::new();
-        let open_count = g.exits.iter().filter(|s| s.circuit == CircuitState::Open).count();
+        let open_count = g
+            .exits
+            .iter()
+            .filter(|s| s.circuit == CircuitState::Open)
+            .count();
         if open_count == g.exits.len() {
             hints.push(AdvisoryHint::AllCircuitsOpen {
                 suggested_pool: (current_pool / 2).max(2),
@@ -1181,7 +1262,8 @@ impl Exits {
                     circuit: s.circuit,
                     up: s.circuit == CircuitState::Closed,
                     selectable: Self::is_selectable_now(s, now),
-                    half_open_probe_in_flight: s.circuit == CircuitState::HalfOpen && s.half_open_probe_sent,
+                    half_open_probe_in_flight: s.circuit == CircuitState::HalfOpen
+                        && s.half_open_probe_sent,
                     intel_score,
                     intel_observations,
                     composite_score: Self::score(s),
@@ -1193,16 +1275,29 @@ impl Exits {
     }
 
     pub fn history(&self) -> Vec<HealthRecord> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).history.iter().cloned().collect()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .history
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn preferred(&self) -> Option<String> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).preferred.clone()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .preferred
+            .clone()
     }
 
     /// Soft preference for **new dials only**. Does not kill existing links (zero disruption).
     pub fn set_preferred(&self, addr: Option<String>) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).preferred = addr;
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .preferred = addr;
     }
 
     /// Record a mid-stream stall on an exit to penalize its score without immediately
@@ -1268,8 +1363,13 @@ mod tests {
     fn legacy_pick_gives_every_member_a_minimum_share() {
         // 12 members like the live pool (6 carriers x 2 Exits), 128 picks with no
         // releases (all dials in flight): nobody may starve at ~1 link.
-        let addrs: Vec<String> = (0..12).map(|i| format!("exit{}:443", i / 6)).collect::<Vec<_>>()
-            .iter().enumerate().map(|(i, a)| format!("c{i}://{a}")).collect();
+        let addrs: Vec<String> = (0..12)
+            .map(|i| format!("exit{}:443", i / 6))
+            .collect::<Vec<_>>()
+            .iter()
+            .enumerate()
+            .map(|(i, a)| format!("c{i}://{a}"))
+            .collect();
         let exits = Exits::new(addrs.clone());
         let mut counts = std::collections::HashMap::new();
         for _ in 0..128 {
@@ -1339,7 +1439,10 @@ mod tests {
             .map(|_| exits.slot("ktunnel://exit1:4446"))
             .collect();
         let picked = exits.pick().unwrap();
-        assert_eq!(picked, "udp://exit2:4441", "capped forced member must yield");
+        assert_eq!(
+            picked, "udp://exit2:4441",
+            "capped forced member must yield"
+        );
         exits.release_pick(&picked);
         // A lone ktunnel member is never stranded by the cap.
         let solo = Exits::new(vec!["ktunnel://only:4446".into()]);
@@ -1354,8 +1457,14 @@ mod tests {
         exits.release_pick(&a);
         let _slot = exits.slot("b:443");
         let json = exits.pool_status_json();
-        assert!(json.contains("\"serving\":true"), "someone must be serving: {json}");
-        assert!(!json.contains("\"pending\":1"), "released pick must not stay pending: {json}");
+        assert!(
+            json.contains("\"serving\":true"),
+            "someone must be serving: {json}"
+        );
+        assert!(
+            !json.contains("\"pending\":1"),
+            "released pick must not stay pending: {json}"
+        );
         // Both members serving here: a = last picked, b = holds a live link.
         assert_eq!(json.matches("\"serving\":true").count(), 2, "{json}");
     }
@@ -1378,7 +1487,11 @@ mod tests {
         }
         let snap = exits.snapshot_at(t0);
         let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
-        assert_eq!(bad.circuit, CircuitState::Closed, "burst must not trip: {bad:?}");
+        assert_eq!(
+            bad.circuit,
+            CircuitState::Closed,
+            "burst must not trip: {bad:?}"
+        );
         // A later, independent failure completes the spread: now it trips.
         exits.fail_kind_at(
             "udp://bad:4447",
@@ -1387,7 +1500,11 @@ mod tests {
         );
         let snap = exits.snapshot_at(t0 + Duration::from_secs(4));
         let bad = snap.iter().find(|s| s.addr.starts_with("udp")).unwrap();
-        assert_eq!(bad.circuit, CircuitState::Open, "spread fails trip: {bad:?}");
+        assert_eq!(
+            bad.circuit,
+            CircuitState::Open,
+            "spread fails trip: {bad:?}"
+        );
         // Resets remain an immediate positive signal (2 RSTs trip).
         let exits2 = Exits::new(vec!["only:1".into()]);
         exits2.fail_kind_at("only:1", FailureKind::Reset, t0);
@@ -1471,7 +1588,11 @@ mod tests {
             now += Duration::from_secs(5);
         }
         let snap = exits.snapshot_at(now);
-        assert!(!snap[0].dampened, "lone member must not be dampened: {:?}", snap[0]);
+        assert!(
+            !snap[0].dampened,
+            "lone member must not be dampened: {:?}",
+            snap[0]
+        );
         assert_eq!(exits.pick_at(now).as_deref(), Some("udp://only:4447"));
         exits.release_pick("udp://only:4447");
         // Runtime expansion adds a generated same-host method once.

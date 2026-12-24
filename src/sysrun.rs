@@ -35,7 +35,11 @@ fn thread_dry() -> bool {
 }
 
 pub fn is_dry_run() -> bool {
-    thread_dry() || DRY.load(Ordering::SeqCst) || std::env::var("PEYVAND_DRY_RUN").map(|v| v == "1").unwrap_or(false)
+    thread_dry()
+        || DRY.load(Ordering::SeqCst)
+        || std::env::var("PEYVAND_DRY_RUN")
+            .map(|v| v == "1")
+            .unwrap_or(false)
 }
 
 fn record(s: String) {
@@ -61,7 +65,10 @@ pub fn take_log() -> Vec<String> {
 pub fn render(cmd: &[String]) -> String {
     cmd.iter()
         .map(|a| {
-            if a.is_empty() || a.chars().any(|c| c.is_whitespace() || "\"'$`\\;&|<>(){}*".contains(c)) {
+            if a.is_empty()
+                || a.chars()
+                    .any(|c| c.is_whitespace() || "\"'$`\\;&|<>(){}*".contains(c))
+            {
                 format!("'{}'", a.replace('\'', "'\\''"))
             } else {
                 a.clone()
@@ -81,11 +88,21 @@ pub struct Out {
 /// Run argv with a timeout. Never panics; a missing binary is reported as `ok=false, code=127`.
 pub fn run_timeout(cmd: &[String], to: Duration) -> Out {
     if cmd.is_empty() {
-        return Out { ok: false, code: -1, stdout: String::new(), stderr: "empty command".into() };
+        return Out {
+            ok: false,
+            code: -1,
+            stdout: String::new(),
+            stderr: "empty command".into(),
+        };
     }
     if is_dry_run() {
         record(render(cmd));
-        return Out { ok: true, code: 0, stdout: String::new(), stderr: String::new() };
+        return Out {
+            ok: true,
+            code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
     }
     let mut child = match Command::new(&cmd[0])
         .args(&cmd[1..])
@@ -213,10 +230,18 @@ pub fn run_stdin(cmd: &[String], input: &str) -> Result<String> {
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("spawn {}", cmd[0]))?;
-    child.stdin.take().context("stdin")?.write_all(input.as_bytes())?;
+    child
+        .stdin
+        .take()
+        .context("stdin")?
+        .write_all(input.as_bytes())?;
     let o = child.wait_with_output()?;
     if !o.status.success() {
-        bail!("`{}` failed: {}", render(cmd), String::from_utf8_lossy(&o.stderr).trim());
+        bail!(
+            "`{}` failed: {}",
+            render(cmd),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&o.stdout).into_owned())
 }
@@ -228,7 +253,8 @@ macro_rules! v {
 }
 
 pub fn which(bin: &str) -> Option<String> {
-    let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
+    let path = std::env::var("PATH")
+        .unwrap_or_else(|_| "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
     for d in path.split(':') {
         let p = format!("{d}/{bin}");
         if std::path::Path::new(&p).is_file() {
@@ -273,7 +299,15 @@ mod tests {
     fn dry_run_records_and_quotes() {
         set_dry_run(true);
         let _ = take_log();
-        let o = run(&crate::v!["iptables", "-A", "X", "-m", "comment", "--comment", "a b"]);
+        let o = run(&crate::v![
+            "iptables",
+            "-A",
+            "X",
+            "-m",
+            "comment",
+            "--comment",
+            "a b"
+        ]);
         assert!(o.ok);
         run_plan(&[crate::v!["ip", "link"], crate::v!["tc", "qdisc"]], false).unwrap();
         let log = take_log();
@@ -284,7 +318,10 @@ mod tests {
 
     #[test]
     fn missing_binary_is_127() {
-        let o = run_timeout(&crate::v!["/nonexistent/peyvand-bin"], Duration::from_secs(1));
+        let o = run_timeout(
+            &crate::v!["/nonexistent/peyvand-bin"],
+            Duration::from_secs(1),
+        );
         if !is_dry_run() {
             assert_eq!(o.code, 127);
             assert!(!o.ok);

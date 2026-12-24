@@ -1,5 +1,7 @@
 use super::config::PeyvandLightConfig;
-use crate::ltm::config::{PEYVAND_LIGHT_CONFIG, PEYVAND_LIGHT_DIR, PEYVAND_LIGHT_SERVICE, PEYVAND_LIGHT_UNIT};
+use crate::ltm::config::{
+    PEYVAND_LIGHT_CONFIG, PEYVAND_LIGHT_DIR, PEYVAND_LIGHT_SERVICE, PEYVAND_LIGHT_UNIT,
+};
 use crate::sysrun;
 use anyhow::{bail, Result};
 use std::fs;
@@ -66,12 +68,24 @@ pub fn service_status() {
 }
 
 pub fn service_restart() {
-    let _ = sysrun::run(&["systemctl".into(), "restart".into(), PEYVAND_LIGHT_SERVICE.into()]);
+    let _ = sysrun::run(&[
+        "systemctl".into(),
+        "restart".into(),
+        PEYVAND_LIGHT_SERVICE.into(),
+    ]);
 }
 
 pub fn service_stop() {
-    let _ = sysrun::run(&["systemctl".into(), "stop".into(), PEYVAND_LIGHT_SERVICE.into()]);
-    let _ = sysrun::run(&["systemctl".into(), "disable".into(), PEYVAND_LIGHT_SERVICE.into()]);
+    let _ = sysrun::run(&[
+        "systemctl".into(),
+        "stop".into(),
+        PEYVAND_LIGHT_SERVICE.into(),
+    ]);
+    let _ = sysrun::run(&[
+        "systemctl".into(),
+        "disable".into(),
+        PEYVAND_LIGHT_SERVICE.into(),
+    ]);
 }
 
 /// 128 bits from the OS RNG (32 hex chars). It used to be derived from the nanosecond clock alone,

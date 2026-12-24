@@ -73,7 +73,11 @@ impl SangarShaper {
             let r = self.next_u64() % 100;
             self.state = match self.state {
                 WebMarkovState::HtmlBurst => {
-                    if r < 65 { WebMarkovState::AssetStream } else { WebMarkovState::UserThink }
+                    if r < 65 {
+                        WebMarkovState::AssetStream
+                    } else {
+                        WebMarkovState::UserThink
+                    }
                 }
                 WebMarkovState::AssetStream => {
                     if r < 25 {
@@ -85,7 +89,11 @@ impl SangarShaper {
                     }
                 }
                 WebMarkovState::UserThink => {
-                    if r < 70 { WebMarkovState::HtmlBurst } else { WebMarkovState::AssetStream }
+                    if r < 70 {
+                        WebMarkovState::HtmlBurst
+                    } else {
+                        WebMarkovState::AssetStream
+                    }
                 }
             };
             self.burst_rem = 2 + (self.next_u64() as usize % 6);
@@ -99,11 +107,18 @@ impl SangarShaper {
             WebMarkovState::UserThink => (
                 600,
                 3200,
-                if pending_bytes > 16_384 { 350 } else { 3_500 + (r % 14_000) },
+                if pending_bytes > 16_384 {
+                    350
+                } else {
+                    3_500 + (r % 14_000)
+                },
             ),
         };
         let target = min_sz + ((r >> 16) as usize % (max_sz - min_sz + 1));
-        (target.min(pending_bytes.max(1)).min(SANGAR_MAX_CHUNK), delay_us)
+        (
+            target.min(pending_bytes.max(1)).min(SANGAR_MAX_CHUNK),
+            delay_us,
+        )
     }
 }
 
@@ -391,7 +406,9 @@ impl SangarCarrierListener {
 
     pub async fn handshake(&self, tcp: TcpStream, peer_ip: IpAddr) -> Result<Option<BoxRw>> {
         link::tune(&tcp);
-        let Some(tls) = camo::server(tcp, peer_ip, &self.camo, &self.replay, &self.fb_limiter).await? else {
+        let Some(tls) =
+            camo::server(tcp, peer_ip, &self.camo, &self.replay, &self.fb_limiter).await?
+        else {
             return Ok(None);
         };
         Ok(Some(wrap_sangar_stream(tls, self.camo.secret.clone())))
@@ -429,10 +446,16 @@ mod tests {
         let mut g = BatonRotationGuard::with_caps(t0, 100_000, Duration::from_secs(100));
         assert_eq!(g.check(t0), BatonAction::Keep);
         g.record(76_000);
-        assert_eq!(g.check(t0 + Duration::from_secs(5)), BatonAction::PrewarmNext);
+        assert_eq!(
+            g.check(t0 + Duration::from_secs(5)),
+            BatonAction::PrewarmNext
+        );
         assert_eq!(g.check(t0 + Duration::from_secs(10)), BatonAction::Keep);
         g.record(30_000);
-        assert_eq!(g.check(t0 + Duration::from_secs(12)), BatonAction::CutoverNow);
+        assert_eq!(
+            g.check(t0 + Duration::from_secs(12)),
+            BatonAction::CutoverNow
+        );
     }
 
     #[test]

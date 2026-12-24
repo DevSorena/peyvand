@@ -22,8 +22,8 @@ use crate::hjson::{self, Json};
 use crate::setup_bundle::{self, SetupBundle};
 use crate::sysrun;
 use anyhow::{bail, Context, Result};
-use std::fmt::Write as _;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 pub const BH_POOL_DEFAULT: u32 = 8;
 pub const BH_POOL_MIN: u32 = 1;
@@ -75,7 +75,10 @@ impl Default for FrpPerfOpts {
 impl FrpPerfOpts {
     pub fn validate(&self) -> Result<()> {
         if !matches!(self.proxy_protocol.as_str(), "off" | "v1" | "v2") {
-            bail!("invalid proxy_protocol '{}' (expected off|v1|v2)", self.proxy_protocol);
+            bail!(
+                "invalid proxy_protocol '{}' (expected off|v1|v2)",
+                self.proxy_protocol
+            );
         }
         if self.bandwidth_mb > PERF_BANDWIDTH_MAX_MB {
             bail!("bandwidth_mb exceeds maximum ({PERF_BANDWIDTH_MAX_MB} MB/s)");
@@ -86,7 +89,10 @@ impl FrpPerfOpts {
     pub fn render_proxy_extras(&self, is_tcp: bool) -> String {
         let mut s = String::new();
         if is_tcp && (self.proxy_protocol == "v1" || self.proxy_protocol == "v2") {
-            s.push_str(&format!("transport.proxyProtocolVersion = \"{}\"\n", self.proxy_protocol));
+            s.push_str(&format!(
+                "transport.proxyProtocolVersion = \"{}\"\n",
+                self.proxy_protocol
+            ));
         }
         if self.bandwidth_mb > 0 {
             s.push_str(&format!(
@@ -107,7 +113,7 @@ pub struct FrpConfig {
     pub bind_addr: String,   // Iran side bind (e.g. "0.0.0.0" or "10.10.0.1")
     pub server_addr: String, // Foreign side dial address (Iran GRE or public IP)
     pub bind_port: u16,
-    pub transport: String,   // tcp | kcp | quic | websocket
+    pub transport: String, // tcp | kcp | quic | websocket
     pub token: String,
     pub ports: Vec<u16>,
     pub perf: FrpPerfOpts,
@@ -116,7 +122,11 @@ pub struct FrpConfig {
 impl FrpConfig {
     pub fn validate(&self) -> Result<()> {
         if !FRP_PROTOCOLS.contains(&self.transport.as_str()) {
-            bail!("unsupported FRP transport '{}' (expected {})", self.transport, FRP_PROTOCOLS.join(", "));
+            bail!(
+                "unsupported FRP transport '{}' (expected {})",
+                self.transport,
+                FRP_PROTOCOLS.join(", ")
+            );
         }
         if self.bind_port == 0 {
             bail!("FRP bind_port must be > 0");
@@ -124,22 +134,40 @@ impl FrpConfig {
         if self.token.is_empty() {
             bail!("FRP auth token cannot be empty");
         }
-        if self.token.chars().any(|c| c == '"' || c.is_whitespace() || c.is_control()) {
+        if self
+            .token
+            .chars()
+            .any(|c| c == '"' || c.is_whitespace() || c.is_control())
+        {
             bail!("FRP auth token must not contain quotes, whitespace or control characters");
         }
         if is_frp_advanced(&self.transport) {
             if self.ports.is_empty() {
-                bail!("advanced FRP transport '{}' requires at least one forwarded port", self.transport);
+                bail!(
+                    "advanced FRP transport '{}' requires at least one forwarded port",
+                    self.transport
+                );
             }
             if self.ports.contains(&0) {
                 bail!("FRP forwarded ports must be > 0");
             }
             if self.ports.contains(&self.bind_port) {
-                bail!("FRP forwarded ports must not contain the control (bind) port {}", self.bind_port);
+                bail!(
+                    "FRP forwarded ports must not contain the control (bind) port {}",
+                    self.bind_port
+                );
             }
             if self.transport == "frp-tcpmux-sni" {
-                let mux = self.bind_port.checked_add(1).filter(|p| *p > 0)
-                    .ok_or_else(|| anyhow::anyhow!("frp-tcpmux-sni control port {} has no room for tcpmux port (bind+1)", self.bind_port))?;
+                let mux = self
+                    .bind_port
+                    .checked_add(1)
+                    .filter(|p| *p > 0)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "frp-tcpmux-sni control port {} has no room for tcpmux port (bind+1)",
+                            self.bind_port
+                        )
+                    })?;
                 if self.ports.contains(&mux) {
                     bail!("FRP forwarded ports must not contain the tcpmux port {mux} (control+1)");
                 }
@@ -153,7 +181,11 @@ impl FrpConfig {
         if is_frp_advanced(&self.transport) {
             return render_frp_advanced_frps(self, &FrpStealthOpts::from_env());
         }
-        let bind = if self.bind_addr.is_empty() { "0.0.0.0" } else { &self.bind_addr };
+        let bind = if self.bind_addr.is_empty() {
+            "0.0.0.0"
+        } else {
+            &self.bind_addr
+        };
         let mut s = format!(
             "bindAddr = \"{bind}\"\nbindPort = {}\nauth.method = \"token\"\nauth.token = \"{}\"\n",
             self.bind_port, self.token
@@ -176,7 +208,10 @@ impl FrpConfig {
             // Peyvand Exit camo listener cannot parse. Only an explicit
             // PEYVAND_FRP_PROXY_PROTOCOL_V2=1 opt-in (PP-aware backend) enables it.
             if stealth.proxy_protocol_v2
-                && matches!(self.transport.as_str(), "frp-stealth-tls" | "frp-wss-cdn" | "frp-tcpmux-sni")
+                && matches!(
+                    self.transport.as_str(),
+                    "frp-stealth-tls" | "frp-wss-cdn" | "frp-tcpmux-sni"
+                )
             {
                 fc.perf.proxy_protocol = "v2".into();
             }
@@ -214,7 +249,6 @@ impl FrpConfig {
     }
 }
 
-
 // ---- Advanced & Next-Gen FRP methods ---------------------------------------
 
 pub const FRP_ADVANCED: &[&str] = &[
@@ -235,7 +269,10 @@ pub fn is_frp_advanced(t: &str) -> bool {
 /// Peyvand-generated self-signed cert pinned via `trustedCaFile` (plain-TCP
 /// frp control is DPI-hung on the Iran path, live-verified 2026-12-18).
 pub fn frp_tls_variant(t: &str) -> bool {
-    matches!(t, "frp-stealth-tls" | "frp-wss-cdn" | "frp-tcpmux-sni" | "frp-xtcp" | "frp-sudp")
+    matches!(
+        t,
+        "frp-stealth-tls" | "frp-wss-cdn" | "frp-tcpmux-sni" | "frp-xtcp" | "frp-sudp"
+    )
 }
 
 /// Variants that need a `[[visitors]]` frpc on the Iran side (the proxy
@@ -265,14 +302,14 @@ fn frp_protocol(transport: &str) -> &'static str {
 /// CDN / TLS camouflage knobs for the advanced FRP variants.
 #[derive(Clone, Debug)]
 pub struct FrpStealthOpts {
-    pub server_name: String,   // SNI for the TLS control connection / cert SAN
-    pub host_header: String,   // customizable WebSocket Host header
-    pub cdn_front: String,     // CDN-fronted authority (optional true-wss front)
+    pub server_name: String,     // SNI for the TLS control connection / cert SAN
+    pub host_header: String,     // customizable WebSocket Host header
+    pub cdn_front: String,       // CDN-fronted authority (optional true-wss front)
     pub proxy_protocol_v2: bool, // OFF by default (breaks non-PP backends)
     pub compression: bool,
     pub encryption: bool,
-    pub cert_file: String,       // frps cert (Iran side, generated by apply_setup)
-    pub key_file: String,        // frps key (Iran side, 0600)
+    pub cert_file: String, // frps cert (Iran side, generated by apply_setup)
+    pub key_file: String,  // frps key (Iran side, 0600)
     pub trusted_ca_file: String, // frpc/visitor pin of the frps cert; "" = omit (unverified)
 }
 
@@ -297,13 +334,36 @@ impl FrpStealthOpts {
     /// `PEYVAND_FRP_PROXY_PROTOCOL_V2`, `PEYVAND_FRP_COMPRESSION`, `PEYVAND_FRP_ENCRYPTION`.
     pub fn from_env() -> Self {
         let mut s = Self::default();
-        if let Ok(v) = std::env::var("PEYVAND_FRP_SERVER_NAME") { if !v.is_empty() { s.server_name = v; } }
-        if let Ok(v) = std::env::var("PEYVAND_FRP_HOST_HEADER") { if !v.is_empty() { s.host_header = v; } }
-        if let Ok(v) = std::env::var("PEYVAND_FRP_CDN") { if !v.is_empty() { s.cdn_front = v; } }
-        if let Ok(v) = std::env::var("PEYVAND_FRP_PROXY_PROTOCOL_V2") { s.proxy_protocol_v2 = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"); }
-        if let Ok(v) = std::env::var("PEYVAND_FRP_COMPRESSION") { s.compression = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"); }
-        if let Ok(v) = std::env::var("PEYVAND_FRP_ENCRYPTION") { s.encryption = v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on"); }
-        if let Ok(v) = std::env::var("PEYVAND_FRP_TRUSTED_CA_FILE") { s.trusted_ca_file = v; }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_SERVER_NAME") {
+            if !v.is_empty() {
+                s.server_name = v;
+            }
+        }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_HOST_HEADER") {
+            if !v.is_empty() {
+                s.host_header = v;
+            }
+        }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_CDN") {
+            if !v.is_empty() {
+                s.cdn_front = v;
+            }
+        }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_PROXY_PROTOCOL_V2") {
+            s.proxy_protocol_v2 =
+                v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
+        }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_COMPRESSION") {
+            s.compression =
+                v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
+        }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_ENCRYPTION") {
+            s.encryption =
+                v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on");
+        }
+        if let Ok(v) = std::env::var("PEYVAND_FRP_TRUSTED_CA_FILE") {
+            s.trusted_ca_file = v;
+        }
         s
     }
 }
@@ -377,10 +437,18 @@ fn frps_tls_lines(stealth: &FrpStealthOpts) -> String {
 
 /// TLS-control lines for frpc / visitor.
 fn frpc_tls_lines(stealth: &FrpStealthOpts) -> String {
-    let mut s = String::from("transport.tls.enable = true\ntransport.tls.disableCustomTLSFirstByte = true\n");
-    s.push_str(&format!("transport.tls.serverName = \"{}\"\n", stealth.server_name.replace('"', "")));
+    let mut s = String::from(
+        "transport.tls.enable = true\ntransport.tls.disableCustomTLSFirstByte = true\n",
+    );
+    s.push_str(&format!(
+        "transport.tls.serverName = \"{}\"\n",
+        stealth.server_name.replace('"', "")
+    ));
     if !stealth.trusted_ca_file.is_empty() {
-        s.push_str(&format!("transport.tls.trustedCaFile = \"{}\"\n", stealth.trusted_ca_file.replace('"', "")));
+        s.push_str(&format!(
+            "transport.tls.trustedCaFile = \"{}\"\n",
+            stealth.trusted_ca_file.replace('"', "")
+        ));
     }
     s
 }
@@ -394,7 +462,11 @@ fn nat_hole_stun_server() -> String {
 /// Renders advanced FRP server (frps) config. Iran side in Peyvand setup.
 pub fn render_frp_advanced_frps(fc: &FrpConfig, stealth: &FrpStealthOpts) -> Result<String> {
     fc.validate()?;
-    let bind = if fc.bind_addr.is_empty() { "0.0.0.0" } else { &fc.bind_addr };
+    let bind = if fc.bind_addr.is_empty() {
+        "0.0.0.0"
+    } else {
+        &fc.bind_addr
+    };
     let mut s = format!(
         "bindAddr = \"{bind}\"\nbindPort = {}\nauth.method = \"token\"\nauth.token = \"{}\"\n",
         fc.bind_port, fc.token
@@ -416,8 +488,14 @@ pub fn render_frp_advanced_frps(fc: &FrpConfig, stealth: &FrpStealthOpts) -> Res
         }
         _ => {}
     }
-    let mux_interval = if fc.transport == "frp-kcp-turbo" { 10 } else { 15 };
-    s.push_str(&format!("transport.tcpMux = true\ntransport.tcpMuxKeepaliveInterval = {mux_interval}\n"));
+    let mux_interval = if fc.transport == "frp-kcp-turbo" {
+        10
+    } else {
+        15
+    };
+    s.push_str(&format!(
+        "transport.tcpMux = true\ntransport.tcpMuxKeepaliveInterval = {mux_interval}\n"
+    ));
     if fc.transport == "frp-kcp-turbo" {
         s.push_str("transport.heartbeatTimeout = -1\n");
     }
@@ -441,7 +519,10 @@ pub fn render_frp_advanced_frpc(fc: &FrpConfig, stealth: &FrpStealthOpts) -> Res
     );
     if frp_visitor_variant(&fc.transport) {
         // Top-level field in frp 0.72 (transport.natHoleStunServer is unknown).
-        s.push_str(&format!("natHoleStunServer = \"{}\"\n", nat_hole_stun_server()));
+        s.push_str(&format!(
+            "natHoleStunServer = \"{}\"\n",
+            nat_hole_stun_server()
+        ));
     }
     match fc.transport.as_str() {
         "frp-kcp-turbo" => {
@@ -454,8 +535,14 @@ pub fn render_frp_advanced_frpc(fc: &FrpConfig, stealth: &FrpStealthOpts) -> Res
             // frps and point serverAddr at it; frps itself cannot terminate
             // the outer TLS of a direct wss connection.
             s.push_str(&frpc_tls_lines(stealth));
-            s.push_str(&format!("# websocket + inner TLS; optional CDN front authority: {}\n", stealth.cdn_front.replace('"', "")));
-            s.push_str(&format!("# host_header: {}\n", stealth.host_header.replace('"', "")));
+            s.push_str(&format!(
+                "# websocket + inner TLS; optional CDN front authority: {}\n",
+                stealth.cdn_front.replace('"', "")
+            ));
+            s.push_str(&format!(
+                "# host_header: {}\n",
+                stealth.host_header.replace('"', "")
+            ));
         }
         t if frp_tls_variant(t) => {
             s.push_str(&frpc_tls_lines(stealth));
@@ -474,12 +561,19 @@ pub fn render_frp_advanced_frpc(fc: &FrpConfig, stealth: &FrpStealthOpts) -> Res
 pub fn render_frp_advanced_visitor(fc: &FrpConfig, stealth: &FrpStealthOpts) -> Result<String> {
     fc.validate()?;
     if !frp_visitor_variant(&fc.transport) {
-        bail!("visitor config only applies to frp-xtcp/frp-sudp, not '{}'", fc.transport);
+        bail!(
+            "visitor config only applies to frp-xtcp/frp-sudp, not '{}'",
+            fc.transport
+        );
     }
     if fc.server_addr.trim().is_empty() {
         bail!("visitor server_addr (frps address) is required");
     }
-    let kind = if fc.transport == "frp-xtcp" { "xtcp" } else { "sudp" };
+    let kind = if fc.transport == "frp-xtcp" {
+        "xtcp"
+    } else {
+        "sudp"
+    };
     let mut s = format!(
         "serverAddr = \"{}\"\nserverPort = {}\nauth.method = \"token\"\nauth.token = \"{}\"\ntransport.protocol = \"tcp\"\ntransport.tcpMux = true\ntransport.tcpMuxKeepaliveInterval = 15\nnatHoleStunServer = \"{}\"\n",
         fc.server_addr.replace('"', ""),
@@ -518,20 +612,41 @@ pub fn render_frp_health_check(transport: &str, host: &str, port: u16) -> String
     let _ = writeln!(s, "  for u in frps frpc frpc-visitor; do");
     let _ = writeln!(s, "    if systemctl is-active --quiet \"$u\" 2>/dev/null; then echo \"unit $u active\"; ACTIVE=1; fi");
     let _ = writeln!(s, "  done");
-    let _ = writeln!(s, "  [ \"$ACTIVE\" = 1 ] || {{ echo 'FAIL no frps/frpc/frpc-visitor unit active'; FAIL=1; }}");
-    let _ = writeln!(s, "else echo 'note: systemctl not found, unit check skipped'; fi");
-    let _ = writeln!(s, "# 2. rendered configs must verify with the real frp binary");
+    let _ = writeln!(
+        s,
+        "  [ \"$ACTIVE\" = 1 ] || {{ echo 'FAIL no frps/frpc/frpc-visitor unit active'; FAIL=1; }}"
+    );
+    let _ = writeln!(
+        s,
+        "else echo 'note: systemctl not found, unit check skipped'; fi"
+    );
+    let _ = writeln!(
+        s,
+        "# 2. rendered configs must verify with the real frp binary"
+    );
     let _ = writeln!(s, "for pair in 'frps /etc/frp/frps.toml' 'frpc /etc/frp/frpc.toml' 'frpc /etc/frp/frpc-visitor.toml'; do");
     let _ = writeln!(s, "  set -- $pair");
-    let _ = writeln!(s, "  if [ -f \"$2\" ] && command -v \"$1\" >/dev/null 2>&1; then");
+    let _ = writeln!(
+        s,
+        "  if [ -f \"$2\" ] && command -v \"$1\" >/dev/null 2>&1; then"
+    );
     let _ = writeln!(s, "    \"$1\" verify -c \"$2\" >/dev/null 2>&1 || {{ echo \"FAIL $1 verify -c $2\"; FAIL=1; }}");
-    let _ = writeln!(s, "  elif [ -f \"$2\" ]; then echo \"note: $1 binary not found, verify of $2 skipped\"; fi");
+    let _ = writeln!(
+        s,
+        "  elif [ -f \"$2\" ]; then echo \"note: $1 binary not found, verify of $2 skipped\"; fi"
+    );
     let _ = writeln!(s, "done");
     match transport {
         "frp-quic" | "frp-kcp-turbo" | "frp-sudp" => {
-            let _ = writeln!(s, "# 3. UDP control/visitor: a connect cannot prove reachability;");
+            let _ = writeln!(
+                s,
+                "# 3. UDP control/visitor: a connect cannot prove reachability;"
+            );
             let _ = writeln!(s, "#    unit + verify above are the honest local evidence.");
-            let _ = writeln!(s, "echo 'note: UDP variant, no TCP connect check (would prove nothing)'");
+            let _ = writeln!(
+                s,
+                "echo 'note: UDP variant, no TCP connect check (would prove nothing)'"
+            );
         }
         _ => {
             let _ = writeln!(s, "# 3. control port must accept TCP");
@@ -645,7 +760,9 @@ pub fn parse_backhaul_conf(data: &str) -> ParsedBackhaulConf {
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') && !line.contains('=') {
-            section = line.trim_matches(|ch| ch == '[' || ch == ']' || ch == ' ' || ch == '\t').to_ascii_lowercase();
+            section = line
+                .trim_matches(|ch| ch == '[' || ch == ']' || ch == ' ' || ch == '\t')
+                .to_ascii_lowercase();
             i += 1;
             continue;
         }
@@ -787,7 +904,12 @@ impl BackhaulConfig {
         }
     }
 
-    pub fn render_unit(&self, is_server: bool, is_udp_companion: bool, paths: &EnginePaths) -> (String, String, String) {
+    pub fn render_unit(
+        &self,
+        is_server: bool,
+        is_udp_companion: bool,
+        paths: &EnginePaths,
+    ) -> (String, String, String) {
         let base = match (is_server, is_udp_companion) {
             (true, false) => "backhaul-server",
             (false, false) => "backhaul-client",
@@ -818,7 +940,10 @@ pub fn rewrite_backhaul_pool_toml(src: &str, new_pool: u32) -> Result<String> {
         let trimmed = line.trim_start();
         if trimmed.starts_with("connection_pool") && trimmed.contains('=') {
             let indent_len = line.len() - trimmed.len();
-            out.push(format!("{}connection_pool = {new_pool}", &line[..indent_len]));
+            out.push(format!(
+                "{}connection_pool = {new_pool}",
+                &line[..indent_len]
+            ));
             found = true;
         } else {
             out.push(line.to_string());
@@ -856,8 +981,8 @@ fn format_host_port(ip: &str, port: u16) -> String {
 
 #[derive(Clone, Debug)]
 pub struct SetupRequest {
-    pub role: String,       // "iran" | "foreign"
-    pub engine: String,     // "frp" | "backhaul" | "gre-backhaul"
+    pub role: String,   // "iran" | "foreign"
+    pub engine: String, // "frp" | "backhaul" | "gre-backhaul"
     pub transport: String,
     pub local_pub: String,
     pub remote_pub: String,
@@ -901,8 +1026,16 @@ impl SetupRequest {
             remote_pub: b.iran_pub.clone(),
             ctrl_port: b.ctrl_port,
             // "0.0.0.0" in a bundle means no GRE (direct public-IP setup).
-            local_gre: if b.foreign_gre == "0.0.0.0" { String::new() } else { b.foreign_gre.clone() },
-            peer_gre: if b.iran_gre == "0.0.0.0" { String::new() } else { b.iran_gre.clone() },
+            local_gre: if b.foreign_gre == "0.0.0.0" {
+                String::new()
+            } else {
+                b.foreign_gre.clone()
+            },
+            peer_gre: if b.iran_gre == "0.0.0.0" {
+                String::new()
+            } else {
+                b.iran_gre.clone()
+            },
             token: b.token.clone(),
             raw_ports,
             accept_udp: b.udp,
@@ -938,7 +1071,11 @@ impl SetupRequest {
         let ports = self.numeric_ports();
         let bh_tr = setup_bundle::backhaul_bundle_transport(
             &choice.transport,
-            if self.accept_udp { self.udp_companion_port } else { 0 },
+            if self.accept_udp {
+                self.udp_companion_port
+            } else {
+                0
+            },
         );
         Ok(match choice.engine.as_str() {
             "backhaul" => setup_bundle::make_backhaul_bundle(
@@ -962,8 +1099,16 @@ impl SetupRequest {
                 self.ctrl_port,
                 // No-GRE direct setup: 0.0.0.0 placeholder keeps the bundle
                 // parseable; from_bundle maps it back to empty.
-                if self.local_gre.is_empty() { "0.0.0.0" } else { &self.local_gre },
-                if self.peer_gre.is_empty() { "0.0.0.0" } else { &self.peer_gre },
+                if self.local_gre.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    &self.local_gre
+                },
+                if self.peer_gre.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    &self.peer_gre
+                },
                 &self.token,
                 &ports,
                 &choice.transport,
@@ -1043,15 +1188,18 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                 if tls_variant && is_iran {
                     let cert_path = stealth.cert_file.clone();
                     let key_path = stealth.key_file.clone();
-                    let existing = std::fs::read_to_string(&cert_path).ok()
+                    let existing = std::fs::read_to_string(&cert_path)
+                        .ok()
                         .filter(|pem| pem.contains("BEGIN CERTIFICATE"))
                         .filter(|_| std::path::Path::new(&key_path).exists());
                     let pem = match existing {
                         Some(pem) => pem,
                         None => {
                             let rcgen::CertifiedKey { cert, signing_key } =
-                                rcgen::generate_simple_self_signed(vec![stealth.server_name.clone()])
-                                    .context("generate frps self-signed cert")?;
+                                rcgen::generate_simple_self_signed(vec![stealth
+                                    .server_name
+                                    .clone()])
+                                .context("generate frps self-signed cert")?;
                             let pem = cert.pem();
                             tx.write_file(&cert_path, pem.as_bytes())?;
                             tx.write_file(&key_path, signing_key.serialize_pem().as_bytes())?;
@@ -1064,9 +1212,18 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
-                            let _ = std::fs::set_permissions(&cert_path, std::fs::Permissions::from_mode(0o644));
-                            let _ = std::fs::set_permissions(&stealth.trusted_ca_file, std::fs::Permissions::from_mode(0o644));
-                            let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+                            let _ = std::fs::set_permissions(
+                                &cert_path,
+                                std::fs::Permissions::from_mode(0o644),
+                            );
+                            let _ = std::fs::set_permissions(
+                                &stealth.trusted_ca_file,
+                                std::fs::Permissions::from_mode(0o644),
+                            );
+                            let _ = std::fs::set_permissions(
+                                &key_path,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
                         }
                     }
                     bundle_ca = Some(pem);
@@ -1078,7 +1235,10 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                                 #[cfg(unix)]
                                 {
                                     use std::os::unix::fs::PermissionsExt;
-                                    let _ = std::fs::set_permissions(&stealth.trusted_ca_file, std::fs::Permissions::from_mode(0o644));
+                                    let _ = std::fs::set_permissions(
+                                        &stealth.trusted_ca_file,
+                                        std::fs::Permissions::from_mode(0o644),
+                                    );
                                 }
                             }
                         }
@@ -1106,13 +1266,20 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                 };
                 let (unit_file, conf_path, unit_body) = fc.render_unit(is_iran, paths);
                 tx.write_file(&conf_path, toml.as_bytes())?;
-                tx.write_file(&format!("{}/{unit_file}", paths.unit_dir), unit_body.as_bytes())?;
+                tx.write_file(
+                    &format!("{}/{unit_file}", paths.unit_dir),
+                    unit_body.as_bytes(),
+                )?;
                 let svc = unit_file.trim_end_matches(".service").to_string();
                 config_paths.push(conf_path.clone());
                 let mut keep = vec![svc.clone()];
                 // (binary, config) pairs for `verify -c` preflight.
                 let mut verify_pairs = vec![(
-                    format!("{}/{}", paths.bin_dir, if is_iran { "frps" } else { "frpc" }),
+                    format!(
+                        "{}/{}",
+                        paths.bin_dir,
+                        if is_iran { "frps" } else { "frpc" }
+                    ),
                     conf_path.clone(),
                 )];
 
@@ -1121,7 +1288,11 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                 let mut visitor_svc: Option<String> = None;
                 if is_iran && frp_visitor_variant(&choice.transport) {
                     let mut vfc = fc.clone();
-                    vfc.server_addr = if bind == "0.0.0.0" { "127.0.0.1".into() } else { bind.clone() };
+                    vfc.server_addr = if bind == "0.0.0.0" {
+                        "127.0.0.1".into()
+                    } else {
+                        bind.clone()
+                    };
                     let vtoml = render_frp_advanced_visitor(&vfc, &stealth)?;
                     let vconf = format!("{}/frpc-visitor{suffix}.toml", paths.frp_dir);
                     let vunit = format!("frpc-visitor{suffix}.service");
@@ -1142,7 +1313,12 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                 if !sysrun::is_dry_run() {
                     for (bin, conf) in &verify_pairs {
                         if std::path::Path::new(bin).exists() {
-                            let out = sysrun::run(&crate::v![bin.as_str(), "verify", "-c", conf.as_str()]);
+                            let out = sysrun::run(&crate::v![
+                                bin.as_str(),
+                                "verify",
+                                "-c",
+                                conf.as_str()
+                            ]);
                             if !out.ok {
                                 bail!(
                                     "{bin} verify -c {conf} failed: {} {}",
@@ -1195,7 +1371,10 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
                 };
                 let (unit_file, conf_path, unit_body) = bh.render_unit(is_iran, false, paths);
                 tx.write_file(&conf_path, toml.as_bytes())?;
-                tx.write_file(&format!("{}/{unit_file}", paths.unit_dir), unit_body.as_bytes())?;
+                tx.write_file(
+                    &format!("{}/{unit_file}", paths.unit_dir),
+                    unit_body.as_bytes(),
+                )?;
                 let main_svc = unit_file.trim_end_matches(".service").to_string();
                 config_paths.push(conf_path);
 
@@ -1224,7 +1403,10 @@ pub fn apply_setup(req: &SetupRequest, paths: &EnginePaths) -> Result<SetupOutpu
             if req.ctrl_port > 0 && !open.contains(&req.ctrl_port) {
                 open.push(req.ctrl_port);
             }
-            if req.accept_udp && req.udp_companion_port > 0 && !open.contains(&req.udp_companion_port) {
+            if req.accept_udp
+                && req.udp_companion_port > 0
+                && !open.contains(&req.udp_companion_port)
+            {
                 open.push(req.udp_companion_port);
             }
             if req.transport == "frp-tcpmux-sni" {
@@ -1464,13 +1646,19 @@ mod tests {
             ca_pem: None,
         };
         let out = apply_setup(&req, &EnginePaths::default()).unwrap();
-        assert_eq!(out.unit_names, vec!["backhaul-server", "backhaul-udp-server"]);
+        assert_eq!(
+            out.unit_names,
+            vec!["backhaul-server", "backhaul-udp-server"]
+        );
         let bundle = out.foreign_bundle.unwrap();
         assert!(bundle.starts_with("bh1_198.51.100.10_3080_tcpmux+udp3081_"));
         let parsed = setup_bundle::parse_bundle(&bundle).unwrap();
         let foreign_req = SetupRequest::from_bundle(&parsed, None);
         let f_out = apply_setup(&foreign_req, &EnginePaths::default()).unwrap();
-        assert_eq!(f_out.unit_names, vec!["backhaul-client", "backhaul-udp-client"]);
+        assert_eq!(
+            f_out.unit_names,
+            vec!["backhaul-client", "backhaul-udp-client"]
+        );
         sysrun::set_dry_run(false);
 
         let existing = vec![AutoPoolLink {
@@ -1514,22 +1702,46 @@ mod tests {
             // PPv2 absent by default everywhere (breaks non-PP backends).
             assert!(!frpc.contains("proxyProtocolVersion"), "{t}: {frpc}");
             assert!(!frpc2.contains("proxyProtocolVersion"), "{t}: {frpc2}");
-            assert!(!frps.contains("transport.tls.serverName"), "{t}: dead server-side serverName: {frps}");
+            assert!(
+                !frps.contains("transport.tls.serverName"),
+                "{t}: dead server-side serverName: {frps}"
+            );
             if frp_tls_variant(t) {
                 assert!(frps.contains("transport.tls.force = true"), "{t}: {frps}");
-                assert!(frps.contains("transport.tls.certFile = \"/etc/frp/peyvand-frp.crt\""), "{t}: {frps}");
-                assert!(frps.contains("transport.tls.keyFile = \"/etc/frp/peyvand-frp.key\""), "{t}: {frps}");
+                assert!(
+                    frps.contains("transport.tls.certFile = \"/etc/frp/peyvand-frp.crt\""),
+                    "{t}: {frps}"
+                );
+                assert!(
+                    frps.contains("transport.tls.keyFile = \"/etc/frp/peyvand-frp.key\""),
+                    "{t}: {frps}"
+                );
                 assert!(frpc.contains("transport.tls.enable = true"), "{t}: {frpc}");
-                assert!(frpc.contains("transport.tls.disableCustomTLSFirstByte = true"), "{t}: {frpc}");
-                assert!(frpc.contains("transport.tls.serverName = \"www.cloudflare.com\""), "{t}: {frpc}");
-                assert!(frpc.contains("transport.tls.trustedCaFile = \"/etc/frp/peyvand-frp-ca.crt\""), "{t}: {frpc}");
+                assert!(
+                    frpc.contains("transport.tls.disableCustomTLSFirstByte = true"),
+                    "{t}: {frpc}"
+                );
+                assert!(
+                    frpc.contains("transport.tls.serverName = \"www.cloudflare.com\""),
+                    "{t}: {frpc}"
+                );
+                assert!(
+                    frpc.contains("transport.tls.trustedCaFile = \"/etc/frp/peyvand-frp-ca.crt\""),
+                    "{t}: {frpc}"
+                );
             }
             let health = render_frp_health_check(t, "127.0.0.1", 7000);
             assert!(health.contains("Peyvand FRP health check"), "{t}");
             assert!(health.contains("systemctl is-active"), "{t}");
             assert!(health.contains("verify -c"), "{t}: {health}");
-            assert!(!health.contains("tls1_2"), "{t}: no false TLS1.2 assertion: {health}");
-            assert!(!health.contains("|| true"), "{t}: no always-pass check: {health}");
+            assert!(
+                !health.contains("tls1_2"),
+                "{t}: no false TLS1.2 assertion: {health}"
+            );
+            assert!(
+                !health.contains("|| true"),
+                "{t}: no always-pass check: {health}"
+            );
             let choice = crate::carrier_swap::CarrierChoice::parse(&format!("frp:{t}")).unwrap();
             assert_eq!(choice.transport, *t);
         }
@@ -1541,12 +1753,17 @@ mod tests {
 
         let quic = render_frp_advanced_frps(&mk("frp-quic"), &stealth).unwrap();
         assert!(quic.contains("quicBindPort = 7000"), "{quic}");
-        assert!(render_frp_advanced_frpc(&mk("frp-quic"), &stealth).unwrap().contains("transport.protocol = \"quic\""));
+        assert!(render_frp_advanced_frpc(&mk("frp-quic"), &stealth)
+            .unwrap()
+            .contains("transport.protocol = \"quic\""));
         let kcp = render_frp_advanced_frps(&mk("frp-kcp-turbo"), &stealth).unwrap();
         assert!(kcp.contains("kcpBindPort = 7000"), "{kcp}");
         let kcp_c = render_frp_advanced_frpc(&mk("frp-kcp-turbo"), &stealth).unwrap();
         assert!(kcp_c.contains("transport.protocol = \"kcp\""), "{kcp_c}");
-        assert!(kcp_c.contains("transport.heartbeatInterval = 10"), "{kcp_c}");
+        assert!(
+            kcp_c.contains("transport.heartbeatInterval = 10"),
+            "{kcp_c}"
+        );
 
         // wss-cdn: plain websocket + inner TLS (frps cannot terminate outer TLS).
         let wss = render_frp_advanced_frpc(&mk("frp-wss-cdn"), &stealth).unwrap();
@@ -1560,8 +1777,14 @@ mod tests {
         let mux = render_frp_advanced_frpc(&mk("frp-tcpmux-sni"), &stealth).unwrap();
         assert!(mux.contains("type = \"tcpmux\""), "{mux}");
         assert!(mux.contains("multiplexer = \"httpconnect\""), "{mux}");
-        assert!(mux.contains("customDomains = [\"p443.peyvand.invalid\"]"), "{mux}");
-        assert!(mux.contains("customDomains = [\"p8443.peyvand.invalid\"]"), "{mux}");
+        assert!(
+            mux.contains("customDomains = [\"p443.peyvand.invalid\"]"),
+            "{mux}"
+        );
+        assert!(
+            mux.contains("customDomains = [\"p8443.peyvand.invalid\"]"),
+            "{mux}"
+        );
         assert!(!mux.contains("type = \"https\""), "{mux}");
 
         // xtcp/sudp: no remotePort, top-level STUN, visitor renders.
@@ -1569,7 +1792,10 @@ mod tests {
             let c = render_frp_advanced_frpc(&mk(t), &stealth).unwrap();
             assert!(c.contains(&format!("type = \"{kind}\"")), "{c}");
             assert!(!c.contains("remotePort"), "{t}: {c}");
-            assert!(c.contains("\nnatHoleStunServer = \"stun.easyvoip.com:3478\""), "{t}: {c}");
+            assert!(
+                c.contains("\nnatHoleStunServer = \"stun.easyvoip.com:3478\""),
+                "{t}: {c}"
+            );
             assert!(!c.contains("transport.natHoleStunServer"), "{t}: {c}");
             let v = render_frp_advanced_visitor(&mk(t), &stealth).unwrap();
             assert!(v.contains("[[visitors]]"), "{v}");
@@ -1591,7 +1817,10 @@ mod tests {
         assert!(bad.validate().is_err(), "advanced requires ports");
         let mut bad_mux = mk("frp-tcpmux-sni");
         bad_mux.ports = vec![7001];
-        assert!(bad_mux.validate().is_err(), "forwarded == tcpmux port must fail");
+        assert!(
+            bad_mux.validate().is_err(),
+            "forwarded == tcpmux port must fail"
+        );
         let mut bad_tok = mk("frp-kcp-turbo");
         bad_tok.token = "a b".into();
         assert!(bad_tok.validate().is_err());
@@ -1636,14 +1865,24 @@ mod tests {
         let out = apply_setup(&req, &paths).unwrap();
         assert_eq!(out.unit_names, vec!["frps", "frpc-visitor"], "{out:?}");
         let bundle = out.foreign_bundle.clone().unwrap();
-        assert!(bundle.contains("_ca-"), "bundle must carry frps cert: {bundle}");
+        assert!(
+            bundle.contains("_ca-"),
+            "bundle must carry frps cert: {bundle}"
+        );
         let parsed = setup_bundle::parse_bundle(&bundle).unwrap();
         assert_eq!(parsed.transport, "frp-xtcp");
-        assert!(parsed.ca_pem.as_deref().unwrap_or("").contains("BEGIN CERTIFICATE"));
+        assert!(parsed
+            .ca_pem
+            .as_deref()
+            .unwrap_or("")
+            .contains("BEGIN CERTIFICATE"));
         // Foreign side from bundle (dry-run): frpc only, CA plumbing present.
         let foreign_req = SetupRequest::from_bundle(&parsed, None);
         assert_eq!(foreign_req.remote_pub, "198.51.100.10");
-        assert_eq!(foreign_req.peer_gre, "", "0.0.0.0 GRE placeholder maps to empty");
+        assert_eq!(
+            foreign_req.peer_gre, "",
+            "0.0.0.0 GRE placeholder maps to empty"
+        );
         assert!(foreign_req.ca_pem.is_some());
         let f_out = apply_setup(&foreign_req, &paths).unwrap();
         assert_eq!(f_out.unit_names, vec!["frpc"]);
@@ -1651,7 +1890,7 @@ mod tests {
         sysrun::set_dry_run(false);
     }
 
-        #[test]
+    #[test]
     fn peyvand_gost_relay_apply_renders_peyvand_named_units_and_configs() {
         sysrun::set_dry_run(true);
         let _ = sysrun::take_log();
@@ -1664,14 +1903,32 @@ mod tests {
             config_dir: tmp.join("etc").to_string_lossy().into(),
         };
         for t in PEYVAND_GOST_RELAY_TRANSPORTS {
-            let out = apply_peyvand_gost_relay(t, "0.0.0.0:443", "peyvand", "tok", &paths, true).unwrap();
+            let out =
+                apply_peyvand_gost_relay(t, "0.0.0.0:443", "peyvand", "tok", &paths, true).unwrap();
             let short = t.trim_start_matches("peyvand-gost-relay-");
             assert_eq!(out.service_name, format!("peyvand-relay-{short}"));
             assert_eq!(out.unit_name, format!("peyvand-relay-{short}.service"));
-            assert!(out.config_path.ends_with(&format!("peyvand-relay-{short}.yaml")), "{}", out.config_path);
-            let unit_body = std::fs::read_to_string(format!("{}/peyvand-relay-{short}.service", paths.unit_dir)).unwrap();
-            assert!(unit_body.contains(&format!("peyvand-gost -C {}/peyvand-relay-{short}.yaml", paths.config_dir)) || unit_body.contains("peyvand-gost -C"), "{unit_body}");
-            let conf_body = std::fs::read_to_string(format!("{}/peyvand-relay-{short}.yaml", paths.config_dir)).unwrap();
+            assert!(
+                out.config_path
+                    .ends_with(&format!("peyvand-relay-{short}.yaml")),
+                "{}",
+                out.config_path
+            );
+            let unit_body = std::fs::read_to_string(format!(
+                "{}/peyvand-relay-{short}.service",
+                paths.unit_dir
+            ))
+            .unwrap();
+            assert!(
+                unit_body.contains(&format!(
+                    "peyvand-gost -C {}/peyvand-relay-{short}.yaml",
+                    paths.config_dir
+                )) || unit_body.contains("peyvand-gost -C"),
+                "{unit_body}"
+            );
+            let conf_body =
+                std::fs::read_to_string(format!("{}/peyvand-relay-{short}.yaml", paths.config_dir))
+                    .unwrap();
             assert!(conf_body.contains("peyvand"), "{conf_body}");
             assert!(!unit_body.to_lowercase().contains("gost.service"));
         }
@@ -1680,17 +1937,18 @@ mod tests {
     }
 }
 
-
 // ============================================================================
 // Peyvand-Gost (rebranded go-gost/gost v3, MIT) - peyvand-gost-relay-* transports
 // ============================================================================
 
 pub use crate::gost_engine::{
-    build_install_script as peyvand_gost_build_install_script, config_path as peyvand_gost_config_path,
-    is_peyvand_gost_relay, render_relay_client as peyvand_gost_render_relay_client,
+    build_install_script as peyvand_gost_build_install_script,
+    config_path as peyvand_gost_config_path, is_peyvand_gost_relay,
+    render_relay_client as peyvand_gost_render_relay_client,
     render_relay_service as peyvand_gost_render_relay_service,
-    render_systemd_unit as peyvand_gost_render_systemd_unit, service_name as peyvand_gost_service_name,
-    GostClientRender, GostHop, GostProto, PEYVAND_GOST_RELAY_TRANSPORTS,
+    render_systemd_unit as peyvand_gost_render_systemd_unit,
+    service_name as peyvand_gost_service_name, GostClientRender, GostHop, GostProto,
+    PEYVAND_GOST_RELAY_TRANSPORTS,
 };
 
 #[derive(Clone, Debug)]
@@ -1716,13 +1974,27 @@ pub fn apply_peyvand_gost_relay(
     }
     let svc_short = peyvand_gost_service_name(transport); // peyvand-relay-<name>
     let unit_name = format!("{svc_short}.service");
-    let conf_path = format!("{}/{}.yaml", paths.config_dir.trim_end_matches('/'), svc_short);
+    let conf_path = format!(
+        "{}/{}.yaml",
+        paths.config_dir.trim_end_matches('/'),
+        svc_short
+    );
     let unit_path = format!("{}/{}", paths.unit_dir.trim_end_matches('/'), unit_name);
 
     let conf_dir = paths.config_dir.trim_end_matches('/').to_string();
-    let conf = peyvand_gost_render_relay_service(transport, listen_addr, username, password, Some(&svc_short))?
-        .replace(crate::gost_engine::CONFIG_DIR, &conf_dir);
-    let bin = format!("{}/{}", paths.bin_dir.trim_end_matches('/'), crate::gost_engine::PEYVAND_GOST_BIN);
+    let conf = peyvand_gost_render_relay_service(
+        transport,
+        listen_addr,
+        username,
+        password,
+        Some(&svc_short),
+    )?
+    .replace(crate::gost_engine::CONFIG_DIR, &conf_dir);
+    let bin = format!(
+        "{}/{}",
+        paths.bin_dir.trim_end_matches('/'),
+        crate::gost_engine::PEYVAND_GOST_BIN
+    );
     let mut unit = peyvand_gost_render_systemd_unit(transport)?;
     // Re-point generated unit at caller-provided dirs + binary + service name.
     unit = unit.replace(crate::gost_engine::CONFIG_DIR, &conf_dir);
@@ -1747,16 +2019,25 @@ pub fn apply_peyvand_gost_relay(
     write_file_atomic_bytes(&unit_path, unit.as_bytes())?;
 
     let _ = sysrun::run(&crate::v!["systemctl", "daemon-reload"]);
-    sysrun::must(&crate::v![bin.as_str(), "-V"]).with_context(|| format!("{bin} health check failed"))?;
+    sysrun::must(&crate::v![bin.as_str(), "-V"])
+        .with_context(|| format!("{bin} health check failed"))?;
     if start {
         sysrun::must(&crate::v!["systemctl", "enable", unit_name.as_str()])?;
         sysrun::must(&crate::v!["systemctl", "restart", unit_name.as_str()])?;
         let active = sysrun::run(&crate::v!["systemctl", "is-active", unit_name.as_str()]);
         if !active.ok {
-            bail!("{} failed to become active: {}", unit_name, active.stderr.trim());
+            bail!(
+                "{} failed to become active: {}",
+                unit_name,
+                active.stderr.trim()
+            );
         }
     }
-    Ok(PeyvandGostOutput { unit_name, config_path: conf_path, service_name: svc_short })
+    Ok(PeyvandGostOutput {
+        unit_name,
+        config_path: conf_path,
+        service_name: svc_short,
+    })
 }
 
 fn write_file_atomic_bytes(path: &str, data: &[u8]) -> Result<()> {

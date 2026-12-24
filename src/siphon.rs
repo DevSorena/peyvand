@@ -236,7 +236,11 @@ pub fn parse_siphon_dns_query(pkt: &[u8], zone: &str) -> Option<(u16, DnsRecordK
         DNS_TYPE_HTTPS => DnsRecordKind::Https,
         _ => return None,
     };
-    let zone_labels: Vec<&str> = zone.trim_matches('.').split('.').filter(|s| !s.is_empty()).collect();
+    let zone_labels: Vec<&str> = zone
+        .trim_matches('.')
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .collect();
     if labels.len() <= zone_labels.len() {
         return None;
     }
@@ -279,7 +283,10 @@ impl SiphonStriper {
     }
 
     pub fn live_resolver_count(&self, now_ms: u64) -> usize {
-        self.resolvers.iter().filter(|r| !r.is_quarantined(now_ms)).count()
+        self.resolvers
+            .iter()
+            .filter(|r| !r.is_quarantined(now_ms))
+            .count()
     }
 
     pub fn verified_leak_count(&self) -> usize {
@@ -318,7 +325,11 @@ impl SiphonStriper {
         None
     }
 
-    pub fn stripe_fountain(&mut self, sender: &mut Sender, now_ms: u64) -> Vec<(usize, String, Vec<u8>)> {
+    pub fn stripe_fountain(
+        &mut self,
+        sender: &mut Sender,
+        now_ms: u64,
+    ) -> Vec<(usize, String, Vec<u8>)> {
         let mut out = Vec::new();
         let symbols = sender.poll(now_ms);
         for sym in symbols {
@@ -390,7 +401,8 @@ impl SiphonStriper {
                 if st.add_resolver(p[1], qps, kind) {
                     if let Some(last) = st.resolvers.last_mut() {
                         last.leak_verified = p[4] == "1";
-                        last.loss_ewma = (p[5].parse::<u32>().unwrap_or(0).min(1000) as f64) / 1000.0;
+                        last.loss_ewma =
+                            (p[5].parse::<u32>().unwrap_or(0).min(1000) as f64) / 1000.0;
                     }
                 }
             }

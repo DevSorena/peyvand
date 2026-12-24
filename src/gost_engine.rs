@@ -41,7 +41,9 @@ pub fn is_peyvand_gost_relay(scheme: &str) -> bool {
 }
 
 /// Maps a Peyvand transport id to `(listener_type, dialer_type, tls, mux_variants)`.
-pub fn gost_wire_types(transport: &str) -> Result<(&'static str, &'static str, bool, Vec<&'static str>)> {
+pub fn gost_wire_types(
+    transport: &str,
+) -> Result<(&'static str, &'static str, bool, Vec<&'static str>)> {
     match transport {
         "peyvand-gost-relay-tls" => Ok(("tls", "tls", true, vec![])),
         "peyvand-gost-relay-wss" => Ok(("wss", "wss", true, vec!["mws", "mws"])), // + multiplexed MWS
@@ -55,7 +57,9 @@ pub fn gost_wire_types(transport: &str) -> Result<(&'static str, &'static str, b
 }
 
 pub fn short_name(transport: &str) -> String {
-    transport.trim_start_matches("peyvand-gost-relay-").to_string()
+    transport
+        .trim_start_matches("peyvand-gost-relay-")
+        .to_string()
 }
 
 pub fn service_name(transport: &str) -> String {
@@ -63,7 +67,11 @@ pub fn service_name(transport: &str) -> String {
 }
 
 pub fn config_path(transport: &str) -> String {
-    format!("{CONFIG_DIR}/{}{}.yaml", CONFIG_PREFIX, short_name(transport))
+    format!(
+        "{CONFIG_DIR}/{}{}.yaml",
+        CONFIG_PREFIX,
+        short_name(transport)
+    )
 }
 
 pub fn unit_path(transport: &str) -> String {
@@ -144,7 +152,11 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
 
     let mut services = String::new();
     if emit_tcp {
-        let _ = writeln!(services, "- name: {}-tcp-forward", service_name(&r.transport));
+        let _ = writeln!(
+            services,
+            "- name: {}-tcp-forward",
+            service_name(&r.transport)
+        );
         let _ = writeln!(services, "  addr: {}", yaml_quote(&r.local_addr));
         let _ = writeln!(services, "  handler:");
         let _ = writeln!(services, "    type: tcp");
@@ -166,7 +178,11 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
         let _ = writeln!(services, "  - {}", chain_name);
     }
     if emit_udp {
-        let _ = writeln!(services, "- name: {}-udp-forward", service_name(&r.transport));
+        let _ = writeln!(
+            services,
+            "- name: {}-udp-forward",
+            service_name(&r.transport)
+        );
         let _ = writeln!(services, "  addr: {}", yaml_quote(&r.local_addr));
         let _ = writeln!(services, "  handler:");
         let _ = writeln!(services, "    type: udp");
@@ -193,7 +209,16 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
     let _ = writeln!(hops, "  hops:");
 
     // First hop: Iran -> Bridge/Kharej relay
-    emit_hop(&mut hops, "relay-hop-0", &r.remote_relay_addr, &r.relay_username, &r.relay_password, &r.transport, r.cover_host.as_deref(), r.kcp_turbo)?;
+    emit_hop(
+        &mut hops,
+        "relay-hop-0",
+        &r.remote_relay_addr,
+        &r.relay_username,
+        &r.relay_password,
+        &r.transport,
+        r.cover_host.as_deref(),
+        r.kcp_turbo,
+    )?;
 
     // Additional hops for multi-hop chaining: Iran -> Bridge -> Kharej
     for (i, hop) in r.extra_hops.iter().enumerate() {
@@ -203,7 +228,11 @@ pub fn render_relay_client(r: &GostClientRender) -> Result<String> {
             &hop.addr,
             &hop.username,
             &hop.password,
-            if hop.transport.is_empty() { &r.transport } else { &hop.transport },
+            if hop.transport.is_empty() {
+                &r.transport
+            } else {
+                &hop.transport
+            },
             r.cover_host.as_deref(),
             r.kcp_turbo,
         )?;
@@ -272,8 +301,11 @@ fn emit_hop(
         "kcp" => {
             let _ = writeln!(out, "        metadata:");
             // KCP anti-loss tuning + mux + adaptive keepalives (Gost `kcp.*` metadata).
-            let (interval, sndwnd, rcvwnd, datashard, parityshard, keepalive) =
-                if kcp_turbo { (10, 2048, 2048, 10, 3, 10) } else { (20, 512, 512, 10, 3, 15) };
+            let (interval, sndwnd, rcvwnd, datashard, parityshard, keepalive) = if kcp_turbo {
+                (10, 2048, 2048, 10, 3, 10)
+            } else {
+                (20, 512, 512, 10, 3, 15)
+            };
             let _ = writeln!(out, "          kcp.keepalive: {keepalive}");
             let _ = writeln!(out, "          kcp.smuxbuf: 4194304");
             let _ = writeln!(out, "          kcp.streambuf: 2097152");
@@ -297,9 +329,17 @@ fn emit_hop(
 }
 
 /// Server-side render: a `peyvand-relay-<name>.service` Gost relay listener.
-pub fn render_relay_service(transport: &str, listen_addr: &str, username: &str, password: &str, name: Option<&str>) -> Result<String> {
+pub fn render_relay_service(
+    transport: &str,
+    listen_addr: &str,
+    username: &str,
+    password: &str,
+    name: Option<&str>,
+) -> Result<String> {
     let (listener, _, _, _) = gost_wire_types(transport)?;
-    let service = name.map(|n| n.to_string()).unwrap_or_else(|| service_name(transport));
+    let service = name
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| service_name(transport));
     let mut s = String::new();
     s.push_str("services:\n");
     let _ = writeln!(s, "- name: {}", yaml_quote(&service));
@@ -331,7 +371,14 @@ pub fn render_relay_service(transport: &str, listen_addr: &str, username: &str, 
         s.push_str("        nocomp: true\n");
         s.push_str("        acknodelay: true\n");
     }
-    if listener == "wss" || listener == "mws" || listener == "h2" || listener == "tls" || listener == "quic" || listener == "grpc" || listener == "otls" {
+    if listener == "wss"
+        || listener == "mws"
+        || listener == "h2"
+        || listener == "tls"
+        || listener == "quic"
+        || listener == "grpc"
+        || listener == "otls"
+    {
         let _ = writeln!(s, "    tls:");
         let _ = writeln!(s, "      certFile: /etc/peyvand/peyvand-relay-cert.pem");
         let _ = writeln!(s, "      keyFile: /etc/peyvand/peyvand-relay-key.pem");
@@ -470,10 +517,16 @@ mod tests {
             assert!(y.contains("nodelay"), "{t}");
             let name = service_name(t);
             assert!(name.starts_with("peyvand-relay-"), "{name}");
-            assert!(config_path(t).starts_with("/etc/peyvand/peyvand-relay-"), "{}", config_path(t));
+            assert!(
+                config_path(t).starts_with("/etc/peyvand/peyvand-relay-"),
+                "{}",
+                config_path(t)
+            );
             assert!(unit_path(t).ends_with(".service"));
             let unit = render_systemd_unit(t).unwrap();
-            assert!(unit.contains(&format!("ExecStart=peyvand-gost -C /etc/peyvand/peyvand-relay-")));
+            assert!(unit.contains(&format!(
+                "ExecStart=peyvand-gost -C /etc/peyvand/peyvand-relay-"
+            )));
             assert!(unit.contains("WantedBy=multi-user.target"));
             let _ = render_relay_service(t, "0.0.0.0:443", "peyvand", "x", None).unwrap();
         }
@@ -487,9 +540,18 @@ mod tests {
                 // gost v3: InsecureSkipVerify = !Secure, and `insecure:` is not a knob.
                 // secure:true (with or without insecure:true) rejects the generated
                 // self-signed relay cert; secure:false is the only accepting render.
-                assert!(y.contains("secure: false"), "self-signed relay cert must be accepted: {t}\n{y}");
-                assert!(!y.contains("secure: true"), "secure:true verifies the self-signed cert: {t}");
-                assert!(!y.contains("insecure:"), "insecure: is not a gost v3 tls knob: {t}");
+                assert!(
+                    y.contains("secure: false"),
+                    "self-signed relay cert must be accepted: {t}\n{y}"
+                );
+                assert!(
+                    !y.contains("secure: true"),
+                    "secure:true verifies the self-signed cert: {t}"
+                );
+                assert!(
+                    !y.contains("insecure:"),
+                    "insecure: is not a gost v3 tls knob: {t}"
+                );
             }
         }
         // KCP has no TLS block at all and must not gain one.
@@ -503,8 +565,14 @@ mod tests {
         // while tls/h2/kcp/obfs survived; service-level chains: fixes all.
         for t in PEYVAND_GOST_RELAY_TRANSPORTS {
             let y = render(t);
-            assert!(!y.contains("    chain:"), "handler.chain breaks wss/grpc: {t}\n{y}");
-            assert!(y.contains("  chains:\n  - peyvand-relay-"), "service chains missing: {t}\n{y}");
+            assert!(
+                !y.contains("    chain:"),
+                "handler.chain breaks wss/grpc: {t}\n{y}"
+            );
+            assert!(
+                y.contains("  chains:\n  - peyvand-relay-"),
+                "service chains missing: {t}\n{y}"
+            );
         }
     }
 
@@ -512,11 +580,20 @@ mod tests {
     fn transport_wire_types_match_gost_v3() {
         assert_eq!(gost_wire_types("peyvand-gost-relay-tls").unwrap().0, "tls");
         assert_eq!(gost_wire_types("peyvand-gost-relay-wss").unwrap().0, "wss");
-        assert_eq!(gost_wire_types("peyvand-gost-relay-quic").unwrap().1, "quic");
-        assert_eq!(gost_wire_types("peyvand-gost-relay-grpc").unwrap().1, "grpc");
+        assert_eq!(
+            gost_wire_types("peyvand-gost-relay-quic").unwrap().1,
+            "quic"
+        );
+        assert_eq!(
+            gost_wire_types("peyvand-gost-relay-grpc").unwrap().1,
+            "grpc"
+        );
         assert_eq!(gost_wire_types("peyvand-gost-relay-h2").unwrap().1, "h2");
         assert_eq!(gost_wire_types("peyvand-gost-relay-kcp").unwrap().1, "kcp");
-        assert_eq!(gost_wire_types("peyvand-gost-relay-obfs").unwrap().1, "otls");
+        assert_eq!(
+            gost_wire_types("peyvand-gost-relay-obfs").unwrap().1,
+            "otls"
+        );
         assert!(gost_wire_types("peyvand-gost-relay-nope").is_err());
     }
 
@@ -531,8 +608,20 @@ mod tests {
         assert!(kcp.contains("keepalive"));
         // Server listener must carry the same kcp metadata or gost rejects
         // every client stream as "invalid protocol" (FEC/MTU mismatch).
-        let srv = render_relay_service("peyvand-gost-relay-kcp", "[::]:2444", "peyvand", "tok", None).unwrap();
-        assert!(srv.contains("datashard: 10") && srv.contains("parityshard: 3") && srv.contains("mtu: 1200"), "{srv}");
+        let srv = render_relay_service(
+            "peyvand-gost-relay-kcp",
+            "[::]:2444",
+            "peyvand",
+            "tok",
+            None,
+        )
+        .unwrap();
+        assert!(
+            srv.contains("datashard: 10")
+                && srv.contains("parityshard: 3")
+                && srv.contains("mtu: 1200"),
+            "{srv}"
+        );
         let wss = render("peyvand-gost-relay-wss");
         assert!(wss.contains("type: wss"));
         assert!(wss.contains("serverName"));

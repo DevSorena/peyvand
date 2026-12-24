@@ -204,7 +204,11 @@ fn park_brief() {
 /// EAGAIN, which woke each thread ~20,000 times per second even on an idle tunnel (constant CPU
 /// burn plus timer-slack latency); poll(2) uses no CPU while idle and wakes as soon as data lands.
 fn wait_readable(fd: i32, timeout_ms: i32) {
-    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut p = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
     // EINTR or a spurious wake is fine: the caller simply retries its read.
     unsafe { libc::poll(&mut p, 1, timeout_ms) };
 }

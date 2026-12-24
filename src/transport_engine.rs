@@ -293,11 +293,7 @@ impl BenchmarkSample {
             (loss_raw * 2.5, 0.0, 0.0, 1.0)
         };
 
-        let score = 100.0
-            + gp_term
-            - (rtt_penalty * rtt_mod)
-            - jitter_penalty
-            - loss_penalty
+        let score = 100.0 + gp_term - (rtt_penalty * rtt_mod) - jitter_penalty - loss_penalty
             + fec_bonus
             + censor_bonus;
 
@@ -398,52 +394,512 @@ impl TransportRegistry {
         // Full profiles for every tunnel method.
         // Columns: kind, mux, migration, fec, mtu, preference_base, loss_resilience, rtt_sensitivity, censor_resistance
         let profiles: &[(CarrierKind, bool, bool, bool, usize, f64, f64, f64, f64)] = &[
-            (CarrierKind::Tcp,        true,  false, false, 14336, 88.0, 0.15, 0.55, 0.10),
-            (CarrierKind::TcpCamo,    true,  false, false, 14336, 96.0, 0.20, 0.50, 0.95),
-            (CarrierKind::UdpArq,     true,  true,  false,  1180, 92.0, 0.55, 0.35, 0.25),
-            (CarrierKind::QuicStream, true,  true,  false,  1200, 94.0, 0.60, 0.30, 0.40),
-            (CarrierKind::KcpFec,     true,  true,  true,   1200, 93.0, 0.95, 0.40, 0.30),
-            (CarrierKind::WsH2,       true,  false, false, 14000, 90.0, 0.25, 0.45, 0.55),
-            (CarrierKind::WssCamo,    true,  false, false,  1360, 97.0, 0.30, 0.40, 0.98),
-            (CarrierKind::Ktunnel,    true,  true,  false, 14336, 95.0, 0.50, 0.35, 0.45),
-            (CarrierKind::SshBagher,  true,  false, false, 14336, 85.0, 0.20, 0.60, 0.70),
-            (CarrierKind::SpoofWg,    false, false, false,  1280, 91.0, 0.45, 0.30, 0.90),
-            (CarrierKind::Gre6to4,    false, false, false,  1380, 82.0, 0.25, 0.50, 0.15),
-            (CarrierKind::Gre4in6,    false, false, false,  1380, 82.0, 0.25, 0.50, 0.15),
-            (CarrierKind::Sbsx,       true,  true,  true,    960, 93.5, 0.98, 0.25, 0.96),
-            (CarrierKind::Fountain,   true,  true,  true,   1024, 91.5, 0.99, 0.25, 0.92),
-            (CarrierKind::Baran,      true,  true,  true,   1100, 92.0, 0.99, 0.20, 0.94),
-            (CarrierKind::Kavir,      true,  true,  true,   1024, 91.0, 0.96, 0.15, 0.91),
-            (CarrierKind::Sarab,      true,  true,  false,  1180, 90.5, 0.70, 0.25, 0.95),
-            (CarrierKind::Simorgh,    true,  true,  true,   1120, 92.2, 0.97, 0.12, 0.96),
-            (CarrierKind::Fhss,       true,  true,  true,   1080, 91.2, 0.92, 0.20, 0.95),
-            (CarrierKind::Chirp,      false, true,  true,    960, 89.5, 0.99, 0.10, 0.94),
-            (CarrierKind::Ark,        false, true,  true,   1024, 86.0, 0.99, 0.05, 0.92),
-            (CarrierKind::Beacon,     false, true,  false,    96, 84.0, 0.90, 0.05, 0.95),
-            (CarrierKind::Wave,       true,  true,  true,   1080, 90.0, 0.94, 0.18, 0.93),
-            (CarrierKind::Zalzal,     true,  true,  true,    960, 96.5, 0.99, 0.18, 0.98),
-            (CarrierKind::Shabnam,    true,  true,  false,  1040, 95.5, 0.80, 0.20, 0.99),
-            (CarrierKind::Sangar,     true,  true,  false, 12288, 97.5, 0.35, 0.35, 0.99),
-            (CarrierKind::Badsaba,    true,  true,  false, 480,   38.0, 0.60, 0.85, 0.995),
-            (CarrierKind::Sadaf,      true,  true,  false,   960, 96.0, 0.35, 0.30, 0.97),
-            (CarrierKind::Nafas,      true,  true,  true,   1200, 96.5, 0.45, 0.25, 0.96),
-            (CarrierKind::Tufan,      true,  true,  false,  1200, 95.0, 0.30, 0.30, 0.985),
-            (CarrierKind::Peygham,    true,  false, false,  1200, 95.0, 0.25, 0.40, 0.995),
-            (CarrierKind::Gost,       true,  true,  false, 14336, 93.5, 0.20, 0.35, 0.97),
-            (CarrierKind::PeyvandGostRelayTls,   true, true, false, 14336, 93.0, 0.20, 0.35, 0.97),
-            (CarrierKind::PeyvandGostRelayWss,   true, true, false, 14336, 94.0, 0.25, 0.40, 0.98),
-            (CarrierKind::PeyvandGostRelayQuic,  true, true, false,  1200, 93.5, 0.40, 0.30, 0.96),
-            (CarrierKind::PeyvandGostRelayGrpc,  true, true, false, 14336, 92.0, 0.25, 0.35, 0.95),
-            (CarrierKind::PeyvandGostRelayH2,    true, true, false, 14336, 92.0, 0.25, 0.35, 0.95),
-            (CarrierKind::PeyvandGostRelayKcp,   true, true, true,   1200, 91.0, 0.95, 0.35, 0.90),
-            (CarrierKind::PeyvandGostRelayObfs,  true, true, false, 14336, 92.0, 0.30, 0.40, 0.97),
-            (CarrierKind::FrpQuic,      true, true, false,   1200, 92.5, 0.45, 0.30, 0.95),
-            (CarrierKind::FrpWssCdn,    true, true, false, 14336, 93.0, 0.30, 0.35, 0.97),
-            (CarrierKind::FrpKcpTurbo,  true, true, true,   1200, 90.5, 0.95, 0.35, 0.90),
-            (CarrierKind::FrpTcpmuxSni, true, true, false, 14336, 93.0, 0.25, 0.35, 0.97),
-            (CarrierKind::FrpXtcp,      true, true, false, 14336, 91.0, 0.30, 0.30, 0.90),
-            (CarrierKind::FrpSudp,      true, true, false,   1200, 90.0, 0.40, 0.30, 0.85),
-            (CarrierKind::FrpStealthTls,true, true, false, 14336, 94.0, 0.25, 0.35, 0.98),
+            (
+                CarrierKind::Tcp,
+                true,
+                false,
+                false,
+                14336,
+                88.0,
+                0.15,
+                0.55,
+                0.10,
+            ),
+            (
+                CarrierKind::TcpCamo,
+                true,
+                false,
+                false,
+                14336,
+                96.0,
+                0.20,
+                0.50,
+                0.95,
+            ),
+            (
+                CarrierKind::UdpArq,
+                true,
+                true,
+                false,
+                1180,
+                92.0,
+                0.55,
+                0.35,
+                0.25,
+            ),
+            (
+                CarrierKind::QuicStream,
+                true,
+                true,
+                false,
+                1200,
+                94.0,
+                0.60,
+                0.30,
+                0.40,
+            ),
+            (
+                CarrierKind::KcpFec,
+                true,
+                true,
+                true,
+                1200,
+                93.0,
+                0.95,
+                0.40,
+                0.30,
+            ),
+            (
+                CarrierKind::WsH2,
+                true,
+                false,
+                false,
+                14000,
+                90.0,
+                0.25,
+                0.45,
+                0.55,
+            ),
+            (
+                CarrierKind::WssCamo,
+                true,
+                false,
+                false,
+                1360,
+                97.0,
+                0.30,
+                0.40,
+                0.98,
+            ),
+            (
+                CarrierKind::Ktunnel,
+                true,
+                true,
+                false,
+                14336,
+                95.0,
+                0.50,
+                0.35,
+                0.45,
+            ),
+            (
+                CarrierKind::SshBagher,
+                true,
+                false,
+                false,
+                14336,
+                85.0,
+                0.20,
+                0.60,
+                0.70,
+            ),
+            (
+                CarrierKind::SpoofWg,
+                false,
+                false,
+                false,
+                1280,
+                91.0,
+                0.45,
+                0.30,
+                0.90,
+            ),
+            (
+                CarrierKind::Gre6to4,
+                false,
+                false,
+                false,
+                1380,
+                82.0,
+                0.25,
+                0.50,
+                0.15,
+            ),
+            (
+                CarrierKind::Gre4in6,
+                false,
+                false,
+                false,
+                1380,
+                82.0,
+                0.25,
+                0.50,
+                0.15,
+            ),
+            (
+                CarrierKind::Sbsx,
+                true,
+                true,
+                true,
+                960,
+                93.5,
+                0.98,
+                0.25,
+                0.96,
+            ),
+            (
+                CarrierKind::Fountain,
+                true,
+                true,
+                true,
+                1024,
+                91.5,
+                0.99,
+                0.25,
+                0.92,
+            ),
+            (
+                CarrierKind::Baran,
+                true,
+                true,
+                true,
+                1100,
+                92.0,
+                0.99,
+                0.20,
+                0.94,
+            ),
+            (
+                CarrierKind::Kavir,
+                true,
+                true,
+                true,
+                1024,
+                91.0,
+                0.96,
+                0.15,
+                0.91,
+            ),
+            (
+                CarrierKind::Sarab,
+                true,
+                true,
+                false,
+                1180,
+                90.5,
+                0.70,
+                0.25,
+                0.95,
+            ),
+            (
+                CarrierKind::Simorgh,
+                true,
+                true,
+                true,
+                1120,
+                92.2,
+                0.97,
+                0.12,
+                0.96,
+            ),
+            (
+                CarrierKind::Fhss,
+                true,
+                true,
+                true,
+                1080,
+                91.2,
+                0.92,
+                0.20,
+                0.95,
+            ),
+            (
+                CarrierKind::Chirp,
+                false,
+                true,
+                true,
+                960,
+                89.5,
+                0.99,
+                0.10,
+                0.94,
+            ),
+            (
+                CarrierKind::Ark,
+                false,
+                true,
+                true,
+                1024,
+                86.0,
+                0.99,
+                0.05,
+                0.92,
+            ),
+            (
+                CarrierKind::Beacon,
+                false,
+                true,
+                false,
+                96,
+                84.0,
+                0.90,
+                0.05,
+                0.95,
+            ),
+            (
+                CarrierKind::Wave,
+                true,
+                true,
+                true,
+                1080,
+                90.0,
+                0.94,
+                0.18,
+                0.93,
+            ),
+            (
+                CarrierKind::Zalzal,
+                true,
+                true,
+                true,
+                960,
+                96.5,
+                0.99,
+                0.18,
+                0.98,
+            ),
+            (
+                CarrierKind::Shabnam,
+                true,
+                true,
+                false,
+                1040,
+                95.5,
+                0.80,
+                0.20,
+                0.99,
+            ),
+            (
+                CarrierKind::Sangar,
+                true,
+                true,
+                false,
+                12288,
+                97.5,
+                0.35,
+                0.35,
+                0.99,
+            ),
+            (
+                CarrierKind::Badsaba,
+                true,
+                true,
+                false,
+                480,
+                38.0,
+                0.60,
+                0.85,
+                0.995,
+            ),
+            (
+                CarrierKind::Sadaf,
+                true,
+                true,
+                false,
+                960,
+                96.0,
+                0.35,
+                0.30,
+                0.97,
+            ),
+            (
+                CarrierKind::Nafas,
+                true,
+                true,
+                true,
+                1200,
+                96.5,
+                0.45,
+                0.25,
+                0.96,
+            ),
+            (
+                CarrierKind::Tufan,
+                true,
+                true,
+                false,
+                1200,
+                95.0,
+                0.30,
+                0.30,
+                0.985,
+            ),
+            (
+                CarrierKind::Peygham,
+                true,
+                false,
+                false,
+                1200,
+                95.0,
+                0.25,
+                0.40,
+                0.995,
+            ),
+            (
+                CarrierKind::Gost,
+                true,
+                true,
+                false,
+                14336,
+                93.5,
+                0.20,
+                0.35,
+                0.97,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayTls,
+                true,
+                true,
+                false,
+                14336,
+                93.0,
+                0.20,
+                0.35,
+                0.97,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayWss,
+                true,
+                true,
+                false,
+                14336,
+                94.0,
+                0.25,
+                0.40,
+                0.98,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayQuic,
+                true,
+                true,
+                false,
+                1200,
+                93.5,
+                0.40,
+                0.30,
+                0.96,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayGrpc,
+                true,
+                true,
+                false,
+                14336,
+                92.0,
+                0.25,
+                0.35,
+                0.95,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayH2,
+                true,
+                true,
+                false,
+                14336,
+                92.0,
+                0.25,
+                0.35,
+                0.95,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayKcp,
+                true,
+                true,
+                true,
+                1200,
+                91.0,
+                0.95,
+                0.35,
+                0.90,
+            ),
+            (
+                CarrierKind::PeyvandGostRelayObfs,
+                true,
+                true,
+                false,
+                14336,
+                92.0,
+                0.30,
+                0.40,
+                0.97,
+            ),
+            (
+                CarrierKind::FrpQuic,
+                true,
+                true,
+                false,
+                1200,
+                92.5,
+                0.45,
+                0.30,
+                0.95,
+            ),
+            (
+                CarrierKind::FrpWssCdn,
+                true,
+                true,
+                false,
+                14336,
+                93.0,
+                0.30,
+                0.35,
+                0.97,
+            ),
+            (
+                CarrierKind::FrpKcpTurbo,
+                true,
+                true,
+                true,
+                1200,
+                90.5,
+                0.95,
+                0.35,
+                0.90,
+            ),
+            (
+                CarrierKind::FrpTcpmuxSni,
+                true,
+                true,
+                false,
+                14336,
+                93.0,
+                0.25,
+                0.35,
+                0.97,
+            ),
+            (
+                CarrierKind::FrpXtcp,
+                true,
+                true,
+                false,
+                14336,
+                91.0,
+                0.30,
+                0.30,
+                0.90,
+            ),
+            (
+                CarrierKind::FrpSudp,
+                true,
+                true,
+                false,
+                1200,
+                90.0,
+                0.40,
+                0.30,
+                0.85,
+            ),
+            (
+                CarrierKind::FrpStealthTls,
+                true,
+                true,
+                false,
+                14336,
+                94.0,
+                0.25,
+                0.35,
+                0.98,
+            ),
         ];
 
         for &(kind, mux, mig, fec, mtu, pref, loss_r, rtt_s, cens) in profiles {
@@ -477,13 +933,24 @@ impl TransportRegistry {
     }
 
     pub fn list_descriptors(&self) -> Vec<CarrierDescriptor> {
-        let mut v: Vec<_> = self.descriptors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let mut v: Vec<_> = self
+            .descriptors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
         v.sort_by_key(|d| d.kind.as_str());
         v
     }
 
     pub fn set_enabled(&self, kind: CarrierKind, enabled: bool) {
-        if let Some(d) = self.descriptors.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&kind) {
+        if let Some(d) = self
+            .descriptors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&kind)
+        {
             d.enabled = enabled;
         }
     }
@@ -493,11 +960,18 @@ impl TransportRegistry {
     }
 
     pub fn record_benchmark(&self, kind: CarrierKind, sample: BenchmarkSample) {
-        self.results.lock().unwrap_or_else(|e| e.into_inner()).insert(kind, sample);
+        self.results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kind, sample);
     }
 
     pub fn get_benchmark(&self, kind: CarrierKind) -> Option<BenchmarkSample> {
-        self.results.lock().unwrap_or_else(|e| e.into_inner()).get(&kind).copied()
+        self.results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&kind)
+            .copied()
     }
 
     /// Online carrier learning: updates a bounded EWMA reward bias from real dial/session outcomes.
@@ -514,14 +988,31 @@ impl TransportRegistry {
         let e = g.entry(kind).or_insert(0.0);
         *e = (*e + 0.25 * (target - *e)).clamp(-15.0, 15.0);
         drop(g);
-        self.learned_bias_ts.lock().unwrap_or_else(|e| e.into_inner()).insert(kind, crate::util::now_unix());
+        self.learned_bias_ts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(kind, crate::util::now_unix());
     }
 
     pub fn learned_bias_for(&self, kind: CarrierKind) -> f64 {
-        let bias = self.learned_bias.lock().unwrap_or_else(|e| e.into_inner()).get(&kind).copied().unwrap_or(0.0);
-        let ts = self.learned_bias_ts.lock().unwrap_or_else(|e| e.into_inner()).get(&kind).copied().unwrap_or(0);
+        let bias = self
+            .learned_bias
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&kind)
+            .copied()
+            .unwrap_or(0.0);
+        let ts = self
+            .learned_bias_ts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&kind)
+            .copied()
+            .unwrap_or(0);
         let age = crate::util::now_unix().saturating_sub(ts);
-        if age == 0 || bias == 0.0 { return bias; }
+        if age == 0 || bias == 0.0 {
+            return bias;
+        }
         // Exponential decay toward zero; old rewards never pin a carrier forever.
         let kept = 0.5_f64.powf(age as f64 / BIAS_HALF_LIFE_SECS as f64);
         bias * kept
@@ -531,11 +1022,16 @@ impl TransportRegistry {
     /// Selects the best carrier using adaptive scoring + hysteresis.
     pub fn select_best(&self, now: Instant) -> CarrierKind {
         let scored = self.score_all();
-        let (cand_kind, cand_score) = scored.first().copied().unwrap_or((CarrierKind::TcpCamo, 50.0));
+        let (cand_kind, cand_score) = scored
+            .first()
+            .copied()
+            .unwrap_or((CarrierKind::TcpCamo, 50.0));
 
         let mut sel = self.selected.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cur_kind, since)) = *sel {
-            if cur_kind == cand_kind { return cur_kind; }
+            if cur_kind == cand_kind {
+                return cur_kind;
+            }
             if cur_kind.is_dialable() {
                 let cur_score = self.score_of(cur_kind);
                 let elapsed = now.saturating_duration_since(since);
@@ -562,7 +1058,12 @@ impl TransportRegistry {
     }
 
     /// Score every enabled carrier (used by multi-path and diagnostics).
-    fn context_score(kind: CarrierKind, d: &CarrierDescriptor, sample: Option<&BenchmarkSample>, ctx: NetworkContext) -> f64 {
+    fn context_score(
+        kind: CarrierKind,
+        d: &CarrierDescriptor,
+        sample: Option<&BenchmarkSample>,
+        ctx: NetworkContext,
+    ) -> f64 {
         let mut score = if let Some(s) = sample {
             s.quality_score_for(Some(d))
         } else {
@@ -578,17 +1079,29 @@ impl TransportRegistry {
             score -= 8.0 * d.rtt_sensitivity;
         }
         if ctx.censor_pressure >= 0.92 && ctx.observed_loss_per_mille >= 800 {
-            if kind == CarrierKind::Badsaba { score += 68.0; }
-            else if kind == CarrierKind::Beacon { score += 55.0; }
-            else if matches!(kind, CarrierKind::Shabnam | CarrierKind::Sangar | CarrierKind::Sarab | CarrierKind::Gost) { score += 14.0; }
+            if kind == CarrierKind::Badsaba {
+                score += 68.0;
+            } else if kind == CarrierKind::Beacon {
+                score += 55.0;
+            } else if matches!(
+                kind,
+                CarrierKind::Shabnam | CarrierKind::Sangar | CarrierKind::Sarab | CarrierKind::Gost
+            ) {
+                score += 14.0;
+            }
         } else if kind == CarrierKind::Badsaba && ctx.censor_pressure < 0.75 {
             score -= 15.0;
         }
         score
     }
 
-    fn fresh_sample<'a>(results: &'a HashMap<CarrierKind, BenchmarkSample>, kind: CarrierKind) -> Option<&'a BenchmarkSample> {
-        results.get(&kind).filter(|s| crate::util::now_unix().saturating_sub(s.timestamp_secs) <= SAMPLE_TTL_SECS)
+    fn fresh_sample<'a>(
+        results: &'a HashMap<CarrierKind, BenchmarkSample>,
+        kind: CarrierKind,
+    ) -> Option<&'a BenchmarkSample> {
+        results
+            .get(&kind)
+            .filter(|s| crate::util::now_unix().saturating_sub(s.timestamp_secs) <= SAMPLE_TTL_SECS)
     }
 
     fn score_all(&self) -> Vec<(CarrierKind, f64)> {
@@ -597,7 +1110,9 @@ impl TransportRegistry {
         let ctx = *self.context.lock().unwrap_or_else(|e| e.into_inner());
         let mut scored = Vec::with_capacity(descs.len());
         for (k, d) in descs.iter() {
-            if !d.enabled { continue; }
+            if !d.enabled {
+                continue;
+            }
             let sample = Self::fresh_sample(&results, *k);
             let bias = self.learned_bias_for(*k);
             let score = (Self::context_score(*k, d, sample, ctx) + bias).max(0.0);
@@ -609,7 +1124,11 @@ impl TransportRegistry {
 
     /// Score one carrier using exactly the same scoring path as `score_all`.
     pub fn score_of(&self, kind: CarrierKind) -> f64 {
-        self.score_all().into_iter().find(|(k, _)| *k == kind).map(|(_, s)| s).unwrap_or(0.0)
+        self.score_all()
+            .into_iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, s)| s)
+            .unwrap_or(0.0)
     }
 
     /// Multi-path: return the top-N carriers ordered by adaptive score.
@@ -675,7 +1194,9 @@ impl TransportRegistry {
             let is_camo = d.censor_resistance >= 0.85;
             let is_mux = d.supports_multiplex;
 
-            let already_covered = (is_fec && has_fec) || (is_camo && has_camo && !is_fec) || (is_mux && has_mux && !is_fec && !is_camo);
+            let already_covered = (is_fec && has_fec)
+                || (is_camo && has_camo && !is_fec)
+                || (is_mux && has_mux && !is_fec && !is_camo);
             if already_covered && group.len() >= 2 {
                 continue;
             }
@@ -706,7 +1227,13 @@ impl TransportRegistry {
 pub struct QuicStreamFramer;
 
 impl QuicStreamFramer {
-    pub fn encode_stream_frame(conn_id: u64, stream_id: u64, offset: u64, fin: bool, data: &[u8]) -> Vec<u8> {
+    pub fn encode_stream_frame(
+        conn_id: u64,
+        stream_id: u64,
+        offset: u64,
+        fin: bool,
+        data: &[u8],
+    ) -> Vec<u8> {
         let mut out = Vec::with_capacity(27 + data.len());
         let frame_type = 0x0e | u8::from(fin); // STREAM + OFF + LEN + optional FIN
         out.push(frame_type);
@@ -852,7 +1379,10 @@ mod tests {
             ts + 1,
         );
         reg.record_benchmark(CarrierKind::UdpArq, s_udp_marginal);
-        assert_eq!(reg.select_best(t0 + Duration::from_secs(5)), CarrierKind::TcpCamo);
+        assert_eq!(
+            reg.select_best(t0 + Duration::from_secs(5)),
+            CarrierKind::TcpCamo
+        );
 
         // Much better score after cooldown switches cleanly
         let s_udp_strong = TransportBenchmark::evaluate_rtts_and_bytes(
@@ -863,7 +1393,10 @@ mod tests {
             ts + 2,
         );
         reg.record_benchmark(CarrierKind::UdpArq, s_udp_strong);
-        assert_eq!(reg.select_best(t0 + Duration::from_secs(20)), CarrierKind::UdpArq);
+        assert_eq!(
+            reg.select_best(t0 + Duration::from_secs(20)),
+            CarrierKind::UdpArq
+        );
     }
 
     #[test]
@@ -888,7 +1421,11 @@ mod tests {
         reg.record_benchmark(CarrierKind::Zalzal, lossy);
 
         let chosen = reg.select_best(Instant::now());
-        assert_eq!(chosen, CarrierKind::Zalzal, "dialable FEC carrier must win under high loss");
+        assert_eq!(
+            chosen,
+            CarrierKind::Zalzal,
+            "dialable FEC carrier must win under high loss"
+        );
     }
 
     #[test]
@@ -913,7 +1450,10 @@ mod tests {
 
         let chosen = reg.select_best(Instant::now());
         assert!(
-            matches!(chosen, CarrierKind::WssCamo | CarrierKind::TcpCamo | CarrierKind::Sangar),
+            matches!(
+                chosen,
+                CarrierKind::WssCamo | CarrierKind::TcpCamo | CarrierKind::Sangar
+            ),
             "Camouflage carriers must be preferred under high censor pressure"
         );
     }
@@ -922,7 +1462,10 @@ mod tests {
     fn quic_kcp_fec_and_ws_framers_roundtrip() {
         let qf = QuicStreamFramer::encode_stream_frame(0x11223344, 4, 1024, true, b"quic-data");
         let (cid, sid, off, fin, data) = QuicStreamFramer::decode_stream_frame(&qf).unwrap();
-        assert_eq!((cid, sid, off, fin, data), (0x11223344, 4, 1024, true, &b"quic-data"[..]));
+        assert_eq!(
+            (cid, sid, off, fin, data),
+            (0x11223344, 4, 1024, true, &b"quic-data"[..])
+        );
 
         let s1 = b"shard-one-1234";
         let s2 = b"shard-two-5678";
@@ -931,7 +1474,8 @@ mod tests {
         let rec = KcpFecCarrier::recover_missing_shard(&[s1, s3], &parity, s2.len()).unwrap();
         assert_eq!(rec, s2);
 
-        let ws = WsH2Framer::encode_ws_binary(b"hello-ws-h2", Some([0xaa, 0xbb, 0xcc, 0xdd])).unwrap();
+        let ws =
+            WsH2Framer::encode_ws_binary(b"hello-ws-h2", Some([0xaa, 0xbb, 0xcc, 0xdd])).unwrap();
         assert_eq!(WsH2Framer::decode_ws_binary(&ws).unwrap(), b"hello-ws-h2");
     }
 

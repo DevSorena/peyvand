@@ -79,13 +79,22 @@ struct Breaker {
 
 impl Breaker {
     fn new() -> Self {
-        Breaker { state: BreakerState::Closed, fails: 0, opened_at: 0, open_for: 0, trips: 0 }
+        Breaker {
+            state: BreakerState::Closed,
+            fails: 0,
+            opened_at: 0,
+            open_for: 0,
+            trips: 0,
+        }
     }
 }
 
 /// Decorrelated jitter: a random hold time in `[BASE_OPEN_SECS, min(MAX_OPEN_SECS, 3 * prev)]`.
 pub fn decorrelated_open_secs(prev: u64, r: u32) -> u64 {
-    let hi = prev.max(BASE_OPEN_SECS).saturating_mul(3).min(MAX_OPEN_SECS);
+    let hi = prev
+        .max(BASE_OPEN_SECS)
+        .saturating_mul(3)
+        .min(MAX_OPEN_SECS);
     if hi <= BASE_OPEN_SECS {
         return BASE_OPEN_SECS;
     }
@@ -95,7 +104,13 @@ pub fn decorrelated_open_secs(prev: u64, r: u32) -> u64 {
 fn clean_key(carrier: &str) -> String {
     carrier
         .chars()
-        .map(|c| if c == '|' || c.is_whitespace() || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if c == '|' || c.is_whitespace() || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .take(32)
         .collect()
 }
@@ -120,7 +135,10 @@ impl ThrashGuard {
         if !self.breakers.contains_key(&key) && self.breakers.len() >= MAX_CARRIERS {
             return None;
         }
-        let b = self.breakers.entry(key.clone()).or_insert_with(Breaker::new);
+        let b = self
+            .breakers
+            .entry(key.clone())
+            .or_insert_with(Breaker::new);
         let trip = match b.state {
             BreakerState::Closed => {
                 b.fails = b.fails.saturating_add(1);
@@ -137,7 +155,10 @@ impl ThrashGuard {
         b.open_for = decorrelated_open_secs(b.open_for, r);
         b.opened_at = now;
         b.state = BreakerState::Open;
-        Some(format!("breaker {} open for {}s (trip #{})", key, b.open_for, b.trips))
+        Some(format!(
+            "breaker {} open for {}s (trip #{})",
+            key, b.open_for, b.trips
+        ))
     }
 
     /// A use of `carrier` worked. Returns a message when an open or half-open breaker closes.
@@ -156,7 +177,9 @@ impl ThrashGuard {
 
     /// Non-mutating view of the gate (what `gate` would answer), for ranking.
     pub fn peek(&self, carrier: &str, now: u64) -> Gate {
-        let Some(b) = self.breakers.get(&clean_key(carrier)) else { return Gate::Go };
+        let Some(b) = self.breakers.get(&clean_key(carrier)) else {
+            return Gate::Go;
+        };
         match b.state {
             BreakerState::Closed => Gate::Go,
             BreakerState::HalfOpen => Gate::Trial,
@@ -183,7 +206,10 @@ impl ThrashGuard {
     }
 
     pub fn state_of(&self, carrier: &str) -> BreakerState {
-        self.breakers.get(&clean_key(carrier)).map(|b| b.state).unwrap_or(BreakerState::Closed)
+        self.breakers
+            .get(&clean_key(carrier))
+            .map(|b| b.state)
+            .unwrap_or(BreakerState::Closed)
     }
 
     /// Ranking penalty (`<= 0`): held-back carriers sort far below everything else, a trial a
@@ -193,7 +219,11 @@ impl ThrashGuard {
             Gate::Hold(_) => -4000,
             Gate::Trial => -600,
             Gate::Go => {
-                let f = self.breakers.get(&clean_key(carrier)).map(|b| b.fails).unwrap_or(0);
+                let f = self
+                    .breakers
+                    .get(&clean_key(carrier))
+                    .map(|b| b.fails)
+                    .unwrap_or(0);
                 -(f.min(3) as i64) * 250
             }
         }
@@ -208,7 +238,10 @@ impl ThrashGuard {
     }
 
     pub fn switches_in_window(&self, now: u64) -> usize {
-        self.switches.iter().filter(|&&t| now.saturating_sub(t) < SWITCH_WINDOW_SECS).count()
+        self.switches
+            .iter()
+            .filter(|&&t| now.saturating_sub(t) < SWITCH_WINDOW_SECS)
+            .count()
     }
 
     /// True while fewer than `MAX_SWITCHES_PER_WINDOW` switches happened in the last hour.
@@ -237,11 +270,26 @@ impl ThrashGuard {
                     Gate::Hold(s) => format!(" hold={s}s"),
                     _ => String::new(),
                 };
-                parts.push(format!("{}={}(fails={} trips={}{})", n, b.state.as_str(), b.fails, b.trips, extra));
+                parts.push(format!(
+                    "{}={}(fails={} trips={}{})",
+                    n,
+                    b.state.as_str(),
+                    b.fails,
+                    b.trips,
+                    extra
+                ));
             }
         }
-        let list = if parts.is_empty() { "all closed".to_string() } else { parts.join(" ") };
-        format!("thrash_guard: {} switches_last_hour={}", list, self.switches_in_window(now))
+        let list = if parts.is_empty() {
+            "all closed".to_string()
+        } else {
+            parts.join(" ")
+        };
+        format!(
+            "thrash_guard: {} switches_last_hour={}",
+            list,
+            self.switches_in_window(now)
+        )
     }
 
     pub fn to_text(&self) -> String {
@@ -250,7 +298,15 @@ impl ThrashGuard {
         let mut o = String::new();
         for n in names {
             if let Some(b) = self.breakers.get(n) {
-                o.push_str(&format!("thrash|v1|{}|{}|{}|{}|{}|{}\n", n, b.state.as_str(), b.fails, b.opened_at, b.open_for, b.trips));
+                o.push_str(&format!(
+                    "thrash|v1|{}|{}|{}|{}|{}|{}\n",
+                    n,
+                    b.state.as_str(),
+                    b.fails,
+                    b.opened_at,
+                    b.open_for,
+                    b.trips
+                ));
             }
         }
         for t in &self.switches {
@@ -265,10 +321,15 @@ impl ThrashGuard {
             let p: Vec<&str> = line.split('|').collect();
             if p.len() == 8 && p[0] == "thrash" && p[1] == "v1" {
                 let key = clean_key(p[2]);
-                let Some(state) = BreakerState::parse(p[3]) else { continue };
-                let (Ok(fails), Ok(opened_at), Ok(open_for), Ok(trips)) =
-                    (p[4].parse::<u32>(), p[5].parse::<u64>(), p[6].parse::<u64>(), p[7].parse::<u32>())
-                else {
+                let Some(state) = BreakerState::parse(p[3]) else {
+                    continue;
+                };
+                let (Ok(fails), Ok(opened_at), Ok(open_for), Ok(trips)) = (
+                    p[4].parse::<u32>(),
+                    p[5].parse::<u64>(),
+                    p[6].parse::<u64>(),
+                    p[7].parse::<u32>(),
+                ) else {
                     continue;
                 };
                 if key.is_empty() || g.breakers.len() >= MAX_CARRIERS {
@@ -276,7 +337,13 @@ impl ThrashGuard {
                 }
                 g.breakers.insert(
                     key,
-                    Breaker { state, fails: fails.min(64), opened_at, open_for: open_for.min(MAX_OPEN_SECS), trips: trips.min(1_000) },
+                    Breaker {
+                        state,
+                        fails: fails.min(64),
+                        opened_at,
+                        open_for: open_for.min(MAX_OPEN_SECS),
+                        trips: trips.min(1_000),
+                    },
                 );
             } else if p.len() == 3 && p[0] == "thrash-sw" && p[1] == "v1" {
                 if let Ok(t) = p[2].parse::<u64>() {
@@ -300,7 +367,9 @@ mod tests {
         assert_eq!(g.peek("udp", 100), Gate::Go);
         assert!(g.record_failure("udp", 100, 7).is_none());
         assert_eq!(g.state_of("udp"), BreakerState::Closed);
-        let msg = g.record_failure("udp", 110, 7).expect("trips on the second failure");
+        let msg = g
+            .record_failure("udp", 110, 7)
+            .expect("trips on the second failure");
         assert!(msg.contains("udp"));
         assert_eq!(g.state_of("udp"), BreakerState::Open);
         assert!(matches!(g.peek("udp", 111), Gate::Hold(_)));
@@ -318,7 +387,9 @@ mod tests {
         assert_eq!(g.peek("wss", 1 + BASE_OPEN_SECS - 1), Gate::Hold(1));
         assert_eq!(g.gate("wss", 1 + BASE_OPEN_SECS), Gate::Trial);
         assert_eq!(g.state_of("wss"), BreakerState::HalfOpen);
-        let again = g.record_failure("wss", 500, 5).expect("failed trial re-opens");
+        let again = g
+            .record_failure("wss", 500, 5)
+            .expect("failed trial re-opens");
         assert!(again.contains("trip #2"));
         assert_eq!(g.state_of("wss"), BreakerState::Open);
         assert!(g.record_success("wss").is_some());
@@ -335,7 +406,10 @@ mod tests {
             }
         }
         // different random inputs give different hold times (no fixed rhythm)
-        assert_ne!(decorrelated_open_secs(400, 1), decorrelated_open_secs(400, 2));
+        assert_ne!(
+            decorrelated_open_secs(400, 1),
+            decorrelated_open_secs(400, 2)
+        );
     }
 
     #[test]
@@ -371,7 +445,9 @@ mod tests {
         g.record_failure("udp", 20, 3);
         g.record_failure("tcp", 30, 3);
         g.note_switch(55);
-        let mut t = String::from("junk\nthrash|v1|x|weird|1|2|3|4\nthrash|v1|y|open|a|2|3|4\nthrash-sw|v1|zz\n");
+        let mut t = String::from(
+            "junk\nthrash|v1|x|weird|1|2|3|4\nthrash|v1|y|open|a|2|3|4\nthrash-sw|v1|zz\n",
+        );
         t.push_str(&g.to_text());
         let g2 = ThrashGuard::from_text(&t);
         assert_eq!(g2.state_of("udp"), BreakerState::Open);

@@ -50,7 +50,10 @@ impl PerfConfig {
             ("net.ipv4.tcp_mtu_probing", self.tcp_mtu_probing.to_string()),
             ("net.ipv4.tcp_fastopen", "3".into()),
             ("net.ipv4.tcp_slow_start_after_idle", "0".into()),
-            ("net.ipv4.ip_forward", if self.ip_forward { "1" } else { "0" }.into()),
+            (
+                "net.ipv4.ip_forward",
+                if self.ip_forward { "1" } else { "0" }.into(),
+            ),
             ("net.ipv4.conf.all.rp_filter", "0".into()),
             ("net.ipv4.conf.default.rp_filter", "0".into()),
         ];
@@ -71,7 +74,11 @@ impl PerfConfig {
     pub fn apply(&self, sysctl_conf_path: &str) -> Result<usize> {
         let conf = self.render_sysctl_conf();
         if sysrun::is_dry_run() {
-            let _ = sysrun::run(&crate::v!["write-file", sysctl_conf_path, format!("{}B", conf.len())]);
+            let _ = sysrun::run(&crate::v![
+                "write-file",
+                sysctl_conf_path,
+                format!("{}B", conf.len())
+            ]);
         } else {
             hjson::write_atomic(sysctl_conf_path, conf.as_bytes())?;
         }
@@ -193,7 +200,10 @@ pub fn run_full_diagnostics() -> DoctorReport {
         findings.push(DoctorFinding {
             severity: "fail".into(),
             category: "kernel".into(),
-            message: format!("net.ipv4.ip_forward={} (forwarding disabled)", kernel.ip_forward),
+            message: format!(
+                "net.ipv4.ip_forward={} (forwarding disabled)",
+                kernel.ip_forward
+            ),
             fix_hint: "run `peyvand ops tune --apply`".into(),
         });
     } else {
@@ -208,7 +218,10 @@ pub fn run_full_diagnostics() -> DoctorReport {
         findings.push(DoctorFinding {
             severity: "warn".into(),
             category: "perf".into(),
-            message: format!("TCP congestion control is '{}' instead of 'bbr'", kernel.congestion_control),
+            message: format!(
+                "TCP congestion control is '{}' instead of 'bbr'",
+                kernel.congestion_control
+            ),
             fix_hint: "run `peyvand ops tune --apply` to enable BBR + fq".into(),
         });
     } else {

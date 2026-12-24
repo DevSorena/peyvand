@@ -113,10 +113,9 @@ impl DeadmanSwitch {
                 SurvivalPosture::SunriseRamp(reentry_pct.clamp(15, 100))
             }
             WorldMode::InternationalDirect => {
-                if swarm_blackout_quorum && !link_up {
-                    self.intl_memory_locked = true;
-                    SurvivalPosture::BlackoutSurvival
-                } else if self.fail_streak >= BLACKOUT_FAIL_THRESHOLD {
+                if (swarm_blackout_quorum && !link_up)
+                    || self.fail_streak >= BLACKOUT_FAIL_THRESHOLD
+                {
                     self.intl_memory_locked = true;
                     SurvivalPosture::BlackoutSurvival
                 } else if !link_up && self.fail_streak >= 2 {
@@ -137,7 +136,10 @@ impl DeadmanSwitch {
                 self.blackout_entries = self.blackout_entries.saturating_add(1);
             }
             if matches!(prev, SurvivalPosture::BlackoutSurvival)
-                && matches!(next, SurvivalPosture::SunriseRamp(_) | SurvivalPosture::Normal)
+                && matches!(
+                    next,
+                    SurvivalPosture::SunriseRamp(_) | SurvivalPosture::Normal
+                )
             {
                 self.sunrise_recoveries = self.sunrise_recoveries.saturating_add(1);
             }
@@ -211,12 +213,16 @@ mod tests {
     #[test]
     fn blackout_locks_memory_and_sunrise_recovers() {
         let mut dm = DeadmanSwitch::new();
-        let m1 = dm.evaluate(WorldMode::DomesticSurvival, false, false, 15, 100).unwrap();
+        let m1 = dm
+            .evaluate(WorldMode::DomesticSurvival, false, false, 15, 100)
+            .unwrap();
         assert!(m1.contains("blackout_survival"));
         assert!(dm.intl_memory_locked);
         assert!(dm.should_prefer_siphon());
 
-        let m2 = dm.evaluate(WorldMode::SunriseReentry, true, false, 35, 200).unwrap();
+        let m2 = dm
+            .evaluate(WorldMode::SunriseReentry, true, false, 35, 200)
+            .unwrap();
         assert!(m2.contains("sunrise_ramp"));
         assert_eq!(dm.allowed_concurrency_pct(), 35);
         assert_eq!(dm.sunrise_recoveries, 1);

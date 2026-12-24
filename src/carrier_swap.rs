@@ -27,7 +27,10 @@ use tokio::net::TcpListener;
 use tokio::time::sleep;
 
 pub const FRP_PROTOCOLS: &[&str] = &[
-    "tcp", "kcp", "quic", "websocket",
+    "tcp",
+    "kcp",
+    "quic",
+    "websocket",
     // Advanced & next-gen FRP methods (v0.42+)
     "frp-quic",
     "frp-wss-cdn",
@@ -38,7 +41,23 @@ pub const FRP_PROTOCOLS: &[&str] = &[
     "frp-stealth-tls",
 ];
 pub const BACKHAUL_TRANSPORTS: &[&str] = &["tcp", "tcpmux", "ws", "wss", "wsmux", "wssmux", "udp"];
-pub const PEYVAND_TRANSPORTS: &[&str] = &["ws", "wss", "ssh", "spoof", "udp", "sbsx", "tcp", "gost", "peyvand-gost-relay-tls", "peyvand-gost-relay-wss", "peyvand-gost-relay-quic", "peyvand-gost-relay-grpc", "peyvand-gost-relay-h2", "peyvand-gost-relay-kcp", "peyvand-gost-relay-obfs"];
+pub const PEYVAND_TRANSPORTS: &[&str] = &[
+    "ws",
+    "wss",
+    "ssh",
+    "spoof",
+    "udp",
+    "sbsx",
+    "tcp",
+    "gost",
+    "peyvand-gost-relay-tls",
+    "peyvand-gost-relay-wss",
+    "peyvand-gost-relay-quic",
+    "peyvand-gost-relay-grpc",
+    "peyvand-gost-relay-h2",
+    "peyvand-gost-relay-kcp",
+    "peyvand-gost-relay-obfs",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CarrierChoice {
@@ -275,9 +294,13 @@ impl SwapTunnel {
         };
         let bh_tr = setup_bundle::backhaul_bundle_transport(&to.transport, self.udp_companion_port);
         match to.engine.as_str() {
-            "backhaul" => {
-                setup_bundle::make_backhaul_bundle(&self.local_pub, self.ctrl_port, &bh_tr, &self.token, &raw)
-            }
+            "backhaul" => setup_bundle::make_backhaul_bundle(
+                &self.local_pub,
+                self.ctrl_port,
+                &bh_tr,
+                &self.token,
+                &raw,
+            ),
             "gre-backhaul" => setup_bundle::make_gre_backhaul_bundle(
                 &self.local_pub,
                 self.ctrl_port,
@@ -473,7 +496,9 @@ impl ForeignSwapAgent {
             let (mut stream, _) = listener.accept().await?;
             let agent = self.clone();
             tokio::spawn(async move {
-                let Ok(Some((method, path, headers, body))) = read_http_request(&mut stream, 65536).await else {
+                let Ok(Some((method, path, headers, body))) =
+                    read_http_request(&mut stream, 65536).await
+                else {
                     return;
                 };
                 if agent
@@ -486,7 +511,11 @@ impl ForeignSwapAgent {
                 }
                 match (method.as_str(), path.as_str()) {
                     ("GET", "/api/peer/swap-status") => {
-                        let st = agent.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let st = agent
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
                         let out = Json::obj()
                             .set("state", st.state)
                             .set("carrier", st.carrier)
@@ -498,15 +527,35 @@ impl ForeignSwapAgent {
                     }
                     ("POST", "/api/peer/swap-carrier") => {
                         let Ok(j) = Json::parse(&String::from_utf8_lossy(&body)) else {
-                            let _ = write_http_response(&mut stream, 400, &[], b"{\"error\":\"invalid json\"}").await;
+                            let _ = write_http_response(
+                                &mut stream,
+                                400,
+                                &[],
+                                b"{\"error\":\"invalid json\"}",
+                            )
+                            .await;
                             return;
                         };
                         let Ok(req) = PeerSwapRequest::from_json(&j) else {
-                            let _ = write_http_response(&mut stream, 400, &[], b"{\"error\":\"invalid carrier\"}").await;
+                            let _ = write_http_response(
+                                &mut stream,
+                                400,
+                                &[],
+                                b"{\"error\":\"invalid carrier\"}",
+                            )
+                            .await;
                             return;
                         };
-                        let Ok(choice) = CarrierChoice::parse(&format!("{}:{}", req.engine, req.transport)) else {
-                            let _ = write_http_response(&mut stream, 400, &[], b"{\"error\":\"invalid carrier\"}").await;
+                        let Ok(choice) =
+                            CarrierChoice::parse(&format!("{}:{}", req.engine, req.transport))
+                        else {
+                            let _ = write_http_response(
+                                &mut stream,
+                                400,
+                                &[],
+                                b"{\"error\":\"invalid carrier\"}",
+                            )
+                            .await;
                             return;
                         };
                         let seq_opt = {
@@ -609,9 +658,21 @@ impl SwapJob {
             bundle: String::new(),
             reverted_foreign: false,
             steps: vec![
-                SwapStep { key: "foreign".into(), state: "pending".into(), detail: String::new() },
-                SwapStep { key: "local".into(), state: "pending".into(), detail: String::new() },
-                SwapStep { key: "verify".into(), state: "pending".into(), detail: String::new() },
+                SwapStep {
+                    key: "foreign".into(),
+                    state: "pending".into(),
+                    detail: String::new(),
+                },
+                SwapStep {
+                    key: "local".into(),
+                    state: "pending".into(),
+                    detail: String::new(),
+                },
+                SwapStep {
+                    key: "verify".into(),
+                    state: "pending".into(),
+                    detail: String::new(),
+                },
             ],
         }
     }
@@ -698,13 +759,20 @@ where
 
     if to.needs_gre() && !t.gre_ok {
         job.state = "failed".into();
-        job.error = format!("{} requires GRE, which is not configured on this tunnel", to.label());
+        job.error = format!(
+            "{} requires GRE, which is not configured on this tunnel",
+            to.label()
+        );
         return job;
     }
 
     // Phase 1: Foreign server
     if opts.manual {
-        job.set_step("foreign", "skip", "manual mode: apply the generated bundle on the foreign server");
+        job.set_step(
+            "foreign",
+            "skip",
+            "manual mode: apply the generated bundle on the foreign server",
+        );
     } else {
         job.set_step("foreign", "run", "");
         match tell_foreign(t, to, peer_link, opts.foreign_delay_ms).await {
@@ -746,14 +814,26 @@ where
 
     // Phase 3: Verify new carrier link
     job.set_step("verify", "run", "");
-    let (linked, why) = wait_linked(t, to, peer_link, opts.verify_wait, opts.poll_interval, &mut verify_linked).await;
+    let (linked, why) = wait_linked(
+        t,
+        to,
+        peer_link,
+        opts.verify_wait,
+        opts.poll_interval,
+        &mut verify_linked,
+    )
+    .await;
     if linked {
         job.set_step("verify", "ok", "tunnel linked on new carrier");
         job.state = "ok".into();
         return job;
     }
     let fail_reason = if why.is_empty() {
-        format!("tunnel did not link on {} within {:?}", to.label(), opts.verify_wait)
+        format!(
+            "tunnel did not link on {} within {:?}",
+            to.label(),
+            opts.verify_wait
+        )
     } else {
         why
     };
@@ -774,7 +854,15 @@ where
     if let Some(p) = &opts.state_path {
         let _ = save_swap_state(p, t.id, &from.id());
     }
-    let (back_ok, _) = wait_linked(t, &from, None, opts.revert_wait, opts.poll_interval, &mut verify_linked).await;
+    let (back_ok, _) = wait_linked(
+        t,
+        &from,
+        None,
+        opts.revert_wait,
+        opts.poll_interval,
+        &mut verify_linked,
+    )
+    .await;
     if back_ok {
         job.set_step("revert", "ok", &format!("reverted to {}", from.label()));
         job.state = "reverted".into();
@@ -798,7 +886,10 @@ async fn tell_foreign(
     delay_ms: u64,
 ) -> Result<String> {
     let link = peer_link.context("no Peer Link configured for foreign server")?;
-    let req = t.foreign_request(to, delay_ms).to_json().to_string_compact();
+    let req = t
+        .foreign_request(to, delay_ms)
+        .to_json()
+        .to_string_compact();
     let (status, _, body) = signed_http_request(
         "POST",
         &link.peer_url,
@@ -809,12 +900,18 @@ async fn tell_foreign(
     )
     .await?;
     if status != 200 {
-        bail!("foreign returned HTTP {status}: {}", String::from_utf8_lossy(&body).trim());
+        bail!(
+            "foreign returned HTTP {status}: {}",
+            String::from_utf8_lossy(&body).trim()
+        );
     }
     Ok(format!("accepted via {}", link.peer_url))
 }
 
-async fn query_foreign_failed(peer_link: Option<&TunnelLink>, to: &CarrierChoice) -> Option<String> {
+async fn query_foreign_failed(
+    peer_link: Option<&TunnelLink>,
+    to: &CarrierChoice,
+) -> Option<String> {
     let link = peer_link?;
     let (status, _, body) = signed_http_request(
         "GET",
@@ -887,18 +984,32 @@ mod tests {
 
     #[test]
     fn carrier_choice_parsing_and_manual_bundles() {
-        assert_eq!(CarrierChoice::parse("frp:ws").unwrap().id(), "frp:websocket");
-        assert_eq!(CarrierChoice::parse("backhaul").unwrap().id(), "backhaul:tcpmux");
-        assert!(CarrierChoice::parse("gre-backhaul:wsmux").unwrap().needs_gre());
+        assert_eq!(
+            CarrierChoice::parse("frp:ws").unwrap().id(),
+            "frp:websocket"
+        );
+        assert_eq!(
+            CarrierChoice::parse("backhaul").unwrap().id(),
+            "backhaul:tcpmux"
+        );
+        assert!(CarrierChoice::parse("gre-backhaul:wsmux")
+            .unwrap()
+            .needs_gre());
         assert!(CarrierChoice::parse("unknown:x").is_err());
 
         let t = sample_tunnel();
         let bh = CarrierChoice::parse("backhaul:tcpmux").unwrap();
-        assert!(t.manual_bundle(&bh).starts_with("bh1_198.51.100.10_7000_tcpmux_"));
+        assert!(t
+            .manual_bundle(&bh)
+            .starts_with("bh1_198.51.100.10_7000_tcpmux_"));
         let gh = CarrierChoice::parse("gre-backhaul:wsmux").unwrap();
-        assert!(t.manual_bundle(&gh).starts_with("gh1_198.51.100.10_7000_10.10.0.1_10.10.0.2_wsmux_"));
+        assert!(t
+            .manual_bundle(&gh)
+            .starts_with("gh1_198.51.100.10_7000_10.10.0.1_10.10.0.2_wsmux_"));
         let frp = CarrierChoice::parse("frp:quic").unwrap();
-        assert!(t.manual_bundle(&frp).starts_with("hsh1_198.51.100.10_7000_10.10.0.1_10.10.0.2_"));
+        assert!(t
+            .manual_bundle(&frp)
+            .starts_with("hsh1_198.51.100.10_7000_10.10.0.1_10.10.0.2_"));
     }
 
     #[test]
@@ -910,10 +1021,14 @@ mod tests {
         std::fs::write(&existing, b"original-frp").unwrap();
 
         sysrun::set_dry_run(true);
-        let mut tx = UnitSwitchTx::begin(vec!["frps".into(), "backhaul-server".into()], Some("gre-tunnel".into()));
+        let mut tx = UnitSwitchTx::begin(
+            vec!["frps".into(), "backhaul-server".into()],
+            Some("gre-tunnel".into()),
+        );
         // Manually test real filesystem backup+restore by toggling dry-run off for file ops
         sysrun::set_dry_run(false);
-        tx.write_file(existing.to_str().unwrap(), b"modified-frp").unwrap();
+        tx.write_file(existing.to_str().unwrap(), b"modified-frp")
+            .unwrap();
         tx.write_file(created.to_str().unwrap(), b"new-bh").unwrap();
         assert_eq!(std::fs::read(&existing).unwrap(), b"modified-frp");
         assert!(created.exists());
@@ -972,7 +1087,10 @@ mod tests {
         )
         .await;
         assert_eq!(job_ok.state, "ok");
-        assert_eq!(*local_carrier.lock().unwrap_or_else(|e| e.into_inner()), "backhaul:tcpmux");
+        assert_eq!(
+            *local_carrier.lock().unwrap_or_else(|e| e.into_inner()),
+            "backhaul:tcpmux"
+        );
 
         // 2. Verify fails -> automatic revert of BOTH Iran and Foreign back to frp:tcp
         let mut t2 = sample_tunnel();
@@ -1000,6 +1118,9 @@ mod tests {
         .await;
         assert_eq!(job_rev.state, "reverted");
         assert!(job_rev.reverted_foreign);
-        assert_eq!(*local_carrier.lock().unwrap_or_else(|e| e.into_inner()), "frp:tcp");
+        assert_eq!(
+            *local_carrier.lock().unwrap_or_else(|e| e.into_inner()),
+            "frp:tcp"
+        );
     }
 }

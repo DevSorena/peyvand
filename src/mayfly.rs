@@ -84,7 +84,12 @@ fn quantile(v: &[f64], q: f64) -> f64 {
 
 impl Mayfly {
     pub fn new() -> Self {
-        Mayfly { deaths: VecDeque::new(), limit_age: DEFAULT_AGE_SECS, limit_bytes: DEFAULT_BYTES, calm: 0 }
+        Mayfly {
+            deaths: VecDeque::new(),
+            limit_age: DEFAULT_AGE_SECS,
+            limit_bytes: DEFAULT_BYTES,
+            calm: 0,
+        }
     }
 
     /// `(max carrier age in seconds, max carrier bytes)` currently in force.
@@ -165,7 +170,10 @@ impl Mayfly {
     }
 
     pub fn to_text(&self) -> String {
-        let mut o = format!("mayfly|{}|{}|{}\n", self.limit_age, self.limit_bytes, self.calm);
+        let mut o = format!(
+            "mayfly|{}|{}|{}\n",
+            self.limit_age, self.limit_bytes, self.calm
+        );
         for d in &self.deaths {
             o.push_str(&format!("d|{}|{}\n", d.age_s, d.bytes));
         }
@@ -178,7 +186,11 @@ impl Mayfly {
             let p: Vec<&str> = line.trim().split('|').collect();
             match p.first().copied() {
                 Some("mayfly") if p.len() >= 4 => {
-                    if let (Ok(a), Ok(b), Ok(c)) = (p[1].parse::<u64>(), p[2].parse::<u64>(), p[3].parse::<u32>()) {
+                    if let (Ok(a), Ok(b), Ok(c)) = (
+                        p[1].parse::<u64>(),
+                        p[2].parse::<u64>(),
+                        p[3].parse::<u32>(),
+                    ) {
                         m.limit_age = a.clamp(MIN_AGE_SECS, DEFAULT_AGE_SECS);
                         m.limit_bytes = b.clamp(MIN_BYTES, DEFAULT_BYTES);
                         m.calm = c;
@@ -260,7 +272,12 @@ pub fn import_text(s: &str) {
 pub fn status_line() -> String {
     with(|m| {
         let (a, b) = m.limits();
-        format!("mayfly: rotate after {}s / {} MiB ({} deaths learned)", a, b / (1024 * 1024), m.death_count())
+        format!(
+            "mayfly: rotate after {}s / {} MiB ({} deaths learned)",
+            a,
+            b / (1024 * 1024),
+            m.death_count()
+        )
     })
 }
 
@@ -288,7 +305,13 @@ mod tests {
     #[test]
     fn consistent_age_deaths_tighten_age_only() {
         let mut m = Mayfly::new();
-        for (age, mb) in [(300u64, 10u64), (305, 150), (310, 40), (315, 400), (320, 90)] {
+        for (age, mb) in [
+            (300u64, 10u64),
+            (305, 150),
+            (310, 40),
+            (315, 400),
+            (320, 90),
+        ] {
             assert!(m.record_death(age, mb * MIB));
         }
         let (a, b) = m.limits();
@@ -299,7 +322,13 @@ mod tests {
     #[test]
     fn consistent_byte_deaths_tighten_bytes_only() {
         let mut m = Mayfly::new();
-        for (age, mb) in [(60u64, 100u64), (800, 102), (300, 98), (500, 101), (120, 99)] {
+        for (age, mb) in [
+            (60u64, 100u64),
+            (800, 102),
+            (300, 98),
+            (500, 101),
+            (120, 99),
+        ] {
             assert!(m.record_death(age, mb * MIB));
         }
         let (a, b) = m.limits();

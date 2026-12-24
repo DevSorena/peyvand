@@ -91,24 +91,55 @@ pub struct RevPathDiagnosis {
 
 pub fn classify(m: &ProbeMatrix, s: &LocalKernelSnapshot) -> RevPathDiagnosis {
     let mut ev = Vec::new();
-    let iface = if s.gre_if.is_empty() { "peyvand0" } else { s.gre_if.as_str() };
+    let iface = if s.gre_if.is_empty() {
+        "peyvand0"
+    } else {
+        s.gre_if.as_str()
+    };
 
     if m.icmp_gre_64_ok == Some(true) && m.icmp_gre_1300df_ok == Some(false) {
         ev.push("64B ICMP over tunnel succeeded, but 1300B DF ICMP failed".into());
-        let next_mtu = if s.gre_mtu > 1360 { 1360 } else if s.gre_mtu > 1340 { 1340 } else { 1300 };
+        let next_mtu = if s.gre_mtu > 1360 {
+            1360
+        } else if s.gre_mtu > 1340 {
+            1340
+        } else {
+            1300
+        };
         let mss = next_mtu - 40;
         return RevPathDiagnosis {
             verdict: RevPathVerdict::MtuBlackhole,
             confidence: "high",
             auto_fixable: true,
             evidence: ev,
-            suggested_fix: "Lower tunnel MTU stepwise (1380 -> 1360 -> 1340 -> 1300) and clamp TCP MSS.",
+            suggested_fix:
+                "Lower tunnel MTU stepwise (1380 -> 1360 -> 1340 -> 1300) and clamp TCP MSS.",
             fix_commands: vec![
-                vec!["ip".into(), "link".into(), "set".into(), iface.into(), "mtu".into(), next_mtu.to_string()],
                 vec![
-                    "iptables".into(), "-t".into(), "mangle".into(), "-I".into(), "FORWARD".into(),
-                    "-o".into(), iface.into(), "-p".into(), "tcp".into(), "--tcp-flags".into(),
-                    "SYN,RST".into(), "SYN".into(), "-j".into(), "TCPMSS".into(), "--set-mss".into(), mss.to_string(),
+                    "ip".into(),
+                    "link".into(),
+                    "set".into(),
+                    iface.into(),
+                    "mtu".into(),
+                    next_mtu.to_string(),
+                ],
+                vec![
+                    "iptables".into(),
+                    "-t".into(),
+                    "mangle".into(),
+                    "-I".into(),
+                    "FORWARD".into(),
+                    "-o".into(),
+                    iface.into(),
+                    "-p".into(),
+                    "tcp".into(),
+                    "--tcp-flags".into(),
+                    "SYN,RST".into(),
+                    "SYN".into(),
+                    "-j".into(),
+                    "TCPMSS".into(),
+                    "--set-mss".into(),
+                    mss.to_string(),
                 ],
             ],
         };
@@ -121,20 +152,29 @@ pub fn classify(m: &ProbeMatrix, s: &LocalKernelSnapshot) -> RevPathDiagnosis {
             confidence: "high",
             auto_fixable: false,
             evidence: ev,
-            suggested_fix: "ICMP is filtered upstream; rely on TCP/Noise health and do not restart the tunnel.",
+            suggested_fix:
+                "ICMP is filtered upstream; rely on TCP/Noise health and do not restart the tunnel.",
             fix_commands: vec![],
         };
     }
 
     if m.icmp_gre_64_ok == Some(false) && m.tcp_ctrl_inner_ok == Some(false) {
         if s.route_known && !s.route_back_via_gre {
-            ev.push(format!("Return route to {} does not exit via {iface}", s.inner_peer));
+            ev.push(format!(
+                "Return route to {} does not exit via {iface}",
+                s.inner_peer
+            ));
             let mut cmds = Vec::new();
             if !s.inner_peer.is_empty() && !s.inner_local.is_empty() {
                 cmds.push(vec![
-                    "ip".into(), "route".into(), "replace".into(),
-                    format!("{}/32", s.inner_peer), "dev".into(), iface.into(),
-                    "src".into(), s.inner_local.clone(),
+                    "ip".into(),
+                    "route".into(),
+                    "replace".into(),
+                    format!("{}/32", s.inner_peer),
+                    "dev".into(),
+                    iface.into(),
+                    "src".into(),
+                    s.inner_local.clone(),
                 ]);
             }
             return RevPathDiagnosis {
@@ -147,28 +187,52 @@ pub fn classify(m: &ProbeMatrix, s: &LocalKernelSnapshot) -> RevPathDiagnosis {
             };
         }
         if s.rp_strict() {
-            ev.push(format!("rp_filter strict (all={}, iface={})", s.rp_filter_all, s.rp_filter_iface));
+            ev.push(format!(
+                "rp_filter strict (all={}, iface={})",
+                s.rp_filter_all, s.rp_filter_iface
+            ));
             return RevPathDiagnosis {
                 verdict: RevPathVerdict::RpFilter,
                 confidence: "high",
                 auto_fixable: true,
                 evidence: ev,
-                suggested_fix: "Set net.ipv4.conf.{all,default,<iface>}.rp_filter=2 (loose) and persist.",
+                suggested_fix:
+                    "Set net.ipv4.conf.{all,default,<iface>}.rp_filter=2 (loose) and persist.",
                 fix_commands: vec![
-                    vec!["sysctl".into(), "-w".into(), "net.ipv4.conf.all.rp_filter=2".into()],
-                    vec!["sysctl".into(), "-w".into(), "net.ipv4.conf.default.rp_filter=2".into()],
-                    vec!["sysctl".into(), "-w".into(), format!("net.ipv4.conf.{iface}.rp_filter=2")],
+                    vec![
+                        "sysctl".into(),
+                        "-w".into(),
+                        "net.ipv4.conf.all.rp_filter=2".into(),
+                    ],
+                    vec![
+                        "sysctl".into(),
+                        "-w".into(),
+                        "net.ipv4.conf.default.rp_filter=2".into(),
+                    ],
+                    vec![
+                        "sysctl".into(),
+                        "-w".into(),
+                        format!("net.ipv4.conf.{iface}.rp_filter=2"),
+                    ],
                 ],
             };
         }
         if s.src_mismatch() {
-            ev.push(format!("Reply source IP '{}' != local inner '{}'", s.src_addr_on_reply, s.inner_local));
+            ev.push(format!(
+                "Reply source IP '{}' != local inner '{}'",
+                s.src_addr_on_reply, s.inner_local
+            ));
             let mut cmds = Vec::new();
             if !s.inner_peer.is_empty() {
                 cmds.push(vec![
-                    "ip".into(), "route".into(), "replace".into(),
-                    format!("{}/32", s.inner_peer), "dev".into(), iface.into(),
-                    "src".into(), s.inner_local.clone(),
+                    "ip".into(),
+                    "route".into(),
+                    "replace".into(),
+                    format!("{}/32", s.inner_peer),
+                    "dev".into(),
+                    iface.into(),
+                    "src".into(),
+                    s.inner_local.clone(),
                 ]);
             }
             return RevPathDiagnosis {
@@ -206,8 +270,28 @@ pub fn classify(m: &ProbeMatrix, s: &LocalKernelSnapshot) -> RevPathDiagnosis {
                 evidence: ev,
                 suggested_fix: "Exempt protocol 47 from conntrack via raw table NOTRACK.",
                 fix_commands: vec![
-                    vec!["iptables".into(), "-t".into(), "raw".into(), "-I".into(), "PREROUTING".into(), "-p".into(), "47".into(), "-j".into(), "NOTRACK".into()],
-                    vec!["iptables".into(), "-t".into(), "raw".into(), "-I".into(), "OUTPUT".into(), "-p".into(), "47".into(), "-j".into(), "NOTRACK".into()],
+                    vec![
+                        "iptables".into(),
+                        "-t".into(),
+                        "raw".into(),
+                        "-I".into(),
+                        "PREROUTING".into(),
+                        "-p".into(),
+                        "47".into(),
+                        "-j".into(),
+                        "NOTRACK".into(),
+                    ],
+                    vec![
+                        "iptables".into(),
+                        "-t".into(),
+                        "raw".into(),
+                        "-I".into(),
+                        "OUTPUT".into(),
+                        "-p".into(),
+                        "47".into(),
+                        "-j".into(),
+                        "NOTRACK".into(),
+                    ],
                 ],
             };
         }
@@ -264,7 +348,11 @@ fn read_sysctl_i8(path: &str) -> i8 {
         .unwrap_or(-1)
 }
 
-pub fn collect_local_snapshot(gre_if: &str, inner_local: &str, inner_peer: &str) -> LocalKernelSnapshot {
+pub fn collect_local_snapshot(
+    gre_if: &str,
+    inner_local: &str,
+    inner_peer: &str,
+) -> LocalKernelSnapshot {
     let mut snap = LocalKernelSnapshot {
         gre_if: gre_if.to_string(),
         inner_local: inner_local.to_string(),
@@ -281,7 +369,10 @@ pub fn collect_local_snapshot(gre_if: &str, inner_local: &str, inner_peer: &str)
     };
 
     if !inner_peer.is_empty() {
-        if let Ok(out) = Command::new("ip").args(["route", "get", inner_peer]).output() {
+        if let Ok(out) = Command::new("ip")
+            .args(["route", "get", inner_peer])
+            .output()
+        {
             if out.status.success() {
                 let text = String::from_utf8_lossy(&out.stdout);
                 snap.route_known = true;
@@ -300,7 +391,14 @@ pub fn collect_local_snapshot(gre_if: &str, inner_local: &str, inner_peer: &str)
 }
 
 fn run_ping(dst: &str, size: usize, df: bool) -> bool {
-    let mut args = vec!["-c".to_string(), "2".to_string(), "-W".to_string(), "2".to_string(), "-s".to_string(), size.to_string()];
+    let mut args = vec![
+        "-c".to_string(),
+        "2".to_string(),
+        "-W".to_string(),
+        "2".to_string(),
+        "-s".to_string(),
+        size.to_string(),
+    ];
     if df {
         args.push("-M".into());
         args.push("do".into());
@@ -364,27 +462,53 @@ mod tests {
 
     #[test]
     fn classifies_mtu_rpfilter_and_isp_gre_block() {
-        let snap = LocalKernelSnapshot { gre_if: "gre0".into(), gre_mtu: 1380, ..Default::default() };
-        let m_mtu = ProbeMatrix { icmp_gre_64_ok: Some(true), icmp_gre_1300df_ok: Some(false), ..Default::default() };
+        let snap = LocalKernelSnapshot {
+            gre_if: "gre0".into(),
+            gre_mtu: 1380,
+            ..Default::default()
+        };
+        let m_mtu = ProbeMatrix {
+            icmp_gre_64_ok: Some(true),
+            icmp_gre_1300df_ok: Some(false),
+            ..Default::default()
+        };
         let d1 = classify(&m_mtu, &snap);
         assert_eq!(d1.verdict, RevPathVerdict::MtuBlackhole);
         assert!(d1.auto_fixable);
 
         let snap_rp = LocalKernelSnapshot {
-            gre_if: "gre0".into(), rp_filter_all: 1, route_known: true, route_back_via_gre: true,
+            gre_if: "gre0".into(),
+            rp_filter_all: 1,
+            route_known: true,
+            route_back_via_gre: true,
             ..Default::default()
         };
-        let m_down = ProbeMatrix { icmp_gre_64_ok: Some(false), tcp_ctrl_inner_ok: Some(false), ..Default::default() };
-        assert_eq!(classify(&m_down, &snap_rp).verdict, RevPathVerdict::RpFilter);
+        let m_down = ProbeMatrix {
+            icmp_gre_64_ok: Some(false),
+            tcp_ctrl_inner_ok: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(
+            classify(&m_down, &snap_rp).verdict,
+            RevPathVerdict::RpFilter
+        );
 
         let snap_clean = LocalKernelSnapshot {
-            gre_if: "gre0".into(), rp_filter_all: 2, route_known: true, route_back_via_gre: true,
+            gre_if: "gre0".into(),
+            rp_filter_all: 2,
+            route_known: true,
+            route_back_via_gre: true,
             ..Default::default()
         };
         let m_isp = ProbeMatrix {
-            icmp_gre_64_ok: Some(false), tcp_ctrl_inner_ok: Some(false), tcp_ctrl_public_ok: Some(true),
+            icmp_gre_64_ok: Some(false),
+            tcp_ctrl_inner_ok: Some(false),
+            tcp_ctrl_public_ok: Some(true),
             ..Default::default()
         };
-        assert_eq!(classify(&m_isp, &snap_clean).verdict, RevPathVerdict::IspGreBlock);
+        assert_eq!(
+            classify(&m_isp, &snap_clean).verdict,
+            RevPathVerdict::IspGreBlock
+        );
     }
 }

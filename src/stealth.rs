@@ -85,7 +85,11 @@ pub fn init() {
 pub fn is_idle() -> bool {
     enabled()
         && stats::STREAMS_ACTIVE.load(Relaxed) <= 0
-        && idle_rule(now_ms(), LAST_ACTIVITY_MS.load(Relaxed), idle_timeout().as_millis() as u64)
+        && idle_rule(
+            now_ms(),
+            LAST_ACTIVITY_MS.load(Relaxed),
+            idle_timeout().as_millis() as u64,
+        )
 }
 
 /// Records user activity. Returns `true` when the tunnel had been idle (the caller should then

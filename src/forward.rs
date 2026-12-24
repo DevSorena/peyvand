@@ -190,7 +190,8 @@ impl ForwardSpec {
         if s.is_empty() {
             bail!("empty numeric value");
         }
-        let (num_part, mult) = if let Some(n) = s.strip_suffix("TB").or_else(|| s.strip_suffix('T')) {
+        let (num_part, mult) = if let Some(n) = s.strip_suffix("TB").or_else(|| s.strip_suffix('T'))
+        {
             (n, 1024u64 * 1024 * 1024 * 1024)
         } else if let Some(n) = s.strip_suffix("GB").or_else(|| s.strip_suffix('G')) {
             (n, 1024u64 * 1024 * 1024)
@@ -221,7 +222,9 @@ impl ForwardSpec {
             (port_expr, ForwardProto::Tcp)
         };
 
-        let (listen_start, listen_end, target_port) = if let Some((l, r)) = base_port.split_once('=') {
+        let (listen_start, listen_end, target_port) = if let Some((l, r)) =
+            base_port.split_once('=')
+        {
             let lp: u16 = l.parse().context("bad listen port")?;
             let rp: u16 = r.parse().context("bad target port")?;
             if lp == 0 || rp == 0 {
@@ -282,30 +285,27 @@ impl ForwardSpec {
                         let bits_per_sec = Self::parse_scaled_bytes(v)?;
                         spec.rate_bps = Some((bits_per_sec / 8).max(1024));
                     }
-                    "mode" => {
-                        match v.to_ascii_lowercase().as_str() {
-                            "kernel" | "transparent" | "dnat" => spec.mode = ForwardMode::KernelTransparent,
-                            "userspace" | "proxy" | "default" => spec.mode = ForwardMode::Userspace,
-                            _ => bail!("unsupported forward mode '{v}' (expected userspace or kernel)"),
+                    "mode" => match v.to_ascii_lowercase().as_str() {
+                        "kernel" | "transparent" | "dnat" => {
+                            spec.mode = ForwardMode::KernelTransparent
                         }
-                    }
-                    "transparent" => {
-                        match v.to_ascii_lowercase().as_str() {
-                            "true" | "1" | "on" | "yes" => spec.mode = ForwardMode::KernelTransparent,
-                            "false" | "0" | "off" | "no" => spec.mode = ForwardMode::Userspace,
-                            _ => bail!("invalid transparent flag '{v}'"),
-                        }
-                    }
-                    "proxy" | "proxy_protocol" => {
-                        match v.to_ascii_lowercase().as_str() {
-                            "v2" | "2" | "true" | "on" => spec.proxy_v2 = true,
-                            "off" | "none" | "false" | "0" => spec.proxy_v2 = false,
-                            _ => bail!("unsupported proxy protocol '{v}' (expected v2 or off)"),
-                        }
-                    }
+                        "userspace" | "proxy" | "default" => spec.mode = ForwardMode::Userspace,
+                        _ => bail!("unsupported forward mode '{v}' (expected userspace or kernel)"),
+                    },
+                    "transparent" => match v.to_ascii_lowercase().as_str() {
+                        "true" | "1" | "on" | "yes" => spec.mode = ForwardMode::KernelTransparent,
+                        "false" | "0" | "off" | "no" => spec.mode = ForwardMode::Userspace,
+                        _ => bail!("invalid transparent flag '{v}'"),
+                    },
+                    "proxy" | "proxy_protocol" => match v.to_ascii_lowercase().as_str() {
+                        "v2" | "2" | "true" | "on" => spec.proxy_v2 = true,
+                        "off" | "none" | "false" | "0" => spec.proxy_v2 = false,
+                        _ => bail!("unsupported proxy protocol '{v}' (expected v2 or off)"),
+                    },
                     "target" => {
                         if let Some((th, tp)) = v.rsplit_once(':') {
-                            spec.target_host = th.trim_matches(|c| c == '[' || c == ']').to_string();
+                            spec.target_host =
+                                th.trim_matches(|c| c == '[' || c == ']').to_string();
                             spec.target_port = Some(tp.parse().context("bad target port")?);
                         } else {
                             spec.target_host = v.to_string();
@@ -337,7 +337,10 @@ impl ForwardSpec {
             bail!("empty port list in forward spec");
         }
         if parts.len() > MAX_PORTS_PER_RANGE as usize {
-            bail!("too many comma-separated ports ({} > {MAX_PORTS_PER_RANGE})", parts.len());
+            bail!(
+                "too many comma-separated ports ({} > {MAX_PORTS_PER_RANGE})",
+                parts.len()
+            );
         }
         let mut out = Vec::with_capacity(parts.len());
         for p in parts {
@@ -351,7 +354,10 @@ impl ForwardSpec {
     }
 
     pub fn target_for_listen_port(&self, listen_port: u16) -> (String, u16) {
-        (self.target_host.clone(), self.target_port.unwrap_or(listen_port))
+        (
+            self.target_host.clone(),
+            self.target_port.unwrap_or(listen_port),
+        )
     }
 }
 
@@ -411,7 +417,11 @@ pub struct UserSessionGuard {
 
 impl Drop for UserSessionGuard {
     fn drop(&mut self) {
-        self.state.users.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        self.state
+            .users
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.id);
     }
 }
 
@@ -429,7 +439,9 @@ impl ForwardState {
     }
 
     pub fn used_bytes(&self) -> u64 {
-        self.bytes_up.load(Relaxed).saturating_add(self.bytes_down.load(Relaxed))
+        self.bytes_up
+            .load(Relaxed)
+            .saturating_add(self.bytes_down.load(Relaxed))
     }
 
     pub fn quota_reached(&self) -> bool {
@@ -496,7 +508,10 @@ impl ForwardState {
 
         let target = match self.spec.target_port {
             Some(p) => format!("{}:{p}", self.spec.target_host),
-            None => format!("{}:{}-{}", self.spec.target_host, self.spec.listen_start, self.spec.listen_end),
+            None => format!(
+                "{}:{}-{}",
+                self.spec.target_host, self.spec.listen_start, self.spec.listen_end
+            ),
         };
 
         ForwardSnap {
@@ -533,7 +548,10 @@ impl ForwardRegistry {
 
     pub fn register(&self, spec: ForwardSpec) -> Arc<ForwardState> {
         let st = ForwardState::new(spec);
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).push(st.clone());
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(st.clone());
         st
     }
 
@@ -611,7 +629,16 @@ pub async fn pipe_forwarded_tcp_adaptive(
     let local_sa = tcp
         .local_addr()
         .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], fwd.spec.listen_start)));
-    let r = pipe_forwarded_inner(link, tcp, peer_sa, local_sa, &fwd, &user, adaptive.as_deref()).await;
+    let r = pipe_forwarded_inner(
+        link,
+        tcp,
+        peer_sa,
+        local_sa,
+        &fwd,
+        &user,
+        adaptive.as_deref(),
+    )
+    .await;
     stats::STREAMS_ACTIVE.fetch_sub(1, Relaxed);
     r
 }
@@ -771,7 +798,11 @@ async fn relay_forwarded_udp_inner(
             if fwd.quota_reached() || !fwd.enabled.load(Relaxed) {
                 return Ok::<(), anyhow::Error>(());
             }
-            let Some(pkt) = timeout(UDP_FWD_IDLE, rx_from_client.recv()).await.ok().flatten() else {
+            let Some(pkt) = timeout(UDP_FWD_IDLE, rx_from_client.recv())
+                .await
+                .ok()
+                .flatten()
+            else {
                 return Ok(());
             };
             let proxy_hdr = if send_proxy_v2 {
@@ -838,7 +869,8 @@ mod tests {
 
     #[test]
     fn forward_spec_parsing_and_bounds() {
-        let s1 = ForwardSpec::parse("443@name=VLESS,quota=1T,rate=100M,proxy=v2,failover=helsinki").unwrap();
+        let s1 = ForwardSpec::parse("443@name=VLESS,quota=1T,rate=100M,proxy=v2,failover=helsinki")
+            .unwrap();
         assert_eq!(s1.listen_start, 443);
         assert_eq!(s1.listen_end, 443);
         assert_eq!(s1.name, "VLESS");

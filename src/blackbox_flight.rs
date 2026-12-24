@@ -136,7 +136,10 @@ impl FlightRecorder {
     }
 
     pub fn to_text(&self) -> String {
-        let mut out = format!("flight_meta|v1|{}|{}\n", self.total_logged, self.watchdog.reaped_total);
+        let mut out = format!(
+            "flight_meta|v1|{}|{}\n",
+            self.total_logged, self.watchdog.reaped_total
+        );
         for ev in self.events.iter().rev().take(48).rev() {
             out.push_str(&format!(
                 "fe|{}|{}|{}|{}\n",

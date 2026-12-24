@@ -47,7 +47,11 @@ pub enum SignedToken {
 pub fn extract_signed_tokens(body: &str) -> Vec<SignedToken> {
     let mut out = Vec::new();
     for raw_piece in body.split(|c: char| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '[' | ']' | '{' | '}' | '(' | ')')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '<' | '>' | '[' | ']' | '{' | '}' | '(' | ')'
+            )
     }) {
         let s = raw_piece.trim_matches(|c: char| matches!(c, ',' | ';' | '`'));
         if s.starts_with("kb2|") && s.matches('|').count() == 3 {
@@ -99,7 +103,9 @@ pub struct DropBoxRegistry {
 
 impl DropBoxRegistry {
     pub fn new() -> Self {
-        Self { channels: Vec::new() }
+        Self {
+            channels: Vec::new(),
+        }
     }
 
     pub fn add(&mut self, id: &str, kind: DropChannelKind, location: &str) {
@@ -151,14 +157,22 @@ mod tests {
     #[test]
     fn extracts_and_verifies_kb2_hidden_in_release_json() {
         let (seed, pk) = keygen_ed25519();
-        let line = sign_ed25519(&seed, 1_700_000_000, &["masque://edge.example:443".to_string()]).unwrap();
+        let line = sign_ed25519(
+            &seed,
+            1_700_000_000,
+            &["masque://edge.example:443".to_string()],
+        )
+        .unwrap();
         let fake_release = format!(
             r#"{{"tag_name":"v1.2.3","body":"Release checksum: {line} and notes kr1|1700000000|rz~r1~https://dom.ir/r|00"}}"#
         );
         let tokens = extract_signed_tokens(&fake_release);
         assert_eq!(tokens.len(), 2);
         let verified = extract_verified_exit_bundle(&pk, &fake_release, 1_700_000_100, 0).unwrap();
-        assert_eq!(verified.exits, vec!["masque://edge.example:443".to_string()]);
+        assert_eq!(
+            verified.exits,
+            vec!["masque://edge.example:443".to_string()]
+        );
         let (_, wrong_pk) = keygen_ed25519();
         assert!(extract_verified_exit_bundle(&wrong_pk, &fake_release, 1_700_000_100, 0).is_none());
     }

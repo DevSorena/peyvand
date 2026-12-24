@@ -72,7 +72,15 @@ impl Default for Stat {
 }
 
 fn clean(s: &str) -> String {
-    s.chars().map(|c| if c.is_whitespace() || c == '|' { '_' } else { c }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_whitespace() || c == '|' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 impl FragPolicy {
@@ -81,7 +89,10 @@ impl FragPolicy {
     }
 
     fn stats_of(&self, range: &str) -> [Stat; 3] {
-        self.ranges.get(range).copied().unwrap_or([Stat::new(), Stat::new(), Stat::new()])
+        self.ranges
+            .get(range)
+            .copied()
+            .unwrap_or([Stat::new(), Stat::new(), Stat::new()])
     }
 
     /// Estimated value of each arm on this range (prior-blended success plus exploration bonus).
@@ -116,7 +127,10 @@ impl FragPolicy {
         if !self.ranges.contains_key(&key) && self.ranges.len() >= MAX_RANGES {
             return;
         }
-        let e = self.ranges.entry(key).or_insert([Stat::new(), Stat::new(), Stat::new()]);
+        let e = self
+            .ranges
+            .entry(key)
+            .or_insert([Stat::new(), Stat::new(), Stat::new()]);
         let s = &mut e[arm.idx()];
         let alpha = (1.0 / ((s.n + 1) as f64)).max(0.25);
         s.ok = s.ok * (1.0 - alpha) + alpha * if ok { 1.0 } else { 0.0 };
@@ -168,7 +182,12 @@ impl FragPolicy {
             let mut good = true;
             for i in 0..3 {
                 match (p[2 + i * 2].parse::<u32>(), p[3 + i * 2].parse::<u32>()) {
-                    (Ok(okm), Ok(n)) if okm <= 1000 => st[i] = Stat { ok: okm as f64 / 1000.0, n },
+                    (Ok(okm), Ok(n)) if okm <= 1000 => {
+                        st[i] = Stat {
+                            ok: okm as f64 / 1000.0,
+                            n,
+                        }
+                    }
                     _ => good = false,
                 }
             }

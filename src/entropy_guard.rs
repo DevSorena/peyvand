@@ -66,7 +66,11 @@ pub struct Report {
 
 impl Report {
     pub fn explain(&self) -> String {
-        let ex = if self.exemptions.is_empty() { "none".to_string() } else { self.exemptions.join(",") };
+        let ex = if self.exemptions.is_empty() {
+            "none".to_string()
+        } else {
+            self.exemptions.join(",")
+        };
         format!(
             "entropy-guard: verdict={} len={} popcount={:.2} printable={:.0}% prefix={} run={} shannon={:.2}b/B protocol={} exemptions={}",
             self.verdict.as_str(),
@@ -95,7 +99,16 @@ pub fn protocol_of(p: &[u8]) -> Option<&'static str> {
     if p.starts_with(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") {
         return Some("http2");
     }
-    const HTTP: [&[u8]; 8] = [b"GET ", b"POST ", b"HEAD ", b"PUT ", b"CONNECT ", b"OPTIONS ", b"DELETE ", b"PATCH "];
+    const HTTP: [&[u8]; 8] = [
+        b"GET ",
+        b"POST ",
+        b"HEAD ",
+        b"PUT ",
+        b"CONNECT ",
+        b"OPTIONS ",
+        b"DELETE ",
+        b"PATCH ",
+    ];
     for m in HTTP.iter() {
         if p.starts_with(m) {
             return Some("http");
@@ -302,7 +315,12 @@ mod tests {
     fn random_first_flight_is_suspicious() {
         for seed in [1u64, 7, 99, 12345] {
             let r = analyze(&noise(900, seed));
-            assert_eq!(r.verdict, Verdict::Suspicious, "seed {seed}: {}", r.explain());
+            assert_eq!(
+                r.verdict,
+                Verdict::Suspicious,
+                "seed {seed}: {}",
+                r.explain()
+            );
             assert!(r.shannon_bits > 7.0);
             assert!((r.avg_popcount - 4.0).abs() < 0.3);
         }
@@ -310,11 +328,16 @@ mod tests {
 
     #[test]
     fn known_protocols_are_exempt() {
-        let tls = [0x16u8, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc, 0x03, 0x03];
+        let tls = [
+            0x16u8, 0x03, 0x01, 0x02, 0x00, 0x01, 0x00, 0x01, 0xfc, 0x03, 0x03,
+        ];
         let r = analyze(&tls);
         assert_eq!(r.protocol, Some("tls-client-hello"));
         assert_eq!(r.verdict, Verdict::Exempt);
-        assert_eq!(analyze(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n").protocol, Some("http"));
+        assert_eq!(
+            analyze(b"GET / HTTP/1.1\r\nHost: example.org\r\n\r\n").protocol,
+            Some("http")
+        );
         assert_eq!(analyze(b"SSH-2.0-OpenSSH_9.6\r\n").protocol, Some("ssh"));
     }
 
@@ -337,7 +360,9 @@ mod tests {
     fn low_and_high_popcount_are_exempt() {
         assert_eq!(analyze(&vec![0x00u8; 64]).verdict, Verdict::Exempt);
         assert_eq!(analyze(&vec![0xffu8; 64]).verdict, Verdict::Exempt);
-        assert!(analyze(&vec![0xffu8; 64]).exemptions.contains(&"popcount-high"));
+        assert!(analyze(&vec![0xffu8; 64])
+            .exemptions
+            .contains(&"popcount-high"));
     }
 
     #[test]
@@ -375,7 +400,12 @@ mod tests {
 
     #[test]
     fn audit_counts_each_verdict() {
-        let flights = vec![noise(500, 1), noise(500, 2), b"GET / HTTP/1.1\r\n\r\n".to_vec(), with_cover_prefix(&[1u8; 16], 0, 12, &noise(500, 3))];
+        let flights = vec![
+            noise(500, 1),
+            noise(500, 2),
+            b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            with_cover_prefix(&[1u8; 16], 0, 12, &noise(500, 3)),
+        ];
         let a = audit(&flights);
         assert_eq!(a.total, 4);
         assert_eq!(a.suspicious, 2);

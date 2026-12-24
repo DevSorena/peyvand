@@ -27,7 +27,10 @@ struct Activity {
 
 impl Activity {
     fn new() -> Arc<Activity> {
-        Arc::new(Activity { base: Instant::now(), last: AtomicU64::new(0) })
+        Arc::new(Activity {
+            base: Instant::now(),
+            last: AtomicU64::new(0),
+        })
     }
     fn touch(&self) {
         self.last.store(self.base.elapsed().as_secs(), Relaxed);
@@ -35,7 +38,13 @@ impl Activity {
     async fn idle(&self) {
         loop {
             sleep(Duration::from_secs(10)).await;
-            if self.base.elapsed().as_secs().saturating_sub(self.last.load(Relaxed)) > IDLE.as_secs() {
+            if self
+                .base
+                .elapsed()
+                .as_secs()
+                .saturating_sub(self.last.load(Relaxed))
+                > IDLE.as_secs()
+            {
                 return;
             }
         }
@@ -84,14 +93,21 @@ pub fn bind_udp_v6_only() -> Result<UdpSocket> {
 /// Resolve and validate UDP destination atomically (anti-SSRF + anti-DNS-rebinding).
 /// Supports both IPv4 and IPv6 public targets (preferring IPv4 when both exist).
 pub async fn resolve_udp_target(host: &str, port: u16, allow_private: bool) -> Option<SocketAddr> {
-    let addrs = resolve_validated(host, port, allow_private, DNS_TIMEOUT).await.ok()?;
+    let addrs = resolve_validated(host, port, allow_private, DNS_TIMEOUT)
+        .await
+        .ok()?;
     if let Some(v4) = addrs.iter().find(|a| a.is_ipv4()) {
         return Some(*v4);
     }
     addrs.into_iter().next()
 }
 
-pub async fn entry_relay(sock: UdpSocket, link: Link, mut control: TcpStream, client_ip: IpAddr) -> Result<()> {
+pub async fn entry_relay(
+    sock: UdpSocket,
+    link: Link,
+    mut control: TcpStream,
+    client_ip: IpAddr,
+) -> Result<()> {
     let _g = AssocGuard::new();
     let sock = Arc::new(sock);
     let client: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
@@ -182,7 +198,9 @@ pub async fn exit_relay_dual(
                     return Ok::<(), anyhow::Error>(());
                 }
                 let m = &plain[..mlen];
-                let Ok((host, port, n)) = parse_addr(m) else { continue };
+                let Ok((host, port, n)) = parse_addr(m) else {
+                    continue;
+                };
                 let key = (host, port);
                 let now = Instant::now();
                 let cached = cache
@@ -192,11 +210,14 @@ pub async fn exit_relay_dual(
                 let sa = match cached {
                     Some(sa) => sa,
                     None => {
-                        let Some(sa) = resolve_udp_target(&key.0, key.1, allow_private).await else {
+                        let Some(sa) = resolve_udp_target(&key.0, key.1, allow_private).await
+                        else {
                             continue;
                         };
                         if cache.len() >= 256 {
-                            cache.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < DNS_CACHE_TTL);
+                            cache.retain(|_, (_, ts)| {
+                                now.saturating_duration_since(*ts) < DNS_CACHE_TTL
+                            });
                             if cache.len() >= 256 {
                                 cache.clear();
                             }
@@ -268,14 +289,27 @@ mod tests {
     #[tokio::test]
     async fn neg_udp_ssrf_targets_blocked() {
         for h in [
-            "127.0.0.1", "10.0.0.1", "100.64.0.1", "169.254.169.254",
-            "::1", "::ffff:127.0.0.1", "::ffff:10.0.0.5", "64:ff9b::10.0.0.1",
-            "fc00::1", "fe80::1", "ff02::1",
+            "127.0.0.1",
+            "10.0.0.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.5",
+            "64:ff9b::10.0.0.1",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
         ] {
-            assert!(resolve_udp_target(h, 53, false).await.is_none(), "UDP target {h} must be blocked");
+            assert!(
+                resolve_udp_target(h, 53, false).await.is_none(),
+                "UDP target {h} must be blocked"
+            );
         }
         assert!(resolve_udp_target("1.1.1.1", 53, false).await.is_some());
-        assert!(resolve_udp_target("2606:4700:4700::1111", 53, false).await.is_some());
+        assert!(resolve_udp_target("2606:4700:4700::1111", 53, false)
+            .await
+            .is_some());
         assert!(resolve_udp_target("127.0.0.1", 53, true).await.is_some());
     }
 }

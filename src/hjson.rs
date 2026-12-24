@@ -64,7 +64,11 @@ impl Json {
     }
     pub fn u64_of(&self, k: &str) -> u64 {
         let n = self.num_of(k);
-        if n <= 0.0 { 0 } else { n as u64 }
+        if n <= 0.0 {
+            0
+        } else {
+            n as u64
+        }
     }
     pub fn bool_of(&self, k: &str) -> bool {
         matches!(self.get(k), Some(Json::Bool(true)))
@@ -150,7 +154,10 @@ impl Json {
         if s.len() > MAX_JSON_BYTES {
             bail!("json too large ({} bytes)", s.len());
         }
-        let mut p = Parser { b: s.as_bytes(), i: 0 };
+        let mut p = Parser {
+            b: s.as_bytes(),
+            i: 0,
+        };
         p.ws();
         let v = p.value(0)?;
         p.ws();
@@ -375,7 +382,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let s = std::str::from_utf8(&self.b[st..self.i])?;
-                let n: f64 = s.parse().map_err(|_| anyhow::anyhow!("json: bad number {s:?}"))?;
+                let n: f64 = s
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("json: bad number {s:?}"))?;
                 Ok(Json::Num(n))
             }
             Some(c) => bail!("json: unexpected byte {c:#x} at {}", self.i),
@@ -393,12 +402,16 @@ impl<'a> Parser<'a> {
         self.i += 1; // opening quote
         let mut out: Vec<u8> = Vec::new();
         loop {
-            let Some(c) = self.peek() else { bail!("json: unterminated string") };
+            let Some(c) = self.peek() else {
+                bail!("json: unterminated string")
+            };
             self.i += 1;
             match c {
                 b'"' => break,
                 b'\\' => {
-                    let Some(e) = self.peek() else { bail!("json: bad escape") };
+                    let Some(e) = self.peek() else {
+                        bail!("json: bad escape")
+                    };
                     self.i += 1;
                     match e {
                         b'"' => out.push(b'"'),
@@ -412,7 +425,9 @@ impl<'a> Parser<'a> {
                         b'u' => {
                             let mut cp = self.hex4()?;
                             if (0xD800..0xDC00).contains(&cp) {
-                                if self.b.get(self.i) != Some(&b'\\') || self.b.get(self.i + 1) != Some(&b'u') {
+                                if self.b.get(self.i) != Some(&b'\\')
+                                    || self.b.get(self.i + 1) != Some(&b'u')
+                                {
                                     bail!("json: unpaired surrogate");
                                 }
                                 self.i += 2;
@@ -424,7 +439,8 @@ impl<'a> Parser<'a> {
                             } else if (0xDC00..0xE000).contains(&cp) {
                                 bail!("json: unpaired surrogate");
                             }
-                            let ch = char::from_u32(cp).ok_or_else(|| anyhow::anyhow!("json: bad codepoint"))?;
+                            let ch = char::from_u32(cp)
+                                .ok_or_else(|| anyhow::anyhow!("json: bad codepoint"))?;
                             let mut buf = [0u8; 4];
                             out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                         }
@@ -527,7 +543,12 @@ pub fn write_atomic(path: &str, data: &[u8]) -> Result<()> {
         // secret-bearing file was readable under the default umask.
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
         f.write_all(data)?;
         drop(f);
         let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
@@ -553,9 +574,13 @@ mod tests {
 
     #[test]
     fn json_roundtrip_nested_unicode() {
-        let src = r#"{"a":[1,2.5,-3e2,true,null],"b":{"c":"سلام \"x\"\n\u00e9 \ud83d\ude00"},"d":""}"#;
+        let src =
+            r#"{"a":[1,2.5,-3e2,true,null],"b":{"c":"سلام \"x\"\n\u00e9 \ud83d\ude00"},"d":""}"#;
         let v = Json::parse(src).unwrap();
-        assert_eq!(v.get("b").unwrap().str_of("c"), "سلام \"x\"\n\u{e9} \u{1F600}");
+        assert_eq!(
+            v.get("b").unwrap().str_of("c"),
+            "سلام \"x\"\n\u{e9} \u{1F600}"
+        );
         let again = Json::parse(&v.to_string_compact()).unwrap();
         assert_eq!(v, again);
         let pretty = Json::parse(&v.to_string_pretty()).unwrap();
@@ -566,7 +591,17 @@ mod tests {
 
     #[test]
     fn json_rejects_bad_inputs() {
-        for bad in ["", "{", "[1,]", "{\"a\" 1}", "tru", "\"\\ud800\"", "1 2", "\"a\u{1}\"", "{\"a\":1,}"] {
+        for bad in [
+            "",
+            "{",
+            "[1,]",
+            "{\"a\" 1}",
+            "tru",
+            "\"\\ud800\"",
+            "1 2",
+            "\"a\u{1}\"",
+            "{\"a\":1,}",
+        ] {
             assert!(Json::parse(bad).is_err(), "should reject {bad:?}");
         }
         let deep = "[".repeat(100) + &"]".repeat(100);
@@ -575,7 +610,15 @@ mod tests {
 
     #[test]
     fn base64_vectors() {
-        let cases: [(&str, &str); 7] = [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")];
+        let cases: [(&str, &str); 7] = [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ];
         for (raw, enc) in cases {
             assert_eq!(b64_encode(raw.as_bytes()), enc);
             assert_eq!(b64_decode(enc).unwrap(), raw.as_bytes());

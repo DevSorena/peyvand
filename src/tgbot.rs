@@ -32,12 +32,16 @@ pub enum Cmd {
 
 /// Exit address argument: host/IP[:port] only (letters, digits, `.:-_[]`), at most 255 chars.
 pub fn valid_addr(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 255 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".:-_[]".contains(c))
+    !s.is_empty()
+        && s.len() <= 255
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".:-_[]".contains(c))
 }
 
 /// Seconds to wait after `n` consecutive failed polls: 3, 6, 12, 24, 48, then 60.
 pub fn backoff_secs(n: u32) -> u64 {
-    3u64.saturating_mul(1u64 << n.saturating_sub(1).min(5)).min(60)
+    3u64.saturating_mul(1u64 << n.saturating_sub(1).min(5))
+        .min(60)
 }
 
 pub fn parse_command(text: &str) -> Option<Cmd> {
@@ -110,9 +114,18 @@ pub fn parse_updates(body: &str) -> (Vec<Update>, Option<i64>) {
         if let Some(m) = u.get("message") {
             let chat = m.get("chat").map(|c| c.i64_of("id")).unwrap_or(0);
             let text = m.str_of("text");
-            let from = m.get("from").map(|f| f.i64_of("id")).filter(|f| *f != 0).unwrap_or(chat);
+            let from = m
+                .get("from")
+                .map(|f| f.i64_of("id"))
+                .filter(|f| *f != 0)
+                .unwrap_or(chat);
             if chat != 0 && !text.is_empty() {
-                out.push(Update { id, chat, from, text });
+                out.push(Update {
+                    id,
+                    chat,
+                    from,
+                    text,
+                });
             }
         }
     }
@@ -132,7 +145,15 @@ pub fn format_pool(json: &str) -> String {
     if !j.bool_of("ok") {
         return format!("pool: {}", j.str_of("error"));
     }
-    let mut s = format!("Pool mode: {}{}\n", j.str_of("mode"), if j.bool_of("manual_failback") { " (manual failback)" } else { "" });
+    let mut s = format!(
+        "Pool mode: {}{}\n",
+        j.str_of("mode"),
+        if j.bool_of("manual_failback") {
+            " (manual failback)"
+        } else {
+            ""
+        }
+    );
     for m in j.arr_of("members") {
         let mut flags = Vec::new();
         if m.bool_of("standby") {
@@ -152,7 +173,11 @@ pub fn format_pool(json: &str) -> String {
             m.num_of("rtt_ms"),
             m.i64_of("weight"),
             m.i64_of("priority"),
-            if flags.is_empty() { String::new() } else { format!("  [{}]", flags.join(",")) }
+            if flags.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", flags.join(","))
+            }
         ));
     }
     s
@@ -243,7 +268,12 @@ pub fn clip(s: &str) -> String {
 }
 
 fn cfg_quote(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+    format!(
+        "\"{}\"",
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    )
 }
 
 /// curl `-K -` config for one Bot API call with optional SOCKS5/HTTP proxy.
@@ -253,14 +283,20 @@ pub fn api_config_with_proxy(
     form: &[(&str, String)],
     proxy: Option<&str>,
 ) -> String {
-    let mut c = format!("url = {}\n", cfg_quote(&format!("https://api.telegram.org/bot{token}/{method}")));
+    let mut c = format!(
+        "url = {}\n",
+        cfg_quote(&format!("https://api.telegram.org/bot{token}/{method}"))
+    );
     if let Some(p) = proxy {
         if !p.trim().is_empty() {
             c.push_str(&format!("proxy = {}\n", cfg_quote(p.trim())));
         }
     }
     for (k, v) in form {
-        c.push_str(&format!("data-urlencode = {}\n", cfg_quote(&format!("{k}={v}"))));
+        c.push_str(&format!(
+            "data-urlencode = {}\n",
+            cfg_quote(&format!("{k}={v}"))
+        ));
     }
     c
 }
@@ -290,7 +326,12 @@ pub fn api_call_with_proxy(
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-pub fn api_call(token: &str, method: &str, form: &[(&str, String)], max_secs: u32) -> anyhow::Result<String> {
+pub fn api_call(
+    token: &str,
+    method: &str,
+    form: &[(&str, String)],
+    max_secs: u32,
+) -> anyhow::Result<String> {
     api_call_with_proxy(token, method, form, max_secs, None)
 }
 
@@ -320,7 +361,11 @@ where
         "[tgbot] running for {} admin chat(s) (proxy={})",
         admins.len(),
         // Proxy URLs can embed credentials: never log them.
-        if proxy.as_deref().is_some_and(|p| !p.trim().is_empty()) { "set" } else { "direct" }
+        if proxy.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+            "set"
+        } else {
+            "direct"
+        }
     );
     loop {
         let t = token.clone();
@@ -359,9 +404,14 @@ where
             tokio::time::sleep(std::time::Duration::from_secs(backoff_secs(fails))).await;
         }
         for u in updates {
-            let Some(cmd) = parse_command(&u.text) else { continue };
+            let Some(cmd) = parse_command(&u.text) else {
+                continue;
+            };
             if !is_admin(&admins, u.from) {
-                eprintln!("[tgbot] ignored command from non-admin user {} (chat {})", u.from, u.chat);
+                eprintln!(
+                    "[tgbot] ignored command from non-admin user {} (chat {})",
+                    u.from, u.chat
+                );
                 continue;
             }
             let reply = clip(&handle(cmd).await);
@@ -394,7 +444,10 @@ mod tests {
     fn commands() {
         assert_eq!(parse_command("/status"), Some(Cmd::Status));
         assert_eq!(parse_command("/Pool@my_bot"), Some(Cmd::Pool));
-        assert_eq!(parse_command("/drain 1.2.3.4:443"), Some(Cmd::Drain("1.2.3.4:443".into())));
+        assert_eq!(
+            parse_command("/drain 1.2.3.4:443"),
+            Some(Cmd::Drain("1.2.3.4:443".into()))
+        );
         assert_eq!(parse_command("/drain"), Some(Cmd::Unknown("drain".into())));
         assert_eq!(parse_command("/rm -rf /"), Some(Cmd::Unknown("rm".into())));
         assert_eq!(parse_command("hello"), None);
@@ -408,7 +461,15 @@ mod tests {
           {"update_id":12,"edited_message":{"chat":{"id":1},"text":"x"}}]}"#;
         let (u, next) = parse_updates(body);
         assert_eq!(u.len(), 2);
-        assert_eq!(u[0], Update { id: 10, chat: 555, from: 555, text: "/status".into() });
+        assert_eq!(
+            u[0],
+            Update {
+                id: 10,
+                chat: 555,
+                from: 555,
+                text: "/status".into()
+            }
+        );
         assert_eq!(u[1].chat, -100);
         assert_eq!(next, Some(13));
         assert_eq!(parse_updates("garbage"), (vec![], None));
@@ -424,11 +485,29 @@ mod tests {
 
     #[test]
     fn addr_validation_and_backoff() {
-        assert!(valid_addr("1.2.3.4:443") && valid_addr("[::1]:443") && valid_addr("exit-1.example.com"));
-        assert!(!valid_addr("") && !valid_addr("a\"b") && !valid_addr("a b\n") && !valid_addr(&"a".repeat(256)));
-        assert_eq!(parse_command("/drain a\"b"), Some(Cmd::Unknown("drain".into())));
-        assert_eq!((backoff_secs(1), backoff_secs(2), backoff_secs(3)), (3, 6, 12));
-        assert_eq!((backoff_secs(6), backoff_secs(500), backoff_secs(0)), (60, 60, 3));
+        assert!(
+            valid_addr("1.2.3.4:443")
+                && valid_addr("[::1]:443")
+                && valid_addr("exit-1.example.com")
+        );
+        assert!(
+            !valid_addr("")
+                && !valid_addr("a\"b")
+                && !valid_addr("a b\n")
+                && !valid_addr(&"a".repeat(256))
+        );
+        assert_eq!(
+            parse_command("/drain a\"b"),
+            Some(Cmd::Unknown("drain".into()))
+        );
+        assert_eq!(
+            (backoff_secs(1), backoff_secs(2), backoff_secs(3)),
+            (3, 6, 12)
+        );
+        assert_eq!(
+            (backoff_secs(6), backoff_secs(500), backoff_secs(0)),
+            (60, 60, 3)
+        );
     }
 
     #[test]
@@ -442,14 +521,28 @@ mod tests {
           {"addr":"1.1.1.1:443","up":true,"links":7,"rtt_ms":31.4,"weight":3,"priority":0,"standby":false,"drain":false,"serving":true},
           {"addr":"2.2.2.2:443","up":false,"links":0,"rtt_ms":0.0,"weight":1,"priority":1,"standby":true,"drain":true,"serving":false}]}"#;
         let t = format_pool(j);
-        assert!(t.contains("Pool mode: balance") && t.contains("UP   1.1.1.1:443  links=7 rtt=31ms w=3 p=0  [serving]"), "{t}");
-        assert!(t.contains("DOWN 2.2.2.2:443") && t.contains("[standby,drain]"), "{t}");
+        assert!(
+            t.contains("Pool mode: balance")
+                && t.contains("UP   1.1.1.1:443  links=7 rtt=31ms w=3 p=0  [serving]"),
+            "{t}"
+        );
+        assert!(
+            t.contains("DOWN 2.2.2.2:443") && t.contains("[standby,drain]"),
+            "{t}"
+        );
     }
 
     #[test]
     fn config_keeps_token_out_of_argv_and_escapes() {
-        let c = api_config("1:ABC", "sendMessage", &[("chat_id", "5".into()), ("text", "a \"b\"\nc".into())]);
-        assert!(c.contains("bot1:ABC/sendMessage") && c.contains("text=a \\\"b\\\"\\nc"), "{c}");
+        let c = api_config(
+            "1:ABC",
+            "sendMessage",
+            &[("chat_id", "5".into()), ("text", "a \"b\"\nc".into())],
+        );
+        assert!(
+            c.contains("bot1:ABC/sendMessage") && c.contains("text=a \\\"b\\\"\\nc"),
+            "{c}"
+        );
         assert!(clip(&"x".repeat(5000)).chars().count() < 3600);
     }
 }

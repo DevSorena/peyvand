@@ -84,7 +84,13 @@ impl Default for ProbeGuard {
 
 impl ProbeGuard {
     pub fn new(cfg: GuardConfig) -> Self {
-        Self { enabled: true, cfg, map: HashMap::new(), dropped: 0, bans: 0 }
+        Self {
+            enabled: true,
+            cfg,
+            map: HashMap::new(),
+            dropped: 0,
+            bans: 0,
+        }
     }
 
     /// Default config; `PEYVAND_PROBE_GUARD=off|0|false` disables it (many clients behind one
@@ -92,7 +98,10 @@ impl ProbeGuard {
     pub fn from_env() -> Self {
         let mut g = Self::default();
         if let Ok(v) = std::env::var("PEYVAND_PROBE_GUARD") {
-            if matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no") {
+            if matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            ) {
                 g.enabled = false;
             }
         }
@@ -104,7 +113,9 @@ impl ProbeGuard {
         if !self.enabled {
             return true;
         }
-        let Some(e) = self.map.get(&prefix_key(ip)) else { return true };
+        let Some(e) = self.map.get(&prefix_key(ip)) else {
+            return true;
+        };
         if e.banned_until > now_ms && e.trusted_until <= now_ms {
             self.dropped = self.dropped.saturating_add(1);
             return false;
@@ -129,7 +140,10 @@ impl ProbeGuard {
         }
         if e.fails >= cfg.threshold {
             e.strikes = e.strikes.saturating_add(1).min(16);
-            let ban = cfg.base_ban_ms.saturating_mul(1u64 << (e.strikes - 1).min(20)).min(cfg.max_ban_ms);
+            let ban = cfg
+                .base_ban_ms
+                .saturating_mul(1u64 << (e.strikes - 1).min(20))
+                .min(cfg.max_ban_ms);
             e.banned_until = now_ms.saturating_add(ban);
             e.fails = 0.0;
             self.bans = self.bans.saturating_add(1);
@@ -153,7 +167,9 @@ impl ProbeGuard {
     }
 
     pub fn is_banned(&self, ip: IpAddr, now_ms: u64) -> bool {
-        self.map.get(&prefix_key(ip)).map_or(false, |e| e.banned_until > now_ms && e.trusted_until <= now_ms)
+        self.map.get(&prefix_key(ip)).map_or(false, |e| {
+            e.banned_until > now_ms && e.trusted_until <= now_ms
+        })
     }
 
     pub fn tracked(&self) -> usize {
@@ -165,9 +181,19 @@ impl ProbeGuard {
         if self.map.contains_key(&incoming) || self.map.len() < self.cfg.max_entries {
             return;
         }
-        self.map.retain(|_, e| e.banned_until > now_ms || e.trusted_until > now_ms || now_ms.saturating_sub(e.last) < 60_000);
+        self.map.retain(|_, e| {
+            e.banned_until > now_ms
+                || e.trusted_until > now_ms
+                || now_ms.saturating_sub(e.last) < 60_000
+        });
         while self.map.len() >= self.cfg.max_entries {
-            let Some((&oldest, _)) = self.map.iter().min_by_key(|(_, e)| (e.banned_until > now_ms, e.last)) else { break };
+            let Some((&oldest, _)) = self
+                .map
+                .iter()
+                .min_by_key(|(_, e)| (e.banned_until > now_ms, e.last))
+            else {
+                break;
+            };
             self.map.remove(&oldest);
         }
     }
@@ -267,7 +293,10 @@ mod tests {
 
     #[test]
     fn memory_is_bounded_under_a_spread_flood() {
-        let cfg = GuardConfig { max_entries: 256, ..GuardConfig::default() };
+        let cfg = GuardConfig {
+            max_entries: 256,
+            ..GuardConfig::default()
+        };
         let mut g = ProbeGuard::new(cfg);
         for i in 0..20_000u32 {
             let ip = v4((i >> 16) as u8, (i >> 8) as u8, i as u8, 1);

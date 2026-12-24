@@ -129,7 +129,9 @@ impl BrownoutSentinel {
 
     /// Does the user currently want data through the tunnel?
     pub fn demand(t: &Tick) -> bool {
-        t.streams >= DEMAND_STREAMS || fin(t.up_kbps) >= DEMAND_UP_KBPS || fin(t.goodput_kbps) >= BUSY_GOODPUT_KBPS
+        t.streams >= DEMAND_STREAMS
+            || fin(t.up_kbps) >= DEMAND_UP_KBPS
+            || fin(t.goodput_kbps) >= BUSY_GOODPUT_KBPS
     }
 
     /// Number of bad signals (0..=5) in this tick, judged against the current baselines.
@@ -139,13 +141,20 @@ impl BrownoutSentinel {
         let rtt = fin(t.rtt_ms);
         let demand = Self::demand(t);
         let mut sev = 0u8;
-        if demand && self.base_goodput >= MIN_BASE_GOODPUT_KBPS && gp < COLLAPSE_RATIO * self.base_goodput {
+        if demand
+            && self.base_goodput >= MIN_BASE_GOODPUT_KBPS
+            && gp < COLLAPSE_RATIO * self.base_goodput
+        {
             sev += 1;
         }
         if t.streams >= DEMAND_STREAMS && gp < 1.0 && up >= 2.0 {
             sev += 1;
         }
-        if self.base_rtt > 0.0 && rtt > (RTT_INFLATION_FACTOR * self.base_rtt).max(self.base_rtt + RTT_INFLATION_MIN_EXTRA_MS) {
+        if self.base_rtt > 0.0
+            && rtt
+                > (RTT_INFLATION_FACTOR * self.base_rtt)
+                    .max(self.base_rtt + RTT_INFLATION_MIN_EXTRA_MS)
+        {
             sev += 1;
         }
         if fin(t.loss_pct) >= LOSS_BAD_PCT {
@@ -166,11 +175,19 @@ impl BrownoutSentinel {
         if self.state == Brownout::Healthy && sev == 0 && demand {
             let gp = fin(t.goodput_kbps);
             if gp >= BUSY_GOODPUT_KBPS {
-                self.base_goodput = if self.base_goodput <= 0.0 { gp } else { self.base_goodput + BASELINE_ALPHA * (gp - self.base_goodput) };
+                self.base_goodput = if self.base_goodput <= 0.0 {
+                    gp
+                } else {
+                    self.base_goodput + BASELINE_ALPHA * (gp - self.base_goodput)
+                };
             }
             let rtt = fin(t.rtt_ms);
             if rtt > 0.0 {
-                self.base_rtt = if self.base_rtt <= 0.0 { rtt } else { self.base_rtt + BASELINE_ALPHA * (rtt - self.base_rtt) };
+                self.base_rtt = if self.base_rtt <= 0.0 {
+                    rtt
+                } else {
+                    self.base_rtt + BASELINE_ALPHA * (rtt - self.base_rtt)
+                };
             }
         }
 
@@ -260,7 +277,10 @@ impl BrownoutSentinel {
 
     /// Only the learned baselines and event counters persist; a restart begins `Healthy`.
     pub fn to_text(&self) -> String {
-        format!("brownout|v1|{:.3}|{:.3}|{}|{}\n", self.base_goodput, self.base_rtt, self.degraded_events, self.strangled_events)
+        format!(
+            "brownout|v1|{:.3}|{:.3}|{}|{}\n",
+            self.base_goodput, self.base_rtt, self.degraded_events, self.strangled_events
+        )
     }
 
     pub fn from_text(s: &str) -> Self {
@@ -270,7 +290,12 @@ impl BrownoutSentinel {
             if p.len() != 6 || p[0] != "brownout" || p[1] != "v1" {
                 continue;
             }
-            let (Ok(gp), Ok(rtt), Ok(d), Ok(st)) = (p[2].parse::<f64>(), p[3].parse::<f64>(), p[4].parse::<u64>(), p[5].parse::<u64>()) else {
+            let (Ok(gp), Ok(rtt), Ok(d), Ok(st)) = (
+                p[2].parse::<f64>(),
+                p[3].parse::<f64>(),
+                p[4].parse::<u64>(),
+                p[5].parse::<u64>(),
+            ) else {
                 continue;
             };
             if gp.is_finite() && rtt.is_finite() && gp >= 0.0 && rtt >= 0.0 {
@@ -289,11 +314,25 @@ mod tests {
     use super::*;
 
     fn healthy_tick() -> Tick {
-        Tick { goodput_kbps: 2000.0, up_kbps: 200.0, rtt_ms: 120.0, loss_pct: 0.5, rst_per_min: 0.0, streams: 6 }
+        Tick {
+            goodput_kbps: 2000.0,
+            up_kbps: 200.0,
+            rtt_ms: 120.0,
+            loss_pct: 0.5,
+            rst_per_min: 0.0,
+            streams: 6,
+        }
     }
 
     fn strangled_tick() -> Tick {
-        Tick { goodput_kbps: 20.0, up_kbps: 30.0, rtt_ms: 1500.0, loss_pct: 5.0, rst_per_min: 1.0, streams: 6 }
+        Tick {
+            goodput_kbps: 20.0,
+            up_kbps: 30.0,
+            rtt_ms: 1500.0,
+            loss_pct: 5.0,
+            rst_per_min: 1.0,
+            streams: 6,
+        }
     }
 
     fn warmed() -> BrownoutSentinel {
@@ -316,7 +355,14 @@ mod tests {
     #[test]
     fn an_idle_tunnel_never_looks_strangled() {
         let mut s = warmed();
-        let idle = Tick { goodput_kbps: 0.5, up_kbps: 0.2, rtt_ms: 120.0, loss_pct: 0.0, rst_per_min: 0.0, streams: 0 };
+        let idle = Tick {
+            goodput_kbps: 0.5,
+            up_kbps: 0.2,
+            rtt_ms: 120.0,
+            loss_pct: 0.0,
+            rst_per_min: 0.0,
+            streams: 0,
+        };
         for i in 0..200 {
             assert!(s.observe(&idle, 5000 + i * 10).is_none());
         }
@@ -383,7 +429,14 @@ mod tests {
     fn one_signal_alone_only_degrades_never_strangles() {
         let mut s = warmed();
         // only loss is bad: severity 1
-        let lossy = Tick { goodput_kbps: 1800.0, up_kbps: 200.0, rtt_ms: 120.0, loss_pct: 30.0, rst_per_min: 0.0, streams: 6 };
+        let lossy = Tick {
+            goodput_kbps: 1800.0,
+            up_kbps: 200.0,
+            rtt_ms: 120.0,
+            loss_pct: 30.0,
+            rst_per_min: 0.0,
+            streams: 6,
+        };
         assert_eq!(s.severity(&lossy), 1);
         for i in 0..100 {
             s.observe(&lossy, 40_000 + i * 10);
@@ -394,7 +447,14 @@ mod tests {
     #[test]
     fn hard_stall_counts_without_any_baseline() {
         let s = BrownoutSentinel::new();
-        let stall = Tick { goodput_kbps: 0.0, up_kbps: 12.0, rtt_ms: 0.0, loss_pct: 25.0, rst_per_min: 0.0, streams: 4 };
+        let stall = Tick {
+            goodput_kbps: 0.0,
+            up_kbps: 12.0,
+            rtt_ms: 0.0,
+            loss_pct: 25.0,
+            rst_per_min: 0.0,
+            streams: 4,
+        };
         // hard stall + loss
         assert_eq!(s.severity(&stall), 2);
     }
@@ -402,7 +462,14 @@ mod tests {
     #[test]
     fn nan_and_negative_inputs_are_harmless() {
         let mut s = warmed();
-        let junk = Tick { goodput_kbps: f64::NAN, up_kbps: f64::INFINITY, rtt_ms: -5.0, loss_pct: f64::NAN, rst_per_min: f64::NEG_INFINITY, streams: -3 };
+        let junk = Tick {
+            goodput_kbps: f64::NAN,
+            up_kbps: f64::INFINITY,
+            rtt_ms: -5.0,
+            loss_pct: f64::NAN,
+            rst_per_min: f64::NEG_INFINITY,
+            streams: -3,
+        };
         let _ = s.observe(&junk, 99_999);
         assert_eq!(s.state(), Brownout::Healthy);
         let (gp, rtt) = s.baselines();
@@ -419,7 +486,8 @@ mod tests {
         assert_eq!(s2.state(), Brownout::Healthy);
         assert!((s2.baselines().0 - s.baselines().0).abs() < 0.01);
         assert_eq!(s2.strangled_events, s.strangled_events);
-        let bad = BrownoutSentinel::from_text("brownout|v1|nan|1|2|3\nbrownout|v1|-4|1|2|3\nnope\n");
+        let bad =
+            BrownoutSentinel::from_text("brownout|v1|nan|1|2|3\nbrownout|v1|-4|1|2|3\nnope\n");
         assert_eq!(bad.baselines(), (0.0, 0.0));
     }
 }

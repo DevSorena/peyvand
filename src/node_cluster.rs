@@ -62,7 +62,10 @@ pub async fn send_node_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &NodeFrame
     Ok(())
 }
 
-pub async fn recv_node_frame<R: AsyncRead + Unpin>(r: &mut R, io_timeout: Duration) -> Result<NodeFrame> {
+pub async fn recv_node_frame<R: AsyncRead + Unpin>(
+    r: &mut R,
+    io_timeout: Duration,
+) -> Result<NodeFrame> {
     let mut hdr = [0u8; 4];
     timeout(io_timeout, r.read_exact(&mut hdr)).await??;
     let len = u32::from_be_bytes(hdr) as usize;
@@ -85,7 +88,14 @@ pub fn sign_node_auth(token: &str, node_id: &str, nonce: &str, ts_unix: u64) -> 
     hex(&mac.finalize().into_bytes())
 }
 
-pub fn verify_node_auth(token: &str, node_id: &str, nonce: &str, ts_unix: u64, sig: &str, now_ts: u64) -> Result<()> {
+pub fn verify_node_auth(
+    token: &str,
+    node_id: &str,
+    nonce: &str,
+    ts_unix: u64,
+    sig: &str,
+    now_ts: u64,
+) -> Result<()> {
     if now_ts.abs_diff(ts_unix) > 120 {
         bail!("node auth timestamp skew > 120s");
     }
@@ -108,7 +118,11 @@ pub struct NodeMigrateOffer {
 impl NodeMigrateOffer {
     pub fn create(token: &str, node_id: &str, hub_url: &str, issued_at: u64) -> Self {
         let nonce = hex(&rand_bytes::<12>());
-        let mac = node_migrate_mac(token, "offer", &[node_id, hub_url, &issued_at.to_string(), &nonce]);
+        let mac = node_migrate_mac(
+            token,
+            "offer",
+            &[node_id, hub_url, &issued_at.to_string(), &nonce],
+        );
         Self {
             node_id: node_id.into(),
             hub_url: hub_url.into(),
@@ -125,7 +139,12 @@ impl NodeMigrateOffer {
         let want = node_migrate_mac(
             token,
             "offer",
-            &[&self.node_id, &self.hub_url, &self.issued_at.to_string(), &self.nonce],
+            &[
+                &self.node_id,
+                &self.hub_url,
+                &self.issued_at.to_string(),
+                &self.nonce,
+            ],
         );
         if !ct_eq(want.as_bytes(), self.mac.as_bytes()) {
             bail!("node migrate offer MAC mismatch");
@@ -242,10 +261,27 @@ mod tests {
     fn node_auth_and_migrate_offer() {
         let tok = "node-secret-token-abcdef0123456789";
         let sig = sign_node_auth(tok, "de-node-1", "nonce1234567890", 1_700_000_000);
-        assert!(verify_node_auth(tok, "de-node-1", "nonce1234567890", 1_700_000_000, &sig, 1_700_000_010).is_ok());
-        assert!(verify_node_auth(tok, "de-node-1", "nonce1234567890", 1_700_000_000, &sig, 1_700_000_500).is_err());
+        assert!(verify_node_auth(
+            tok,
+            "de-node-1",
+            "nonce1234567890",
+            1_700_000_000,
+            &sig,
+            1_700_000_010
+        )
+        .is_ok());
+        assert!(verify_node_auth(
+            tok,
+            "de-node-1",
+            "nonce1234567890",
+            1_700_000_000,
+            &sig,
+            1_700_000_500
+        )
+        .is_err());
 
-        let offer = NodeMigrateOffer::create(tok, "de-node-1", "http://198.51.100.1:18081", 1_700_000_000);
+        let offer =
+            NodeMigrateOffer::create(tok, "de-node-1", "http://198.51.100.1:18081", 1_700_000_000);
         assert!(offer.verify(tok, 1_700_000_050).is_ok());
         assert!(offer.verify("wrong-token", 1_700_000_050).is_err());
     }
@@ -256,11 +292,17 @@ mod tests {
         let addr = l.local_addr().unwrap();
         let srv = tokio::spawn(async move {
             let (mut s, _) = l.accept().await.unwrap();
-            let f = recv_node_frame(&mut s, Duration::from_secs(2)).await.unwrap();
+            let f = recv_node_frame(&mut s, Duration::from_secs(2))
+                .await
+                .unwrap();
             assert_eq!(f.kind, "ping");
             send_node_frame(
                 &mut s,
-                &NodeFrame { kind: "pong".into(), id: f.id, payload: Json::obj().set("ok", true) },
+                &NodeFrame {
+                    kind: "pong".into(),
+                    id: f.id,
+                    payload: Json::obj().set("ok", true),
+                },
             )
             .await
             .unwrap();
@@ -269,11 +311,17 @@ mod tests {
         let mut c = TcpStream::connect(addr).await.unwrap();
         send_node_frame(
             &mut c,
-            &NodeFrame { kind: "ping".into(), id: "1".into(), payload: Json::Null },
+            &NodeFrame {
+                kind: "ping".into(),
+                id: "1".into(),
+                payload: Json::Null,
+            },
         )
         .await
         .unwrap();
-        let reply = recv_node_frame(&mut c, Duration::from_secs(2)).await.unwrap();
+        let reply = recv_node_frame(&mut c, Duration::from_secs(2))
+            .await
+            .unwrap();
         assert_eq!(reply.kind, "pong");
         assert!(reply.payload.bool_of("ok"));
         srv.await.unwrap();

@@ -83,12 +83,20 @@ const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 pub fn b64url_encode(data: &[u8]) -> String {
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
         out.push(B64URL[(n >> 18) as usize & 63] as char);
         out.push(B64URL[(n >> 12) as usize & 63] as char);
-        if chunk.len() > 1 { out.push(B64URL[(n >> 6) as usize & 63] as char); }
-        if chunk.len() > 2 { out.push(B64URL[n as usize & 63] as char); }
+        if chunk.len() > 1 {
+            out.push(B64URL[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64URL[n as usize & 63] as char);
+        }
     }
     out
 }
@@ -96,7 +104,9 @@ pub fn b64url_encode(data: &[u8]) -> String {
 pub fn b64url_decode(s: &str) -> Result<Vec<u8>> {
     let mut vals = Vec::with_capacity(s.len());
     for c in s.bytes() {
-        let v = B64URL.iter().position(|&x| x == c)
+        let v = B64URL
+            .iter()
+            .position(|&x| x == c)
             .ok_or_else(|| anyhow::anyhow!("invalid base64url character in bundle ca part"))?;
         vals.push(v as u32);
     }
@@ -110,8 +120,12 @@ pub fn b64url_decode(s: &str) -> Result<Vec<u8>> {
             n = (n << 6) | chunk.get(i).copied().unwrap_or(0);
         }
         out.push((n >> 16) as u8);
-        if chunk.len() > 2 { out.push((n >> 8) as u8); }
-        if chunk.len() > 3 { out.push(n as u8); }
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
     }
     Ok(out)
 }
@@ -132,9 +146,7 @@ pub fn make_frp_bundle_with_ca(
 ) -> String {
     let p1 = if fou_port1 == 0 { 443 } else { fou_port1 };
     let p2 = if fou_port2 == 0 { 55555 } else { fou_port2 };
-    let mut s = format!(
-        "{BUNDLE_PREFIX}{iran_pub}_{frp_port}_{iran_gre}_{foreign_gre}_{token}"
-    );
+    let mut s = format!("{BUNDLE_PREFIX}{iran_pub}_{frp_port}_{iran_gre}_{foreign_gre}_{token}");
     let fou_part = format!("fou{p1}-{p2}");
     let tr_part = if !transport.is_empty() && transport != "tcp" {
         format!("_tr-{transport}")
@@ -144,7 +156,11 @@ pub fn make_frp_bundle_with_ca(
     if ports.is_empty() {
         s.push_str(&format!("__{fou_part}{tr_part}"));
     } else {
-        let ps = ports.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("-");
+        let ps = ports
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join("-");
         s.push_str(&format!("_{ps}_{fou_part}{tr_part}"));
     }
     if let Some(pem) = ca_pem.filter(|p| !p.trim().is_empty()) {
@@ -165,7 +181,18 @@ pub fn make_frp_bundle(
     fou_port1: u16,
     fou_port2: u16,
 ) -> String {
-    make_frp_bundle_with_ca(iran_pub, frp_port, iran_gre, foreign_gre, token, ports, transport, fou_port1, fou_port2, None)
+    make_frp_bundle_with_ca(
+        iran_pub,
+        frp_port,
+        iran_gre,
+        foreign_gre,
+        token,
+        ports,
+        transport,
+        fou_port1,
+        fou_port2,
+        None,
+    )
 }
 
 /// Builds a Standalone Backhaul setup bundle (`bh1_...`, No-GRE, supports IPv4 or IPv6).
@@ -176,7 +203,11 @@ pub fn make_backhaul_bundle(
     token: &str,
     raw_ports: &[String],
 ) -> String {
-    let tr = if transport.is_empty() { "tcpmux" } else { transport };
+    let tr = if transport.is_empty() {
+        "tcpmux"
+    } else {
+        transport
+    };
     let mut s = format!("{BUNDLE_PREFIX_BACKHAUL}{iran_pub}_{bh_port}_{tr}_{token}");
     if !raw_ports.is_empty() {
         s.push('_');
@@ -195,7 +226,11 @@ pub fn make_gre_backhaul_bundle(
     token: &str,
     raw_ports: &[String],
 ) -> String {
-    let tr = if transport.is_empty() { "tcpmux" } else { transport };
+    let tr = if transport.is_empty() {
+        "tcpmux"
+    } else {
+        transport
+    };
     let mut s = format!(
         "{BUNDLE_PREFIX_GRE_BACKHAUL}{iran_pub}_{bh_port}_{iran_gre}_{foreign_gre}_{tr}_{token}"
     );
@@ -226,7 +261,10 @@ pub fn parse_bundle(s: &str) -> Result<SetupBundle> {
     };
     let parts: Vec<&str> = rest.split('_').collect();
     if parts.len() < 5 || parts.len() > 9 {
-        bail!("hsh1_ bundle must have 5..=9 underscore parts (got {})", parts.len());
+        bail!(
+            "hsh1_ bundle must have 5..=9 underscore parts (got {})",
+            parts.len()
+        );
     }
     let (iran_pub, port_s, iran_gre, foreign_gre, token) =
         (parts[0], parts[1], parts[2], parts[3], parts[4]);
@@ -291,7 +329,10 @@ pub fn parse_backhaul_bundle(s: &str) -> Result<SetupBundle> {
         .context("not a backhaul bundle (must start with bh1_)")?;
     let parts: Vec<&str> = rest.split('_').collect();
     if parts.len() < 4 || parts.len() > 5 {
-        bail!("bh1_ bundle must have 4 or 5 underscore parts (got {})", parts.len());
+        bail!(
+            "bh1_ bundle must have 4 or 5 underscore parts (got {})",
+            parts.len()
+        );
     }
     let (iran_pub, port_s, tr_raw, token) = (parts[0], parts[1], parts[2], parts[3]);
     if iran_pub.parse::<IpAddr>().is_err() {
@@ -334,7 +375,10 @@ pub fn parse_gre_backhaul_bundle(s: &str) -> Result<SetupBundle> {
         .context("not a gre-backhaul bundle (must start with gh1_)")?;
     let parts: Vec<&str> = rest.split('_').collect();
     if parts.len() < 6 || parts.len() > 7 {
-        bail!("gh1_ bundle must have 6 or 7 underscore parts (got {})", parts.len());
+        bail!(
+            "gh1_ bundle must have 6 or 7 underscore parts (got {})",
+            parts.len()
+        );
     }
     let (iran_pub, port_s, iran_gre, foreign_gre, tr_raw, token) =
         (parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
@@ -390,8 +434,12 @@ fn validate_token(t: &str) -> Result<()> {
     if t.is_empty() || t.len() > 128 {
         bail!("bad token in bundle (length must be 1..=128)");
     }
-    if t.chars().any(|c| c == '_' || c == '"' || c.is_whitespace() || c.is_control()) {
-        bail!("bad token in bundle (must not contain '_', quotes, whitespace or control characters)");
+    if t.chars()
+        .any(|c| c == '_' || c == '"' || c.is_whitespace() || c.is_control())
+    {
+        bail!(
+            "bad token in bundle (must not contain '_', quotes, whitespace or control characters)"
+        );
     }
     Ok(())
 }
@@ -434,7 +482,11 @@ fn is_port_or_range(s: &str) -> bool {
 pub fn extract_numeric_ports(raw: &[String]) -> Vec<u16> {
     let mut set = BTreeSet::new();
     for entry in raw {
-        let lhs = entry.split_once('=').map(|(l, _)| l).unwrap_or(entry).trim();
+        let lhs = entry
+            .split_once('=')
+            .map(|(l, _)| l)
+            .unwrap_or(entry)
+            .trim();
         if let Some((a, b)) = lhs.split_once('-') {
             if let (Ok(lo), Ok(hi)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
                 if lo > 0 && hi >= lo && (hi - lo) <= 2000 {
@@ -655,10 +707,19 @@ mod tests {
 
     #[test]
     fn frp_bundle_ca_pem_roundtrip() {
-        let pem = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUtest+/=\n-----END CERTIFICATE-----\n";
+        let pem =
+            "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUtest+/=\n-----END CERTIFICATE-----\n";
         let h = make_frp_bundle_with_ca(
-            "198.51.100.10", 7000, "0.0.0.0", "0.0.0.0", "tokabc123",
-            &[443], "frp-stealth-tls", 443, 55555, Some(pem),
+            "198.51.100.10",
+            7000,
+            "0.0.0.0",
+            "0.0.0.0",
+            "tokabc123",
+            &[443],
+            "frp-stealth-tls",
+            443,
+            55555,
+            Some(pem),
         );
         assert!(h.contains("_ca-"), "{h}");
         let pb = parse_bundle(&h).unwrap();
@@ -717,9 +778,22 @@ pub fn make_frp_advanced_bundle(
     fou_port2: u16,
 ) -> anyhow::Result<String> {
     if !frp_advanced_transports().contains(&transport) {
-        anyhow::bail!("unknown advanced FRP transport '{transport}'; expected {:?}", frp_advanced_transports());
+        anyhow::bail!(
+            "unknown advanced FRP transport '{transport}'; expected {:?}",
+            frp_advanced_transports()
+        );
     }
-    Ok(make_frp_bundle(iran_pub, frp_port, iran_gre, foreign_gre, token, ports, transport, fou_port1, fou_port2))
+    Ok(make_frp_bundle(
+        iran_pub,
+        frp_port,
+        iran_gre,
+        foreign_gre,
+        token,
+        ports,
+        transport,
+        fou_port1,
+        fou_port2,
+    ))
 }
 
 #[cfg(test)]
@@ -730,7 +804,18 @@ mod frp_advanced_bundle_tests {
     fn advanced_frp_bundle_transports_roundtrip() {
         let iran_pub = "0".repeat(32);
         for t in frp_advanced_transports() {
-            let bundle = make_frp_advanced_bundle(&iran_pub, 443, "10.0.0.1", "10.0.0.2", "tok", &[443], t, 443, 55555).unwrap();
+            let bundle = make_frp_advanced_bundle(
+                &iran_pub,
+                443,
+                "10.0.0.1",
+                "10.0.0.2",
+                "tok",
+                &[443],
+                t,
+                443,
+                55555,
+            )
+            .unwrap();
             assert!(bundle.contains(&format!("tr-{t}")), "{bundle}");
         }
     }

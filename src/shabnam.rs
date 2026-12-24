@@ -12,11 +12,11 @@
 //!      path, breaking bidirectional ML flow correlation.
 //!   4. **Silent-Drop Anti-Probing**: forged, replayed, or stale packets receive zero response.
 
+use crate::replay_guard::EpochReplayGuard;
 use crate::util::{ct_eq, now_unix, rand_bytes, BoxRw};
 use anyhow::{bail, Context, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use crate::replay_guard::EpochReplayGuard;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -120,7 +120,10 @@ impl ReturnTicket {
     }
 
     pub fn socket_addr(self) -> SocketAddr {
-        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(self.return_ip_v4), self.return_port))
+        SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::from(self.return_ip_v4),
+            self.return_port,
+        ))
     }
 }
 
@@ -162,7 +165,10 @@ impl ShabnamCodec {
     }
 
     fn epoch_key(&self, epoch: u64, dir: u8) -> [u8; 32] {
-        hmac_sha256(&self.master, &[b"shabnam/epoch/v1", &epoch.to_be_bytes(), &[dir]])
+        hmac_sha256(
+            &self.master,
+            &[b"shabnam/epoch/v1", &epoch.to_be_bytes(), &[dir]],
+        )
     }
 
     pub fn epoch_cid(&self, session_id: u64, epoch: u64) -> [u8; 8] {
@@ -204,7 +210,11 @@ impl ShabnamCodec {
             flags |= SFLAG_HAS_TICKET;
         }
 
-        let extra_ticket = if frame.ticket.is_some() { ReturnTicket::WIRE_LEN } else { 0 };
+        let extra_ticket = if frame.ticket.is_some() {
+            ReturnTicket::WIRE_LEN
+        } else {
+            0
+        };
         let mut body = Vec::with_capacity(23 + extra_ticket + frame.payload.len());
         body.extend_from_slice(&frame.session_id.to_be_bytes());
         body.push(flags);
@@ -239,7 +249,11 @@ impl ShabnamCodec {
             }
             ShabnamCloak::DnsEdns => {
                 hdr.extend_from_slice(&cid[..2]);
-                let qflags = if dir == DIR_C2S { [0x01, 0x00] } else { [0x81, 0x80] };
+                let qflags = if dir == DIR_C2S {
+                    [0x01, 0x00]
+                } else {
+                    [0x81, 0x80]
+                };
                 hdr.extend_from_slice(&qflags);
                 hdr.extend_from_slice(&[0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]);
                 hdr.extend_from_slice(DNS_COVER_QNAME);
@@ -264,11 +278,23 @@ impl ShabnamCodec {
         let candidates = if wire.len() >= 12 + DNS_COVER_QNAME.len()
             && &wire[12..12 + DNS_COVER_QNAME.len()] == DNS_COVER_QNAME
         {
-            [ShabnamCloak::DnsEdns, ShabnamCloak::Quic1Rtt, ShabnamCloak::RtpVoice]
+            [
+                ShabnamCloak::DnsEdns,
+                ShabnamCloak::Quic1Rtt,
+                ShabnamCloak::RtpVoice,
+            ]
         } else if wire.len() >= 2 && wire[0] == 0x80 && wire[1] == 0x6F {
-            [ShabnamCloak::RtpVoice, ShabnamCloak::Quic1Rtt, ShabnamCloak::DnsEdns]
+            [
+                ShabnamCloak::RtpVoice,
+                ShabnamCloak::Quic1Rtt,
+                ShabnamCloak::DnsEdns,
+            ]
         } else {
-            [ShabnamCloak::Quic1Rtt, ShabnamCloak::RtpVoice, ShabnamCloak::DnsEdns]
+            [
+                ShabnamCloak::Quic1Rtt,
+                ShabnamCloak::RtpVoice,
+                ShabnamCloak::DnsEdns,
+            ]
         };
         for c in candidates {
             if let Some(f) = self.open_with_cloak(c, dir, unix_secs, wire) {
@@ -589,7 +615,11 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         .next()
         .ok_or_else(|| anyhow::anyhow!("shabnam no address for {hostport}"))?;
 
-    let bind_addr = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind_addr = if peer.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let sock = Arc::new(UdpSocket::bind(bind_addr).await?);
     let ticket = ret_override.and_then(|sa| match sa {
         SocketAddr::V4(v4) => Some(ReturnTicket {
@@ -644,7 +674,15 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         while let Ok((n, src)) = sock_rd.recv_from(&mut b).await {
             if let Some((c, frame)) = rx_codec.open_any(DIR_S2C, now_unix(), &b[..n]) {
                 if frame.session_id == session_id {
-                    if tx_in.send(InboundShabnam { frame, src, cloak: c }).await.is_err() {
+                    if tx_in
+                        .send(InboundShabnam {
+                            frame,
+                            src,
+                            cloak: c,
+                        })
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -780,7 +818,11 @@ mod tests {
             payload: b"zero-handshake-0rtt-payload".to_vec(),
         };
 
-        for cloak in [ShabnamCloak::Quic1Rtt, ShabnamCloak::RtpVoice, ShabnamCloak::DnsEdns] {
+        for cloak in [
+            ShabnamCloak::Quic1Rtt,
+            ShabnamCloak::RtpVoice,
+            ShabnamCloak::DnsEdns,
+        ] {
             let wire = tx.seal(cloak, DIR_C2S, base_ts, &frame);
             let (got_cloak, got_frame) = rx
                 .open_any(DIR_C2S, base_ts + SHABNAM_EPOCH_SECS, &wire)
@@ -790,7 +832,9 @@ mod tests {
             assert_eq!(got_frame.ticket, Some(ticket));
             assert!(rx.open_any(DIR_C2S, base_ts, &wire).is_none());
             let wire2 = tx.seal(cloak, DIR_C2S, base_ts, &frame);
-            assert!(rx.open_any(DIR_C2S, base_ts + 2 * SHABNAM_EPOCH_SECS, &wire2).is_none());
+            assert!(rx
+                .open_any(DIR_C2S, base_ts + 2 * SHABNAM_EPOCH_SECS, &wire2)
+                .is_none());
         }
     }
 
@@ -810,9 +854,21 @@ mod tests {
         };
         let ssrc_of = |wire: &[u8]| -> [u8; 4] { wire[8..12].try_into().unwrap() };
         let w1 = tx.seal(ShabnamCloak::RtpVoice, DIR_C2S, base_ts, &frame);
-        let w2 = tx.seal(ShabnamCloak::RtpVoice, DIR_C2S, base_ts + 4 * SHABNAM_EPOCH_SECS, &frame);
-        assert_eq!(ssrc_of(&w1), ssrc_of(&w2), "SSRC must not rotate with key epoch");
-        let other = ShabnamFrame { session_id: 0x43, ..frame.clone() };
+        let w2 = tx.seal(
+            ShabnamCloak::RtpVoice,
+            DIR_C2S,
+            base_ts + 4 * SHABNAM_EPOCH_SECS,
+            &frame,
+        );
+        assert_eq!(
+            ssrc_of(&w1),
+            ssrc_of(&w2),
+            "SSRC must not rotate with key epoch"
+        );
+        let other = ShabnamFrame {
+            session_id: 0x43,
+            ..frame.clone()
+        };
         let w3 = tx.seal(ShabnamCloak::RtpVoice, DIR_C2S, base_ts, &other);
         assert_ne!(ssrc_of(&w1), ssrc_of(&w3), "SSRC must differ per session");
     }

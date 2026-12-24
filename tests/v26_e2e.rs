@@ -7,9 +7,7 @@ use peyvand::camo::{chaff_gap_with_cap, chaff_idle_cap, Padding};
 use peyvand::ed25519;
 use peyvand::intelligence::{CarrierBandit, NetworkIntelligence, NetworkMode, NetworkSample};
 use peyvand::predict;
-use peyvand::sbsx::{
-    self, CauchyRsCodec, RadioPaceController, SbsxCarrierListener, SbsxProfile,
-};
+use peyvand::sbsx::{self, CauchyRsCodec, RadioPaceController, SbsxCarrierListener, SbsxProfile};
 use peyvand::stats;
 use peyvand::stealth;
 use peyvand::transport_engine::TransportRegistry;
@@ -59,9 +57,9 @@ async fn e2e_bootstrap_ed25519_kb2_file_channel_and_ipv6_resolver() {
     ];
     let old_line = bootstrap::sign_ed25519(&seed, now - 600, &old_exits).unwrap();
     let new_line = bootstrap::sign_ed25519(&seed, now - 10, &new_exits).unwrap();
-    let forged = bootstrap::sign_ed25519(&pk, now, &vec!["tcp://6.6.6.6:443".into()]).unwrap();
+    let forged = bootstrap::sign_ed25519(&pk, now, &["tcp://6.6.6.6:443".into()]).unwrap();
 
-    let tmp = std::env::temp_dir().join(format!("peyvand-v26-boot-{}.txt", now));
+    let tmp = std::env::temp_dir().join(format!("peyvand-v26-boot-{now}.txt"));
     std::fs::write(&tmp, format!("noise\n{old_line}\n{forged}\n{new_line}\n")).unwrap();
     let chan = format!("file:{}", tmp.display());
     let bundle = bootstrap::discover(&pk, &[chan], 0).await.unwrap();
@@ -83,7 +81,13 @@ fn e2e_predict_transport_rank_lru_and_grafana_metrics_synergy() {
     let t0 = Instant::now();
     let all = [TKind::Udp, TKind::Sbsx, TKind::Wss, TKind::Tcp];
     ranker.record_at("exit1:443", TKind::Udp, true, Duration::from_millis(30), t0);
-    ranker.record_at("exit1:443", TKind::Sbsx, true, Duration::from_millis(45), t0);
+    ranker.record_at(
+        "exit1:443",
+        TKind::Sbsx,
+        true,
+        Duration::from_millis(45),
+        t0,
+    );
 
     // During prewarm window, predict survivor boost elevates sbsx over udp
     let ordered = ranker.order_at_with_boost("exit1:443", &all, t0, |k| {
@@ -137,7 +141,9 @@ fn e2e_intelligence_bandit_cusum_and_sbsx_hints_closed_loop() {
         bandit.record(NetworkMode::Critical, "tcp", false, 0.0, 100.0);
         bandit.record(NetworkMode::Critical, "wss", true, 220.0, 20.0);
     }
-    let chosen = bandit.select(NetworkMode::Critical, &["tcp", "wss", "sbsx"]).unwrap();
+    let chosen = bandit
+        .select(NetworkMode::Critical, &["tcp", "wss", "sbsx"])
+        .unwrap();
     assert_eq!(chosen, "sbsx");
 
     // Verify Cauchy RS-FEC multi-shard loss recovery
@@ -161,7 +167,9 @@ async fn e2e_sbsx_dual_carrier_loopback_transfer() {
     let a1 = s1.local_addr().unwrap();
     drop(s1);
 
-    let mut listener = SbsxCarrierListener::bind(&a1.to_string(), key.clone()).await.unwrap();
+    let mut listener = SbsxCarrierListener::bind(&a1.to_string(), key.clone())
+        .await
+        .unwrap();
     let srv = tokio::spawn(async move {
         let (mut st, _) = listener.accept().await.unwrap();
         let mut buf = vec![0u8; 8192];
@@ -171,8 +179,10 @@ async fn e2e_sbsx_dual_carrier_loopback_transfer() {
     });
 
     // Side-by-Side URI format using '+' separator
-    let dual_uri = format!("sbsx://{}+{}", a1, a1);
-    let mut cli = sbsx::connect(&dual_uri, &key, Duration::from_secs(5)).await.unwrap();
+    let dual_uri = format!("sbsx://{a1}+{a1}");
+    let mut cli = sbsx::connect(&dual_uri, &key, Duration::from_secs(5))
+        .await
+        .unwrap();
     let msg: Vec<u8> = (0..8192u32).map(|i| (i % 253) as u8).collect();
     cli.write_all(&msg).await.unwrap();
     let mut got = vec![0u8; 8192];

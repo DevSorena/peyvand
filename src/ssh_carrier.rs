@@ -69,8 +69,12 @@ impl SshCarrierSpec {
             _ => 443,
         };
 
-        let mut identity_file = std::env::var("PEYVAND_SSH_KEY").ok().filter(|s| !s.is_empty());
-        let mut known_hosts = std::env::var("PEYVAND_SSH_KNOWN_HOSTS").ok().filter(|s| !s.is_empty());
+        let mut identity_file = std::env::var("PEYVAND_SSH_KEY")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let mut known_hosts = std::env::var("PEYVAND_SSH_KNOWN_HOSTS")
+            .ok()
+            .filter(|s| !s.is_empty());
         let mut strict_host_key = false;
         let mut alive_interval_secs = 15u16;
         let mut alive_count_max = 3u16;
@@ -122,13 +126,20 @@ impl SshCarrierSpec {
 
     pub fn build_ssh_args(&self, local_port: u16) -> Vec<String> {
         let mut args = vec![
-            "-o".into(), "BatchMode=yes".into(),
-            "-o".into(), "ExitOnForwardFailure=yes".into(),
-            "-o".into(), "TCPKeepAlive=yes".into(),
-            "-o".into(), "Compression=no".into(),
-            "-o".into(), format!("ServerAliveInterval={}", self.alive_interval_secs),
-            "-o".into(), format!("ServerAliveCountMax={}", self.alive_count_max),
-            "-o".into(), "ConnectTimeout=10".into(),
+            "-o".into(),
+            "BatchMode=yes".into(),
+            "-o".into(),
+            "ExitOnForwardFailure=yes".into(),
+            "-o".into(),
+            "TCPKeepAlive=yes".into(),
+            "-o".into(),
+            "Compression=no".into(),
+            "-o".into(),
+            format!("ServerAliveInterval={}", self.alive_interval_secs),
+            "-o".into(),
+            format!("ServerAliveCountMax={}", self.alive_count_max),
+            "-o".into(),
+            "ConnectTimeout=10".into(),
         ];
         if self.strict_host_key {
             args.extend(["-o".into(), "StrictHostKeyChecking=yes".into()]);
@@ -145,7 +156,10 @@ impl SshCarrierSpec {
             "-p".into(),
             self.ssh_port.to_string(),
             "-L".into(),
-            format!("127.0.0.1:{local_port}:127.0.0.1:{}", self.remote_target_port),
+            format!(
+                "127.0.0.1:{local_port}:127.0.0.1:{}",
+                self.remote_target_port
+            ),
             "--".into(),
             format!("{}@{}", self.user, self.host.trim_matches(['[', ']'])),
             "while sleep 3600; do :; done".into(),
@@ -153,14 +167,24 @@ impl SshCarrierSpec {
         args
     }
 
-    pub fn build_reverse_ssh_args(&self, remote_bind_port: u16, local_target_port: u16) -> Vec<String> {
+    pub fn build_reverse_ssh_args(
+        &self,
+        remote_bind_port: u16,
+        local_target_port: u16,
+    ) -> Vec<String> {
         let mut args = vec![
-            "-o".into(), "BatchMode=yes".into(),
-            "-o".into(), "ExitOnForwardFailure=yes".into(),
-            "-o".into(), "TCPKeepAlive=yes".into(),
-            "-o".into(), "Compression=no".into(),
-            "-o".into(), format!("ServerAliveInterval={}", self.alive_interval_secs),
-            "-o".into(), format!("ServerAliveCountMax={}", self.alive_count_max),
+            "-o".into(),
+            "BatchMode=yes".into(),
+            "-o".into(),
+            "ExitOnForwardFailure=yes".into(),
+            "-o".into(),
+            "TCPKeepAlive=yes".into(),
+            "-o".into(),
+            "Compression=no".into(),
+            "-o".into(),
+            format!("ServerAliveInterval={}", self.alive_interval_secs),
+            "-o".into(),
+            format!("ServerAliveCountMax={}", self.alive_count_max),
         ];
         if let Some(id) = &self.identity_file {
             args.extend(["-i".into(), id.clone()]);
@@ -182,21 +206,26 @@ pub(crate) fn is_safe_ssh_user(u: &str) -> bool {
     !u.is_empty()
         && u.len() <= 64
         && !u.starts_with('-')
-        && u.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 pub(crate) fn is_safe_ssh_host(h: &str) -> bool {
     !h.is_empty()
         && h.len() <= 255
         && !h.starts_with('-')
-        && h.chars().all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
 }
 
 fn parse_host_port_v4_v6(s: &str, default_port: u16) -> Result<(String, u16)> {
     if let Some(rest) = s.strip_prefix('[') {
-        let (h, after) = rest.split_once(']').context("unclosed IPv6 bracket in ssh:// URI")?;
+        let (h, after) = rest
+            .split_once(']')
+            .context("unclosed IPv6 bracket in ssh:// URI")?;
         let port = if let Some(p) = after.strip_prefix(':') {
-            p.parse::<u16>().context("invalid port after IPv6 literal")?
+            p.parse::<u16>()
+                .context("invalid port after IPv6 literal")?
         } else {
             default_port
         };
@@ -204,7 +233,9 @@ fn parse_host_port_v4_v6(s: &str, default_port: u16) -> Result<(String, u16)> {
     }
     if let Some((h, p)) = s.rsplit_once(':') {
         if !h.contains(':') {
-            let port = p.parse::<u16>().with_context(|| format!("invalid ssh port '{p}'"))?;
+            let port = p
+                .parse::<u16>()
+                .with_context(|| format!("invalid ssh port '{p}'"))?;
             return Ok((h.to_string(), port));
         }
     }
@@ -248,7 +279,11 @@ fn ensure_ssh_leg(uri: &str, spec: &SshCarrierSpec) -> Result<u16> {
     stats::SSH_CARRIER_SESSIONS.fetch_add(1, Relaxed);
     map.insert(
         uri.to_string(),
-        ManagedSshTunnel { local_port, child, started: Instant::now() },
+        ManagedSshTunnel {
+            local_port,
+            child,
+            started: Instant::now(),
+        },
     );
     Ok(local_port)
 }
@@ -273,7 +308,9 @@ pub async fn connect_ssh(uri: &str, connect_timeout: Duration) -> Result<BoxRw> 
     }
     bail!(
         "ssh carrier {uri} local forward {target} not ready: {}",
-        last_err.map(|e| e.to_string()).unwrap_or_else(|| "timeout".into())
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "timeout".into())
     )
 }
 
@@ -310,7 +347,10 @@ mod tests {
 
     #[test]
     fn parse_ssh_uri_ipv4_ipv6_and_query() {
-        let s = SshCarrierSpec::parse("ssh://tunnel@203.0.113.5:2222/443?key=/root/.ssh/id_ed25519&strict=1").unwrap();
+        let s = SshCarrierSpec::parse(
+            "ssh://tunnel@203.0.113.5:2222/443?key=/root/.ssh/id_ed25519&strict=1",
+        )
+        .unwrap();
         assert_eq!(s.user, "tunnel");
         assert_eq!(s.host, "203.0.113.5");
         assert_eq!(s.ssh_port, 2222);
@@ -334,7 +374,9 @@ mod tests {
 
     #[test]
     fn option_injection_via_user_or_host_is_rejected() {
-        assert!(SshCarrierSpec::parse("ssh://-oProxyCommand=touch$IFS/tmp/x@203.0.113.5/443").is_err());
+        assert!(
+            SshCarrierSpec::parse("ssh://-oProxyCommand=touch$IFS/tmp/x@203.0.113.5/443").is_err()
+        );
         assert!(SshCarrierSpec::parse("ssh://-oProxyCommand=x@host").is_err());
         assert!(SshCarrierSpec::parse("ssh://root@-oProxyCommand=x/443").is_err());
         assert!(SshCarrierSpec::parse("ssh://root@host name/443").is_err());
@@ -345,7 +387,10 @@ mod tests {
     #[test]
     fn destination_follows_double_dash() {
         let s = SshCarrierSpec::parse("ssh://root@198.51.100.1/443").unwrap();
-        for args in [s.build_ssh_args(18443), s.build_reverse_ssh_args(9000, 8000)] {
+        for args in [
+            s.build_ssh_args(18443),
+            s.build_reverse_ssh_args(9000, 8000),
+        ] {
             let i = args.iter().position(|a| a == "--").expect("-- present");
             assert_eq!(args[i + 1], "root@198.51.100.1");
         }

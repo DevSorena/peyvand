@@ -13,8 +13,8 @@
 //! Everything persists atomically into `<state>.brain` (mode 0600, `## section` format).
 //! Without `init` nothing is persisted and every bonus is zero, preserving backward compatibility.
 
-use crate::cartographer;
 use crate::caravan::Directory;
+use crate::cartographer;
 use crate::censor::CensorRegime;
 use crate::fragpolicy;
 use crate::ladder::{self, Input, Ladder, Tier};
@@ -149,7 +149,15 @@ fn snapshot_text() -> String {
             b.flight.to_text(),
         )
     });
-    let (bu, th, bo, vg, cu) = with_brain(|b| (b.burn.to_text(), b.thrash.to_text(), b.brownout.to_text(), b.vanguard.to_text(), b.cusum.to_text()));
+    let (bu, th, bo, vg, cu) = with_brain(|b| {
+        (
+            b.burn.to_text(),
+            b.thrash.to_text(),
+            b.brownout.to_text(),
+            b.vanguard.to_text(),
+            b.cusum.to_text(),
+        )
+    });
     compose(&[
         ("mayfly", mayfly::export_text()),
         ("cartographer", cartographer::export_text()),
@@ -276,10 +284,25 @@ fn current_regime() -> CensorRegime {
     }
 }
 
-pub fn step_ladder(l: &mut Ladder, regime: CensorRegime, link_up: bool, now: u64) -> Option<String> {
-    let inp = Input { regime, link_up, goodput_kbps: None, loss: 0.0 };
+pub fn step_ladder(
+    l: &mut Ladder,
+    regime: CensorRegime,
+    link_up: bool,
+    now: u64,
+) -> Option<String> {
+    let inp = Input {
+        regime,
+        link_up,
+        goodput_kbps: None,
+        loss: 0.0,
+    };
     l.observe(inp, now).map(|t| {
-        format!("service tier {} -> {} ({})", t.from.as_str(), t.to.as_str(), t.to.title_fa())
+        format!(
+            "service tier {} -> {} ({})",
+            t.from.as_str(),
+            t.to.as_str(),
+            t.to.title_fa()
+        )
     })
 }
 
@@ -386,7 +409,11 @@ pub fn record_switch_outcome(
         b.flight.record(
             now,
             "bandit",
-            if handshake_ok { "observe_ok" } else { "observe_fail" },
+            if handshake_ok {
+                "observe_ok"
+            } else {
+                "observe_fail"
+            },
             &format!(
                 "carrier={carrier} surv={survival_ratio:.2} gp={goodput_norm:.2} rst={rst_killed}"
             ),
@@ -440,9 +467,14 @@ pub fn observe_zones(
     allowlist_edge: crate::world_oracle::ZoneState,
     international: crate::world_oracle::ZoneState,
     now: u64,
-) -> Option<(crate::world_oracle::WorldMode, crate::world_oracle::WorldMode)> {
+) -> Option<(
+    crate::world_oracle::WorldMode,
+    crate::world_oracle::WorldMode,
+)> {
     with_brain(|b| {
-        let res = b.world.observe_zones(domestic, allowlist_edge, international, now);
+        let res = b
+            .world
+            .observe_zones(domestic, allowlist_edge, international, now);
         if let Some((prev, next)) = res {
             b.flight.record(
                 now,
@@ -491,9 +523,13 @@ pub fn omega_tick(
             }
         }
 
-        let swarm_blackout = b.swarm.consensus_regime(now) == Some(CensorRegime::InternationalBlackout);
+        let swarm_blackout =
+            b.swarm.consensus_regime(now) == Some(CensorRegime::InternationalBlackout);
         let reentry_pct = b.world.sentinel.reentry_concurrency_pct(now);
-        if let Some(dm_msg) = b.deadman.evaluate(b.world.mode(), link_up, swarm_blackout, reentry_pct, now) {
+        if let Some(dm_msg) =
+            b.deadman
+                .evaluate(b.world.mode(), link_up, swarm_blackout, reentry_pct, now)
+        {
             b.flight.record(now, "deadman", "posture_change", &dm_msg);
             alerts.push(dm_msg);
         }
@@ -508,8 +544,12 @@ pub fn omega_tick(
             );
         }
 
-        if let Some(verdict) = b.arbitrator.verify_or_rollback(sample.goodput_kbps, sample.rst_per_min, now) {
-            b.flight.record(now, "arbitrator", "trial_verdict", &verdict);
+        if let Some(verdict) =
+            b.arbitrator
+                .verify_or_rollback(sample.goodput_kbps, sample.rst_per_min, now)
+        {
+            b.flight
+                .record(now, "arbitrator", "trial_verdict", &verdict);
             alerts.push(format!("arbitrator: {verdict}"));
             return true;
         }
@@ -571,7 +611,11 @@ pub fn burn_end(addr: &str, at: u64, burned: bool) -> Option<u64> {
     let (_, _, range) = probe_tuple(addr);
     with_brain(|b| {
         let burned = burned && !learning_frozen(b);
-        let cause = if burned { crate::burn_clock::EndCause::Burned } else { crate::burn_clock::EndCause::Graceful };
+        let cause = if burned {
+            crate::burn_clock::EndCause::Burned
+        } else {
+            crate::burn_clock::EndCause::Graceful
+        };
         let life = b.burn.session_ended(&range, at, cause);
         if let Some(l) = life {
             b.flight.record(
@@ -686,7 +730,12 @@ pub fn vanguard_tick(snap: &crate::regime_fsm::TelemetrySnapshot, now: u64) -> O
     msg
 }
 
-pub fn vanguard_outcome(carrier: &str, snap: &crate::regime_fsm::TelemetrySnapshot, reward: f64, now: u64) {
+pub fn vanguard_outcome(
+    carrier: &str,
+    snap: &crate::regime_fsm::TelemetrySnapshot,
+    reward: f64,
+    now: u64,
+) {
     with_brain(|b| {
         if !learning_frozen(b) {
             b.vanguard.observe_outcome(carrier, snap, reward, now);
@@ -840,7 +889,10 @@ fn render(sec: &HashMap<String, String>, now: u64) -> String {
     }
     if let Some(t) = sec.get("arbitrator") {
         let ar = crate::arbitrator::Arbitrator::from_text(t);
-        o.push_str(&format!("  {}\n", ar.status(crate::world_oracle::WorldMode::InternationalDirect, now)));
+        o.push_str(&format!(
+            "  {}\n",
+            ar.status(crate::world_oracle::WorldMode::InternationalDirect, now)
+        ));
     }
     if let Some(t) = sec.get("chrono") {
         let ch = crate::chrono_hop::ChronoHopper::from_text(t);
@@ -900,7 +952,9 @@ pub fn apex_status_text(state_path: Option<&str>) -> String {
         init(Some(sp));
     }
     let now = crate::util::now_unix();
-    let mut o = String::from("=== Peyvand v0.41.0 Mirage Wave + Vanguard + Sentinel + Adaptive Omega ===\n");
+    let mut o = String::from(
+        "=== Peyvand v0.41.0 Mirage Wave + Vanguard + Sentinel + Adaptive Omega ===\n",
+    );
     if let Some(sp) = state_path {
         let saved = status_from_file(sp);
         if !saved.is_empty() {
@@ -920,7 +974,10 @@ pub fn apex_status_text(state_path: Option<&str>) -> String {
         o.push_str(&format!("  {}\n", b.phantom.status()));
         o.push_str(&format!("  {}\n", b.ghost.status().trim_end()));
         o.push_str(&format!("  {}\n", b.mirage.status()));
-        o.push_str(&format!("  {}\n", b.siphon.status(now.saturating_mul(1000))));
+        o.push_str(&format!(
+            "  {}\n",
+            b.siphon.status(now.saturating_mul(1000))
+        ));
         o.push_str(&format!("  {}\n", b.decoy.status(now)));
         o.push_str(&format!("  {}\n", b.pulse.status()));
         o.push_str(&format!("  {}\n", b.dropbox.status()));
@@ -946,7 +1003,11 @@ mod tests {
 
     #[test]
     fn sections_roundtrip_including_empty_and_unterminated_bodies() {
-        let text = compose(&[("a", "x|1\ny|2\n".to_string()), ("b", String::new()), ("c", "z".to_string())]);
+        let text = compose(&[
+            ("a", "x|1\ny|2\n".to_string()),
+            ("b", String::new()),
+            ("c", "z".to_string()),
+        ]);
         let s = split_sections(&text);
         assert_eq!(s.get("a").map(|v| v.as_str()), Some("x|1\ny|2\n"));
         assert_eq!(s.get("b").map(|v| v.as_str()), Some(""));
@@ -957,10 +1018,22 @@ mod tests {
 
     #[test]
     fn probe_tuple_understands_common_exit_forms() {
-        assert_eq!(probe_tuple("sbsx://203.0.113.9:443"), ("sbsx".to_string(), 443, "203.0.0.0/16".to_string()));
-        assert_eq!(probe_tuple("wss://Edge.Example.com:8443/path?x=1"), ("wss".to_string(), 8443, "edge.example.com".to_string()));
-        assert_eq!(probe_tuple("198.51.100.7:4433"), ("tcp".to_string(), 4433, "198.51.0.0/16".to_string()));
-        assert_eq!(probe_tuple("udp://user@host.example"), ("udp".to_string(), 443, "host.example".to_string()));
+        assert_eq!(
+            probe_tuple("sbsx://203.0.113.9:443"),
+            ("sbsx".to_string(), 443, "203.0.0.0/16".to_string())
+        );
+        assert_eq!(
+            probe_tuple("wss://Edge.Example.com:8443/path?x=1"),
+            ("wss".to_string(), 8443, "edge.example.com".to_string())
+        );
+        assert_eq!(
+            probe_tuple("198.51.100.7:4433"),
+            ("tcp".to_string(), 4433, "198.51.0.0/16".to_string())
+        );
+        assert_eq!(
+            probe_tuple("udp://user@host.example"),
+            ("udp".to_string(), 443, "host.example".to_string())
+        );
         let (p, port, range) = probe_tuple("tcp://[2001:db8::1]:443");
         assert_eq!((p.as_str(), port), ("tcp", 443));
         assert_eq!(range, "2001_db8_/32");
@@ -971,7 +1044,12 @@ mod tests {
         let mut l = Ladder::new();
         assert!(step_ladder(&mut l, CensorRegime::Clean, true, 0).is_none());
         assert!(step_ladder(&mut l, CensorRegime::InternationalBlackout, true, 10).is_none());
-        let msg = step_ladder(&mut l, CensorRegime::InternationalBlackout, true, 10 + ladder::DEMOTE_TO_SLOW_SECS);
+        let msg = step_ladder(
+            &mut l,
+            CensorRegime::InternationalBlackout,
+            true,
+            10 + ladder::DEMOTE_TO_SLOW_SECS,
+        );
         assert!(msg.expect("tier change").contains("full -> slow"));
         assert!(step_ladder(&mut l, CensorRegime::InternationalBlackout, true, 200).is_none());
     }

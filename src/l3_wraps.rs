@@ -17,10 +17,23 @@ pub const DEFAULT_MTU_FILE: &str = "/var/lib/peyvand/gre_mtu";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GreWrapKind {
-    Direct { local_v4: Ipv4Addr, remote_v4: Ipv4Addr },
-    Wss { remote_host: String, port: u16, sni: String },
-    SixToFour { local_v4: Ipv4Addr, remote_v4: Ipv4Addr },
-    FourInSix { local_v6: Ipv6Addr, remote_v6: Ipv6Addr },
+    Direct {
+        local_v4: Ipv4Addr,
+        remote_v4: Ipv4Addr,
+    },
+    Wss {
+        remote_host: String,
+        port: u16,
+        sni: String,
+    },
+    SixToFour {
+        local_v4: Ipv4Addr,
+        remote_v4: Ipv4Addr,
+    },
+    FourInSix {
+        local_v6: Ipv6Addr,
+        remote_v6: Ipv6Addr,
+    },
 }
 
 impl GreWrapKind {
@@ -40,7 +53,10 @@ impl GreWrapKind {
         }
     }
 
-    pub fn six_to_four_inner_v6(local_v4: Ipv4Addr, remote_v4: Ipv4Addr) -> (&'static str, &'static str) {
+    pub fn six_to_four_inner_v6(
+        local_v4: Ipv4Addr,
+        remote_v4: Ipv4Addr,
+    ) -> (&'static str, &'static str) {
         if local_v4 <= remote_v4 {
             ("fd64:6873:0:1::1", "fd64:6873:0:1::2")
         } else {
@@ -61,87 +77,197 @@ impl GreWrapKind {
         let sit_if = format!("kh6-{}", &if_name[..if_name.len().min(10)]);
         let mut cmds: Vec<Vec<String>> = Vec::new();
 
-        cmds.push(vec!["ip".into(), "link".into(), "del".into(), if_name.into()]);
-        cmds.push(vec!["ip".into(), "link".into(), "del".into(), sit_if.clone()]);
+        cmds.push(vec![
+            "ip".into(),
+            "link".into(),
+            "del".into(),
+            if_name.into(),
+        ]);
+        cmds.push(vec![
+            "ip".into(),
+            "link".into(),
+            "del".into(),
+            sit_if.clone(),
+        ]);
 
         match self {
-            Self::Direct { local_v4, remote_v4 } => {
+            Self::Direct {
+                local_v4,
+                remote_v4,
+            } => {
                 cmds.push(vec![
-                    "ip".into(), "tunnel".into(), "add".into(), if_name.into(),
-                    "mode".into(), "gre".into(),
-                    "local".into(), local_v4.to_string(),
-                    "remote".into(), remote_v4.to_string(),
-                    "ttl".into(), "255".into(),
+                    "ip".into(),
+                    "tunnel".into(),
+                    "add".into(),
+                    if_name.into(),
+                    "mode".into(),
+                    "gre".into(),
+                    "local".into(),
+                    local_v4.to_string(),
+                    "remote".into(),
+                    remote_v4.to_string(),
+                    "ttl".into(),
+                    "255".into(),
                 ]);
                 cmds.push(vec![
-                    "iptables".into(), "-I".into(), "INPUT".into(), "-p".into(), "47".into(),
-                    "-s".into(), remote_v4.to_string(), "-j".into(), "ACCEPT".into(),
+                    "iptables".into(),
+                    "-I".into(),
+                    "INPUT".into(),
+                    "-p".into(),
+                    "47".into(),
+                    "-s".into(),
+                    remote_v4.to_string(),
+                    "-j".into(),
+                    "ACCEPT".into(),
                 ]);
             }
-            Self::SixToFour { local_v4, remote_v4 } => {
+            Self::SixToFour {
+                local_v4,
+                remote_v4,
+            } => {
                 let (v6_loc, v6_rem) = Self::six_to_four_inner_v6(*local_v4, *remote_v4);
                 cmds.push(vec![
-                    "ip".into(), "tunnel".into(), "add".into(), sit_if.clone(),
-                    "mode".into(), "sit".into(),
-                    "local".into(), local_v4.to_string(),
-                    "remote".into(), remote_v4.to_string(),
-                    "ttl".into(), "255".into(),
+                    "ip".into(),
+                    "tunnel".into(),
+                    "add".into(),
+                    sit_if.clone(),
+                    "mode".into(),
+                    "sit".into(),
+                    "local".into(),
+                    local_v4.to_string(),
+                    "remote".into(),
+                    remote_v4.to_string(),
+                    "ttl".into(),
+                    "255".into(),
                 ]);
                 cmds.push(vec![
-                    "ip".into(), "addr".into(), "add".into(),
-                    format!("{v6_loc}/64"), "dev".into(), sit_if.clone(),
-                ]);
-                cmds.push(vec!["ip".into(), "link".into(), "set".into(), sit_if.clone(), "up".into()]);
-                cmds.push(vec![
-                    "ip".into(), "-6".into(), "tunnel".into(), "add".into(), if_name.into(),
-                    "mode".into(), "ip6gre".into(),
-                    "local".into(), v6_loc.into(),
-                    "remote".into(), v6_rem.into(),
-                    "dev".into(), sit_if,
+                    "ip".into(),
+                    "addr".into(),
+                    "add".into(),
+                    format!("{v6_loc}/64"),
+                    "dev".into(),
+                    sit_if.clone(),
                 ]);
                 cmds.push(vec![
-                    "iptables".into(), "-I".into(), "INPUT".into(), "-p".into(), "41".into(),
-                    "-s".into(), remote_v4.to_string(), "-j".into(), "ACCEPT".into(),
+                    "ip".into(),
+                    "link".into(),
+                    "set".into(),
+                    sit_if.clone(),
+                    "up".into(),
+                ]);
+                cmds.push(vec![
+                    "ip".into(),
+                    "-6".into(),
+                    "tunnel".into(),
+                    "add".into(),
+                    if_name.into(),
+                    "mode".into(),
+                    "ip6gre".into(),
+                    "local".into(),
+                    v6_loc.into(),
+                    "remote".into(),
+                    v6_rem.into(),
+                    "dev".into(),
+                    sit_if,
+                ]);
+                cmds.push(vec![
+                    "iptables".into(),
+                    "-I".into(),
+                    "INPUT".into(),
+                    "-p".into(),
+                    "41".into(),
+                    "-s".into(),
+                    remote_v4.to_string(),
+                    "-j".into(),
+                    "ACCEPT".into(),
                 ]);
             }
-            Self::FourInSix { local_v6, remote_v6 } => {
+            Self::FourInSix {
+                local_v6,
+                remote_v6,
+            } => {
                 cmds.push(vec![
-                    "ip".into(), "-6".into(), "tunnel".into(), "add".into(), if_name.into(),
-                    "mode".into(), "ip6gre".into(),
-                    "local".into(), local_v6.to_string(),
-                    "remote".into(), remote_v6.to_string(),
+                    "ip".into(),
+                    "-6".into(),
+                    "tunnel".into(),
+                    "add".into(),
+                    if_name.into(),
+                    "mode".into(),
+                    "ip6gre".into(),
+                    "local".into(),
+                    local_v6.to_string(),
+                    "remote".into(),
+                    remote_v6.to_string(),
                 ]);
                 cmds.push(vec![
-                    "ip6tables".into(), "-I".into(), "INPUT".into(), "-p".into(), "47".into(),
-                    "-s".into(), remote_v6.to_string(), "-j".into(), "ACCEPT".into(),
+                    "ip6tables".into(),
+                    "-I".into(),
+                    "INPUT".into(),
+                    "-p".into(),
+                    "47".into(),
+                    "-s".into(),
+                    remote_v6.to_string(),
+                    "-j".into(),
+                    "ACCEPT".into(),
                 ]);
             }
             Self::Wss { .. } => {
                 cmds.push(vec![
-                    "ip".into(), "tuntap".into(), "add".into(), "dev".into(),
-                    if_name.into(), "mode".into(), "tun".into(),
+                    "ip".into(),
+                    "tuntap".into(),
+                    "add".into(),
+                    "dev".into(),
+                    if_name.into(),
+                    "mode".into(),
+                    "tun".into(),
                 ]);
             }
         }
 
         cmds.push(vec![
-            "ip".into(), "addr".into(), "replace".into(),
-            format!("{inner_local}/30"), "dev".into(), if_name.into(),
+            "ip".into(),
+            "addr".into(),
+            "replace".into(),
+            format!("{inner_local}/30"),
+            "dev".into(),
+            if_name.into(),
         ]);
         cmds.push(vec![
-            "ip".into(), "link".into(), "set".into(), if_name.into(),
-            "mtu".into(), mtu.to_string(), "up".into(),
+            "ip".into(),
+            "link".into(),
+            "set".into(),
+            if_name.into(),
+            "mtu".into(),
+            mtu.to_string(),
+            "up".into(),
         ]);
         cmds.push(vec![
-            "ip".into(), "route".into(), "replace".into(),
-            format!("{inner_remote}/32"), "dev".into(), if_name.into(),
-            "src".into(), inner_local.to_string(),
+            "ip".into(),
+            "route".into(),
+            "replace".into(),
+            format!("{inner_remote}/32"),
+            "dev".into(),
+            if_name.into(),
+            "src".into(),
+            inner_local.to_string(),
         ]);
         cmds.push(vec![
-            "iptables".into(), "-t".into(), "mangle".into(), "-A".into(), "FORWARD".into(),
-            "-o".into(), if_name.into(), "-p".into(), "tcp".into(),
-            "--tcp-flags".into(), "SYN,RST".into(), "SYN".into(),
-            "-j".into(), "TCPMSS".into(), "--set-mss".into(), mss.to_string(),
+            "iptables".into(),
+            "-t".into(),
+            "mangle".into(),
+            "-A".into(),
+            "FORWARD".into(),
+            "-o".into(),
+            if_name.into(),
+            "-p".into(),
+            "tcp".into(),
+            "--tcp-flags".into(),
+            "SYN,RST".into(),
+            "SYN".into(),
+            "-j".into(),
+            "TCPMSS".into(),
+            "--set-mss".into(),
+            mss.to_string(),
         ]);
         Ok(cmds)
     }
@@ -180,7 +306,10 @@ impl PathMtuKeeper {
             .and_then(|s| s.trim().parse::<u16>().ok())
             .filter(|&v| (MTU_MIN_SAFE..=1420).contains(&v))
             .unwrap_or(initial.clamp(MTU_MIN_SAFE, 1420));
-        Self { current: AtomicU16::new(loaded), state_file }
+        Self {
+            current: AtomicU16::new(loaded),
+            state_file,
+        }
     }
 
     pub fn current(&self) -> u16 {
@@ -283,7 +412,9 @@ pub struct CarrierAdvisor {
 
 impl CarrierAdvisor {
     pub fn new() -> Self {
-        Self { stats: Mutex::new(HashMap::new()) }
+        Self {
+            stats: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn record(&self, carrier: &str, state: &str, now_unix: u64) {
@@ -371,26 +502,53 @@ mod tests {
             remote_v4: Ipv4Addr::new(203, 0, 113, 2),
         };
         let cmds = wrap64
-            .render_apply_commands("gre-t1", Ipv4Addr::new(10, 11, 10, 1), Ipv4Addr::new(10, 11, 10, 2), 1380)
+            .render_apply_commands(
+                "gre-t1",
+                Ipv4Addr::new(10, 11, 10, 1),
+                Ipv4Addr::new(10, 11, 10, 2),
+                1380,
+            )
             .unwrap();
-        let flat = cmds.iter().map(|c| c.join(" ")).collect::<Vec<_>>().join("\n");
-        assert!(flat.contains("mode sit") && flat.contains("mode ip6gre") && flat.contains("-p 41") && flat.contains("--set-mss 1340"));
+        let flat = cmds
+            .iter()
+            .map(|c| c.join(" "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            flat.contains("mode sit")
+                && flat.contains("mode ip6gre")
+                && flat.contains("-p 41")
+                && flat.contains("--set-mss 1340")
+        );
 
         let wrap46 = GreWrapKind::FourInSix {
             local_v6: "2001:db8::1".parse().unwrap(),
             remote_v6: "2001:db8::2".parse().unwrap(),
         };
         let cmds46 = wrap46
-            .render_apply_commands("gre-t2", Ipv4Addr::new(10, 11, 10, 5), Ipv4Addr::new(10, 11, 10, 6), 1380)
+            .render_apply_commands(
+                "gre-t2",
+                Ipv4Addr::new(10, 11, 10, 5),
+                Ipv4Addr::new(10, 11, 10, 6),
+                1380,
+            )
             .unwrap();
-        let flat46 = cmds46.iter().map(|c| c.join(" ")).collect::<Vec<_>>().join("\n");
+        let flat46 = cmds46
+            .iter()
+            .map(|c| c.join(" "))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(flat46.contains("ip6tables -I INPUT -p 47"));
     }
 
     #[test]
     fn allocator_and_advisor_work() {
-        let (a, b) = GrePairAllocator::allocate_free(&[(Ipv4Addr::new(10, 11, 10, 0), 24)]).unwrap();
-        assert_eq!((a, b), (Ipv4Addr::new(10, 11, 11, 1), Ipv4Addr::new(10, 11, 11, 2)));
+        let (a, b) =
+            GrePairAllocator::allocate_free(&[(Ipv4Addr::new(10, 11, 10, 0), 24)]).unwrap();
+        assert_eq!(
+            (a, b),
+            (Ipv4Addr::new(10, 11, 11, 1), Ipv4Addr::new(10, 11, 11, 2))
+        );
 
         let adv = CarrierAdvisor::new();
         for i in 0..25 {

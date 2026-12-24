@@ -117,7 +117,9 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 pub fn b64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity((data.len() * 4).div_ceil(3));
     for ch in data.chunks(3) {
-        let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
+        let n = (ch[0] as u32) << 16
+            | (*ch.get(1).unwrap_or(&0) as u32) << 8
+            | *ch.get(2).unwrap_or(&0) as u32;
         out.push(B64[(n >> 18) as usize & 63] as char);
         out.push(B64[(n >> 12) as usize & 63] as char);
         if ch.len() > 1 {
@@ -190,7 +192,7 @@ pub fn dns_build_query(id: u16, qname: &str) -> Option<Vec<u8>> {
     m.extend_from_slice(&dns_encode_name(qname)?);
     m.extend_from_slice(&16u16.to_be_bytes()); // TXT
     m.extend_from_slice(&1u16.to_be_bytes()); // IN
-    // EDNS0 OPT: root name, type 41, udp size 1232, ext-rcode/version/flags 0, rdlen 0
+                                              // EDNS0 OPT: root name, type 41, udp size 1232, ext-rcode/version/flags 0, rdlen 0
     m.extend_from_slice(&[0, 0, 41, 0x04, 0xD0, 0, 0, 0, 0, 0, 0]);
     Some(m)
 }
@@ -245,7 +247,13 @@ pub fn dns_parse_query(buf: &[u8]) -> Option<DnsQuestion> {
     if pos > buf.len() {
         return None;
     }
-    Some(DnsQuestion { id, flags, qname: name, qtype, raw_question: buf[start..pos].to_vec() })
+    Some(DnsQuestion {
+        id,
+        flags,
+        qname: name,
+        qtype,
+        raw_question: buf[start..pos].to_vec(),
+    })
 }
 
 fn dns_header(id: u16, rd: bool, rcode: u8, an: u16) -> Vec<u8> {
@@ -396,7 +404,10 @@ pub struct BadsabaCodec {
 
 impl BadsabaCodec {
     pub fn from_secret(secret: &[u8]) -> Self {
-        Self { master: hmac(b"peyvand/badsaba/master/v1", &[secret]), seen: EpochReplayGuard::new(262_144) }
+        Self {
+            master: hmac(b"peyvand/badsaba/master/v1", &[secret]),
+            seen: EpochReplayGuard::new(262_144),
+        }
     }
 
     pub fn epoch_of(unix_secs: u64) -> u64 {
@@ -404,7 +415,10 @@ impl BadsabaCodec {
     }
 
     fn key(&self, dir: u8, epoch: u64) -> [u8; 32] {
-        hmac(&self.master, &[b"peyvand/badsaba/key/v1", &[dir], &epoch.to_be_bytes()])
+        hmac(
+            &self.master,
+            &[b"peyvand/badsaba/key/v1", &[dir], &epoch.to_be_bytes()],
+        )
     }
 
     fn xor(key: &[u8; 32], nonce: &[u8], buf: &mut [u8]) {
@@ -434,7 +448,13 @@ impl BadsabaCodec {
 
     /// `check_replay` is true for the server's view of queries (resolvers may duplicate a query;
     /// the nonce cache drops the copy). The client's view of answers is matched by DNS id instead.
-    pub fn open(&mut self, dir: u8, unix_secs: u64, wire: &[u8], check_replay: bool) -> Option<Vec<u8>> {
+    pub fn open(
+        &mut self,
+        dir: u8,
+        unix_secs: u64,
+        wire: &[u8],
+        check_replay: bool,
+    ) -> Option<Vec<u8>> {
         if wire.len() < NONCE_LEN + TAG_LEN {
             return None;
         }
@@ -552,7 +572,8 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
     if secret.is_empty() {
         bail!("badsaba:// requires a shared carrier secret (--camo-secret)");
     }
-    let (target, zone) = parse_badsaba_uri(addr).ok_or_else(|| anyhow::anyhow!("badsaba URI must be badsaba://HOST:PORT/zone.name"))?;
+    let (target, zone) = parse_badsaba_uri(addr)
+        .ok_or_else(|| anyhow::anyhow!("badsaba URI must be badsaba://HOST:PORT/zone.name"))?;
     let peer = tokio::net::lookup_host(&target)
         .await
         .with_context(|| format!("badsaba resolve {target}"))?
@@ -562,7 +583,14 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
     if up_cap < 16 {
         bail!("badsaba zone `{zone}` is too long to carry data");
     }
-    let sock = Arc::new(UdpSocket::bind(if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" }).await?);
+    let sock = Arc::new(
+        UdpSocket::bind(if peer.is_ipv6() {
+            "[::]:0"
+        } else {
+            "0.0.0.0:0"
+        })
+        .await?,
+    );
     let sid = u32::from_be_bytes(rand_bytes::<4>()).max(1);
     let (user, internal) = duplex(256 * 1024);
     let (mut app_r, mut app_w) = split(internal);
@@ -580,7 +608,9 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         let mut cwnd: f64 = 4.0;
         let max_cwnd: f64 = 24.0;
         let mut poll_gap = Duration::from_millis(60);
-        let mut last_query = Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now);
+        let mut last_query = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
         let mut last_rx = Instant::now();
         let mut app_buf = vec![0u8; up_cap];
         let mut app_eof = false;
@@ -751,7 +781,9 @@ impl BadsabaCarrierListener {
             let mut codec = BadsabaCodec::from_secret(&secret);
             let mut buf = vec![0u8; 2048];
             while let Ok((n, src)) = sock_loop.recv_from(&mut buf).await {
-                let Some(q) = dns_parse_query(&buf[..n]) else { continue };
+                let Some(q) = dns_parse_query(&buf[..n]) else {
+                    continue;
+                };
                 // Anything we can't authenticate looks like a normal authoritative NXDOMAIN.
                 let nx = |q: &DnsQuestion| dns_build_nxdomain(q);
                 let Some(data) = strip_zone(&q.qname, &zone) else {
@@ -766,7 +798,9 @@ impl BadsabaCarrierListener {
                     let _ = sock_loop.send_to(&nx(&q), src).await;
                     continue;
                 };
-                let Some(pkt) = UpPacket::decode(&plain) else { continue };
+                let Some(pkt) = UpPacket::decode(&plain) else {
+                    continue;
+                };
                 let sid = pkt.sid;
                 let existing = {
                     let g = sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -779,7 +813,8 @@ impl BadsabaCarrierListener {
                 {
                     let g = sessions.lock().unwrap_or_else(|e| e.into_inner());
                     if g.len() >= MAX_SESSIONS
-                        || g.values().filter(|(ip, _)| *ip == src.ip()).count() >= MAX_SESSIONS_PER_IP
+                        || g.values().filter(|(ip, _)| *ip == src.ip()).count()
+                            >= MAX_SESSIONS_PER_IP
                     {
                         continue;
                     }
@@ -839,7 +874,11 @@ fn spawn_server_session(
         let mut tick = interval(Duration::from_millis(40));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-        let reply = |sock: Arc<UdpSocket>, q: DnsQuestion, src: SocketAddr, dp: DownPacket, codec: &BadsabaCodec| {
+        let reply = |sock: Arc<UdpSocket>,
+                     q: DnsQuestion,
+                     src: SocketAddr,
+                     dp: DownPacket,
+                     codec: &BadsabaCodec| {
             let sealed = codec.seal(DIR_DOWN, now_unix(), &dp.encode());
             let msg = dns_build_txt_answer(&q, b64_encode(&sealed).as_bytes());
             async move {
@@ -921,7 +960,12 @@ fn spawn_server_session(
         }
         // tell the client we are done with whatever query is parked
         while let Some(pk) = parked.pop_front() {
-            let dp = DownPacket { flags: F_FIN, uack: (rx_next_useq & 0xFFFF) as u16, dseq: 0, payload: Vec::new() };
+            let dp = DownPacket {
+                flags: F_FIN,
+                uack: (rx_next_useq & 0xFFFF) as u16,
+                dseq: 0,
+                payload: Vec::new(),
+            };
             reply(sock.clone(), pk.q, pk.src, dp, &codec).await;
         }
         let _ = app_w.shutdown().await;
@@ -940,7 +984,11 @@ mod tests {
             let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
             let enc = b32_encode(&data);
             assert_eq!(b32_decode(&enc).unwrap(), data, "len {len}");
-            assert_eq!(b32_decode(&enc.to_ascii_uppercase()).unwrap(), data, "0x20 randomisation");
+            assert_eq!(
+                b32_decode(&enc.to_ascii_uppercase()).unwrap(),
+                data,
+                "0x20 randomisation"
+            );
         }
         assert_eq!(b32_encode(b"foobar"), "mzxw6ytboi");
         assert!(b32_decode("ab-c").is_none());
@@ -981,8 +1029,14 @@ mod tests {
         let back = strip_zone(&name.to_ascii_uppercase(), "T.Example.COM.").unwrap();
         assert_eq!(b32_decode(&back).unwrap(), data);
         assert!(strip_zone("other.example.org", zone).is_none());
-        assert!(strip_zone("t.example.com", zone).is_none(), "zone apex carries no data");
-        assert!(strip_zone("xt.example.com", zone).is_none(), "must match on a label boundary");
+        assert!(
+            strip_zone("t.example.com", zone).is_none(),
+            "zone apex carries no data"
+        );
+        assert!(
+            strip_zone("xt.example.com", zone).is_none(),
+            "must match on a label boundary"
+        );
     }
 
     #[test]
@@ -1015,13 +1069,25 @@ mod tests {
         let tx = BadsabaCodec::from_secret(b"s3cret");
         let mut rx = BadsabaCodec::from_secret(b"s3cret");
         let ts = 1_760_000_000u64;
-        let p = UpPacket { sid: 7, flags: F_DATA, useq: 3, dack: 1, payload: b"hello dns".to_vec() };
+        let p = UpPacket {
+            sid: 7,
+            flags: F_DATA,
+            useq: 3,
+            dack: 1,
+            payload: b"hello dns".to_vec(),
+        };
         let sealed = tx.seal(DIR_UP, ts, &p.encode());
         assert!(rx.open(DIR_DOWN, ts, &sealed, true).is_none());
         let plain = rx.open(DIR_UP, ts, &sealed, true).unwrap();
         assert_eq!(UpPacket::decode(&plain).unwrap(), p);
-        assert!(rx.open(DIR_UP, ts, &sealed, true).is_none(), "duplicated query must be dropped");
-        assert!(rx.open(DIR_UP, ts, &sealed, false).is_some(), "client side does not use the nonce cache");
+        assert!(
+            rx.open(DIR_UP, ts, &sealed, true).is_none(),
+            "duplicated query must be dropped"
+        );
+        assert!(
+            rx.open(DIR_UP, ts, &sealed, false).is_some(),
+            "client side does not use the nonce cache"
+        );
         let mut bad = sealed.clone();
         let mid = bad.len() / 2;
         bad[mid] ^= 1;
@@ -1029,8 +1095,15 @@ mod tests {
         let mut other = BadsabaCodec::from_secret(b"different");
         assert!(other.open(DIR_UP, ts, &sealed, false).is_none());
         let late = tx.seal(DIR_UP, ts, &p.encode());
-        assert!(rx.open(DIR_UP, ts + 3 * BADSABA_EPOCH_SECS, &late, false).is_none());
-        let d = DownPacket { flags: F_DATA, uack: 9, dseq: 4, payload: vec![1, 2, 3] };
+        assert!(rx
+            .open(DIR_UP, ts + 3 * BADSABA_EPOCH_SECS, &late, false)
+            .is_none());
+        let d = DownPacket {
+            flags: F_DATA,
+            uack: 9,
+            dseq: 4,
+            payload: vec![1, 2, 3],
+        };
         assert_eq!(DownPacket::decode(&d.encode()).unwrap(), d);
     }
 
@@ -1039,7 +1112,13 @@ mod tests {
         let tx = BadsabaCodec::from_secret(b"k");
         let zone = "t.example.com";
         let room = up_capacity(zone) - NONCE_LEN - TAG_LEN - UP_HDR;
-        let p = UpPacket { sid: 1, flags: F_DATA, useq: 1, dack: 1, payload: vec![0x5A; room] };
+        let p = UpPacket {
+            sid: 1,
+            flags: F_DATA,
+            useq: 1,
+            dack: 1,
+            payload: vec![0x5A; room],
+        };
         let (id, wire) = make_query(&tx, zone, &p).expect("must fit");
         let q = dns_parse_query(&wire).unwrap();
         assert_eq!(q.id, id);
@@ -1048,10 +1127,19 @@ mod tests {
         let raw = b32_decode(&strip_zone(&q.qname, zone).unwrap()).unwrap();
         let plain = rx.open(DIR_UP, now_unix(), &raw, true).unwrap();
         assert_eq!(UpPacket::decode(&plain).unwrap().payload.len(), room);
-        let down = DownPacket { flags: F_DATA, uack: 1, dseq: 1, payload: vec![0xC3; BADSABA_MAX_DOWN] };
+        let down = DownPacket {
+            flags: F_DATA,
+            uack: 1,
+            dseq: 1,
+            payload: vec![0xC3; BADSABA_MAX_DOWN],
+        };
         let sealed = tx.seal(DIR_DOWN, now_unix(), &down.encode());
         let ans = dns_build_txt_answer(&q, b64_encode(&sealed).as_bytes());
-        assert!(ans.len() < 1232, "answer {} must fit a 1232-byte EDNS payload", ans.len());
+        assert!(
+            ans.len() < 1232,
+            "answer {} must fit a 1232-byte EDNS payload",
+            ans.len()
+        );
     }
 
     #[test]
@@ -1060,7 +1148,10 @@ mod tests {
             parse_badsaba_uri("badsaba://1.2.3.4:53/t.example.com"),
             Some(("1.2.3.4:53".to_string(), "t.example.com".to_string()))
         );
-        assert_eq!(parse_badsaba_uri("badsaba://1.2.3.4:53/t.example.com."), Some(("1.2.3.4:53".into(), "t.example.com".into())));
+        assert_eq!(
+            parse_badsaba_uri("badsaba://1.2.3.4:53/t.example.com."),
+            Some(("1.2.3.4:53".into(), "t.example.com".into()))
+        );
         assert!(parse_badsaba_uri("badsaba://1.2.3.4:53").is_none());
         assert!(parse_badsaba_uri("badsaba://1.2.3.4:53/nodots").is_none());
         assert!(parse_badsaba_uri("badsaba:///t.example.com").is_none());

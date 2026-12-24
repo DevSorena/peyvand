@@ -26,11 +26,18 @@ pub struct ContextKey {
 
 impl ContextKey {
     pub fn new(regime: CensorRegime, hour_utc: u8, tier_code: u8) -> Self {
-        Self { regime_code: regime.code(), hour_block: (hour_utc % 24) / 4, tier_code }
+        Self {
+            regime_code: regime.code(),
+            hour_block: (hour_utc % 24) / 4,
+            tier_code,
+        }
     }
 
     pub fn label(self) -> String {
-        format!("r{}_b{}_t{}", self.regime_code, self.hour_block, self.tier_code)
+        format!(
+            "r{}_b{}_t{}",
+            self.regime_code, self.hour_block, self.tier_code
+        )
     }
 }
 
@@ -53,7 +60,13 @@ pub struct ArmStats {
 
 impl Default for ArmStats {
     fn default() -> Self {
-        Self { n: 0, mean: 0.5, m2: 0.04, greyhole_strikes: 0, last_ts: 0 }
+        Self {
+            n: 0,
+            mean: 0.5,
+            m2: 0.04,
+            greyhole_strikes: 0,
+            last_ts: 0,
+        }
     }
 }
 
@@ -69,8 +82,16 @@ impl ArmStats {
     pub fn observe(&mut self, out: SurvivalOutcome, now: u64) {
         let var_before = self.variance();
         // NaN would poison the arm mean forever (clamp passes NaN through).
-        let surv = if out.survival_ratio.is_finite() { out.survival_ratio.clamp(0.0, 1.0) } else { 0.0 };
-        let gp = if out.goodput_norm.is_finite() { out.goodput_norm.clamp(0.0, 1.0) } else { 0.0 };
+        let surv = if out.survival_ratio.is_finite() {
+            out.survival_ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gp = if out.goodput_norm.is_finite() {
+            out.goodput_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let base = if out.handshake_ok { surv * gp } else { 0.0 };
         let rst_pen = if out.rst_killed { 1.0 } else { 0.0 };
         let reward = (base - LAMBDA_VAR * var_before - MU_RST * rst_pen).clamp(0.0, 1.0);
@@ -97,11 +118,18 @@ impl ArmStats {
             return (self.mean, self.greyhole_strikes.min(5) as f64);
         }
         let f = 0.5f64.powf(age as f64 / REWARD_HALF_LIFE_SECS as f64);
-        (0.5 + (self.mean - 0.5) * f, self.greyhole_strikes.min(5) as f64 * f)
+        (
+            0.5 + (self.mean - 0.5) * f,
+            self.greyhole_strikes.min(5) as f64 * f,
+        )
     }
 
     pub fn fast_forget(&mut self, factor: f64) {
-        let f = if factor.is_finite() { factor.clamp(0.1, 0.9) } else { 0.5 };
+        let f = if factor.is_finite() {
+            factor.clamp(0.1, 0.9)
+        } else {
+            0.5
+        };
         if self.n == 0 {
             return;
         }
@@ -128,7 +156,9 @@ pub struct ContextualBandit {
 
 impl ContextualBandit {
     pub fn new() -> Self {
-        Self { arms: HashMap::new() }
+        Self {
+            arms: HashMap::new(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -164,9 +194,19 @@ impl ContextualBandit {
         }
     }
 
-    pub fn score_arm(&self, ctx: ContextKey, arm: &str, regime: CensorRegime, rand_u64: u64) -> f64 {
+    pub fn score_arm(
+        &self,
+        ctx: ContextKey,
+        arm: &str,
+        regime: CensorRegime,
+        rand_u64: u64,
+    ) -> f64 {
         // No clock: score the belief exactly as learned (previous behaviour).
-        let now = self.arms.get(&Self::key(ctx, arm)).map(|s| s.last_ts).unwrap_or(0);
+        let now = self
+            .arms
+            .get(&Self::key(ctx, arm))
+            .map(|s| s.last_ts)
+            .unwrap_or(0);
         self.score_arm_at(ctx, arm, regime, rand_u64, now)
     }
 
@@ -202,7 +242,9 @@ impl ContextualBandit {
         let mut best: Option<(&'a str, f64)> = None;
         let mut s = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         for &cand in candidates {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let sc = self.score_arm(ctx, cand, regime, s);
             if best.map_or(true, |(_, bs)| sc > bs) {
                 best = Some((cand, sc));
@@ -223,7 +265,9 @@ impl ContextualBandit {
         let mut best: Option<(&'a str, f64)> = None;
         let mut s = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         for &cand in candidates {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let sc = self.score_arm_at(ctx, cand, regime, s, now);
             if best.map_or(true, |(_, bs)| sc > bs) {
                 best = Some((cand, sc));
@@ -355,17 +399,34 @@ mod tests {
             b.observe(
                 ctx,
                 "trap_wss",
-                SurvivalOutcome { handshake_ok: true, survival_ratio: 0.1, goodput_norm: 0.05, rst_killed: true },
+                SurvivalOutcome {
+                    handshake_ok: true,
+                    survival_ratio: 0.1,
+                    goodput_norm: 0.05,
+                    rst_killed: true,
+                },
                 t,
             );
             b.observe(
                 ctx,
                 "good_masque",
-                SurvivalOutcome { handshake_ok: true, survival_ratio: 0.95, goodput_norm: 0.85, rst_killed: false },
+                SurvivalOutcome {
+                    handshake_ok: true,
+                    survival_ratio: 0.95,
+                    goodput_norm: 0.85,
+                    rst_killed: false,
+                },
                 t,
             );
         }
-        let chosen = b.select(ctx, &["trap_wss", "good_masque"], CensorRegime::TcpRstInjection, 12345).unwrap();
+        let chosen = b
+            .select(
+                ctx,
+                &["trap_wss", "good_masque"],
+                CensorRegime::TcpRstInjection,
+                12345,
+            )
+            .unwrap();
         assert_eq!(chosen, "good_masque");
         assert!(b.bonus_for("good_masque") > b.bonus_for("trap_wss"));
         let back = ContextualBandit::from_text(&b.to_text());
@@ -373,10 +434,20 @@ mod tests {
     }
 
     fn good() -> SurvivalOutcome {
-        SurvivalOutcome { handshake_ok: true, survival_ratio: 0.95, goodput_norm: 0.9, rst_killed: false }
+        SurvivalOutcome {
+            handshake_ok: true,
+            survival_ratio: 0.95,
+            goodput_norm: 0.9,
+            rst_killed: false,
+        }
     }
     fn bad() -> SurvivalOutcome {
-        SurvivalOutcome { handshake_ok: true, survival_ratio: 0.1, goodput_norm: 0.05, rst_killed: true }
+        SurvivalOutcome {
+            handshake_ok: true,
+            survival_ratio: 0.1,
+            goodput_norm: 0.05,
+            rst_killed: true,
+        }
     }
 
     #[test]
@@ -393,7 +464,12 @@ mod tests {
             b.observe(
                 ctx,
                 "fresh",
-                SurvivalOutcome { handshake_ok: true, survival_ratio: 0.8, goodput_norm: 0.7, rst_killed: false },
+                SurvivalOutcome {
+                    handshake_ok: true,
+                    survival_ratio: 0.8,
+                    goodput_norm: 0.7,
+                    rst_killed: false,
+                },
                 t1 + i,
             );
         }
@@ -401,7 +477,9 @@ mod tests {
         assert!(b.bonus_for("old_winner") > b.bonus_for("fresh"));
         // ...but aged to t1 its bonus has mostly evaporated.
         assert!(b.bonus_for_at("old_winner", t1) < b.bonus_for_at("fresh", t1));
-        let chosen = b.select_at(ctx, &["old_winner", "fresh"], CensorRegime::Clean, 7, t1).unwrap();
+        let chosen = b
+            .select_at(ctx, &["old_winner", "fresh"], CensorRegime::Clean, 7, t1)
+            .unwrap();
         assert_eq!(chosen, "fresh");
     }
 
@@ -414,8 +492,12 @@ mod tests {
             b.observe(ctx, "once_bad", bad(), t0 + i);
         }
         let fresh_score = b.score_arm_at(ctx, "once_bad", CensorRegime::Clean, 0, t0 + 8);
-        let aged_score = b.score_arm_at(ctx, "once_bad", CensorRegime::Clean, 0, t0 + 3 * 24 * 3600);
-        assert!(aged_score > fresh_score + 0.15, "aged {aged_score} vs fresh {fresh_score}");
+        let aged_score =
+            b.score_arm_at(ctx, "once_bad", CensorRegime::Clean, 0, t0 + 3 * 24 * 3600);
+        assert!(
+            aged_score > fresh_score + 0.15,
+            "aged {aged_score} vs fresh {fresh_score}"
+        );
         // Decay is monotonic in age and bounded by the neutral prior.
         let mid = b.score_arm_at(ctx, "once_bad", CensorRegime::Clean, 0, t0 + 12 * 3600);
         assert!(fresh_score < mid && mid < aged_score);
@@ -425,7 +507,17 @@ mod tests {
         let mut b = ContextualBandit::new();
         let clean = ContextKey::new(CensorRegime::Clean, 10, 0);
         let rst = ContextKey::new(CensorRegime::TcpRstInjection, 10, 0);
-        b.observe(clean, "wss", SurvivalOutcome { handshake_ok: true, survival_ratio: f64::NAN, goodput_norm: f64::INFINITY, rst_killed: false }, 100);
+        b.observe(
+            clean,
+            "wss",
+            SurvivalOutcome {
+                handshake_ok: true,
+                survival_ratio: f64::NAN,
+                goodput_norm: f64::INFINITY,
+                rst_killed: false,
+            },
+            100,
+        );
         assert!(b.bonus_for("wss").abs() <= 250);
         // wss is great in clean, terrible under RST; asking in RST context must
         // not be fooled by the clean history.

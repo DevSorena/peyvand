@@ -109,10 +109,18 @@ pub const DEFAULT_INTEL_CYCLE_SECS: u64 = 15 * 60;
 /// env). 0 = disabled; anything else is kept inside 1 min ..= 24 h so a typo
 /// cannot turn the cycle into a probe flood or effectively never.
 pub fn intel_cycle_secs_from_min(min: u64) -> u64 {
-    if min == 0 { 0 } else { min.clamp(1, 1440) * 60 }
+    if min == 0 {
+        0
+    } else {
+        min.clamp(1, 1440) * 60
+    }
 }
 pub fn intel_cycle_secs_clamped(secs: u64) -> u64 {
-    if secs == 0 { 0 } else { secs.clamp(60, 86_400) }
+    if secs == 0 {
+        0
+    } else {
+        secs.clamp(60, 86_400)
+    }
 }
 pub fn intel_cycle_due(last: u64, now: u64, interval_secs: u64) -> bool {
     interval_secs > 0 && now.saturating_sub(last) >= interval_secs
@@ -216,7 +224,19 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { down_min: 5, cooldown_min: 30, per_day: 6, path_test: true, quiet: None, allowed: vec![], tz_offset_min: 0, monitor_only: false, verify: VERIFY_WINDOW, tick: Duration::from_secs(10), intel_cycle_secs: DEFAULT_INTEL_CYCLE_SECS }
+        Limits {
+            down_min: 5,
+            cooldown_min: 30,
+            per_day: 6,
+            path_test: true,
+            quiet: None,
+            allowed: vec![],
+            tz_offset_min: 0,
+            monitor_only: false,
+            verify: VERIFY_WINDOW,
+            tick: Duration::from_secs(10),
+            intel_cycle_secs: DEFAULT_INTEL_CYCLE_SECS,
+        }
     }
 }
 
@@ -253,7 +273,9 @@ pub struct QualityDropDetector {
 }
 
 impl QualityDropDetector {
-    pub fn reset(&mut self) { *self = Self::default(); }
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
     /// Clear the drop state but keep the learned healthy baselines.
     /// Used after a same-Exit method switch (single foreign server):
     /// resetting fully would relearn the degraded numbers as the new
@@ -272,10 +294,14 @@ impl QualityDropDetector {
     /// True from the `Drop` event until recovery is confirmed. The monitor
     /// keeps acting on a latched drop (subject to its own dwell/retry gates)
     /// instead of losing the event if one tick could not switch.
-    pub fn is_latched(&self) -> bool { self.event_latched }
+    pub fn is_latched(&self) -> bool {
+        self.event_latched
+    }
     /// Confirmed drop of catastrophic grade: eligible for the fast switch
     /// (short cooldown instead of the voluntary dwell/retry gates).
-    pub fn is_severe_latched(&self) -> bool { self.event_latched && self.drop_severe }
+    pub fn is_severe_latched(&self) -> bool {
+        self.event_latched && self.drop_severe
+    }
     /// One catastrophic sample seen, confirmation still running: steer new
     /// dials away (short quarantine) but do not switch yet.
     pub fn suspect_severe(&self) -> bool {
@@ -297,7 +323,13 @@ pub struct QualitySample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QualityEvent { Healthy, Suspect, Drop, Recovering, Recovered }
+pub enum QualityEvent {
+    Healthy,
+    Suspect,
+    Drop,
+    Recovering,
+    Recovered,
+}
 
 pub const QUALITY_DROP_CONFIRMATIONS: u32 = 3;
 pub const QUALITY_RECOVERY_CONFIRMATIONS: u32 = 3;
@@ -330,8 +362,16 @@ pub const QUALITY_SEVERE_RTT_MARGIN_MS: f64 = 100.0;
 pub const QUALITY_SEVERE_GOODPUT_FACTOR: f64 = 0.15;
 
 impl QualityDropDetector {
-    pub fn new() -> Self { Self::default() }
-    fn finite(v: f64, fallback: f64) -> f64 { if v.is_finite() && v >= 0.0 { v } else { fallback } }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    fn finite(v: f64, fallback: f64) -> f64 {
+        if v.is_finite() && v >= 0.0 {
+            v
+        } else {
+            fallback
+        }
+    }
 
     pub fn observe(&mut self, s: QualitySample) -> QualityEvent {
         let rtt = Self::finite(s.rtt_ms, 2000.0);
@@ -357,10 +397,15 @@ impl QualityDropDetector {
         let baseline_rtt = self.baseline_rtt_ms.unwrap_or(rtt);
         let baseline_jitter = self.baseline_jitter_ms.unwrap_or(jitter);
         let baseline_goodput = self.baseline_goodput_kbps.unwrap_or(goodput);
-        let rtt_drop = rtt >= (baseline_rtt * QUALITY_DROP_RTT_FACTOR + QUALITY_DROP_RTT_MARGIN_MS).max(50.0);
-        let jitter_drop = jitter >= (baseline_jitter * QUALITY_DROP_JITTER_FACTOR + QUALITY_DROP_JITTER_MARGIN_MS).max(30.0);
+        let rtt_drop =
+            rtt >= (baseline_rtt * QUALITY_DROP_RTT_FACTOR + QUALITY_DROP_RTT_MARGIN_MS).max(50.0);
+        let jitter_drop = jitter
+            >= (baseline_jitter * QUALITY_DROP_JITTER_FACTOR + QUALITY_DROP_JITTER_MARGIN_MS)
+                .max(30.0);
         let loss_drop = loss >= QUALITY_DROP_LOSS_PCT;
-        let goodput_drop = baseline_goodput > 10.0 && s.streams_active > 0 && goodput < baseline_goodput * QUALITY_DROP_GOODPUT_FACTOR;
+        let goodput_drop = baseline_goodput > 10.0
+            && s.streams_active > 0
+            && goodput < baseline_goodput * QUALITY_DROP_GOODPUT_FACTOR;
         if s.frozen || loss_drop || rtt_drop || jitter_drop || goodput_drop {
             self.last_reason = if s.frozen {
                 "یخ‌زدگی بعد از handshake (داده رد نمی‌شود)"
@@ -381,7 +426,11 @@ impl QualityDropDetector {
                     && s.streams_active > 0
                     && goodput < baseline_goodput * QUALITY_SEVERE_GOODPUT_FACTOR);
             self.bad_streak = self.bad_streak.saturating_add(if severe { 2 } else { 1 });
-            self.severe_streak = if severe { self.severe_streak.saturating_add(1) } else { 0 };
+            self.severe_streak = if severe {
+                self.severe_streak.saturating_add(1)
+            } else {
+                0
+            };
             self.marginal_streak = 0;
             self.good_streak = 0;
             if self.event_latched && severe {
@@ -434,7 +483,11 @@ impl QualityDropDetector {
             if self.event_latched {
                 return QualityEvent::Recovering;
             }
-            return if self.bad_streak > 0 { QualityEvent::Suspect } else { QualityEvent::Healthy };
+            return if self.bad_streak > 0 {
+                QualityEvent::Suspect
+            } else {
+                QualityEvent::Healthy
+            };
         }
         self.bad_streak = 0;
         self.severe_streak = 0;
@@ -448,7 +501,11 @@ impl QualityDropDetector {
             // tunnel's keepalive trickle used to drag it toward zero until a
             // real collapse no longer looked like one.
             if goodput > 0.0 && s.streams_active > 0 {
-                let base = if baseline_goodput > 0.0 { baseline_goodput } else { goodput };
+                let base = if baseline_goodput > 0.0 {
+                    baseline_goodput
+                } else {
+                    goodput
+                };
                 self.baseline_goodput_kbps = Some(base * (1.0 - alpha) + goodput * alpha);
             }
         }
@@ -460,7 +517,11 @@ impl QualityDropDetector {
                 return QualityEvent::Recovered;
             }
         }
-        if self.event_latched { QualityEvent::Recovering } else { QualityEvent::Healthy }
+        if self.event_latched {
+            QualityEvent::Recovering
+        } else {
+            QualityEvent::Healthy
+        }
     }
 
     /// Current EWMA quality snapshot for event reporting (before/after numbers).
@@ -658,14 +719,20 @@ impl SurvivalDiagnosis {
 }
 
 pub fn diagnose_survival(results: &[(String, Option<Duration>)]) -> SurvivalDiagnosis {
-    let ok_all: Vec<&String> = results.iter().filter(|(_, r)| r.is_some()).map(|(a, _)| a).collect();
+    let ok_all: Vec<&String> = results
+        .iter()
+        .filter(|(_, r)| r.is_some())
+        .map(|(a, _)| a)
+        .collect();
     if ok_all.is_empty() {
         return SurvivalDiagnosis::TotalBlackout;
     }
     if ok_all.len() == results.len() {
         return SurvivalDiagnosis::AllReachable;
     }
-    let any_fast = ok_all.iter().any(|a| !is_dns_survival_carrier(carrier_of(a)));
+    let any_fast = ok_all
+        .iter()
+        .any(|a| !is_dns_survival_carrier(carrier_of(a)));
     if any_fast {
         SurvivalDiagnosis::Selective
     } else {
@@ -688,8 +755,16 @@ pub fn evaluate_canary(ok: bool, rtt_ms: f64, loss_pct: f64) -> CanaryVerdict {
     if !ok {
         return CanaryVerdict::Reject;
     }
-    let rtt = if rtt_ms.is_finite() && rtt_ms >= 0.0 { rtt_ms } else { 9_999.0 };
-    let loss = if loss_pct.is_finite() { loss_pct.clamp(0.0, 100.0) } else { 100.0 };
+    let rtt = if rtt_ms.is_finite() && rtt_ms >= 0.0 {
+        rtt_ms
+    } else {
+        9_999.0
+    };
+    let loss = if loss_pct.is_finite() {
+        loss_pct.clamp(0.0, 100.0)
+    } else {
+        100.0
+    };
     if rtt <= 1_800.0 && loss <= 35.0 {
         CanaryVerdict::Promote
     } else if rtt <= 3_500.0 && loss <= 65.0 {
@@ -752,7 +827,11 @@ impl State {
         if self.events.len() >= HISTORY_CAP {
             self.events.pop_front();
         }
-        self.events.push_back(Event { ts: now_unix(), kind: kind.into(), detail: esc(detail) });
+        self.events.push_back(Event {
+            ts: now_unix(),
+            kind: kind.into(),
+            detail: esc(detail),
+        });
     }
 
     /// Laplace-smoothed success rate of a carrier in the autopilot history (0.5 = nothing known).
@@ -799,7 +878,11 @@ impl State {
     /// Records the outcome of a forced carrier in the time-of-day table.
     pub fn record_block(&mut self, carrier: &str, ok: bool, hour: u8) {
         let key = Self::block_key(hour, carrier);
-        let table = if ok { &mut self.block_wins } else { &mut self.block_fails };
+        let table = if ok {
+            &mut self.block_wins
+        } else {
+            &mut self.block_fails
+        };
         let n = table.entry(key.clone()).or_insert(0);
         *n = n.saturating_add(1);
         let w = self.block_wins.get(&key).copied().unwrap_or(0);
@@ -829,7 +912,8 @@ impl State {
         };
         match self.ttr_ms.get(carrier) {
             Some(ms) => {
-                let learned = Duration::from_millis(ms.saturating_mul(3).min(MAX_VERIFY_SECS * 1000));
+                let learned =
+                    Duration::from_millis(ms.saturating_mul(3).min(MAX_VERIFY_SECS * 1000));
                 floor.max(learned)
             }
             None => floor,
@@ -839,16 +923,24 @@ impl State {
     /// Cold-start seeding from `peyvand pair-test` matrix output (`SEED|carrier|wins|fails|rtt_ms`).
     /// Only seeds carriers that have no live autopilot history yet.
     pub fn apply_pair_seed(&mut self, path: &str) -> usize {
-        let Ok(text) = std::fs::read_to_string(path) else { return 0 };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return 0;
+        };
         let mut applied = 0usize;
         for line in text.lines() {
             let p: Vec<&str> = line.trim().split('|').collect();
             if p.len() == 5 && p[0] == "SEED" {
                 let carrier = p[1];
-                if self.carrier_wins.contains_key(carrier) || self.carrier_fails.contains_key(carrier) {
+                if self.carrier_wins.contains_key(carrier)
+                    || self.carrier_fails.contains_key(carrier)
+                {
                     continue;
                 }
-                if let (Ok(w), Ok(f), Ok(rtt_ms)) = (p[2].parse::<u32>(), p[3].parse::<u32>(), p[4].parse::<u64>()) {
+                if let (Ok(w), Ok(f), Ok(rtt_ms)) = (
+                    p[2].parse::<u32>(),
+                    p[3].parse::<u32>(),
+                    p[4].parse::<u64>(),
+                ) {
                     if w > 0 {
                         self.carrier_wins.insert(carrier.to_string(), w.min(10));
                     }
@@ -856,7 +948,8 @@ impl State {
                         self.carrier_fails.insert(carrier.to_string(), f.min(10));
                     }
                     if rtt_ms > 0 {
-                        self.ttr_ms.insert(carrier.to_string(), rtt_ms.clamp(50, 60_000));
+                        self.ttr_ms
+                            .insert(carrier.to_string(), rtt_ms.clamp(50, 60_000));
                     }
                     applied += 1;
                 }
@@ -927,7 +1020,11 @@ impl State {
             return;
         }
         let key = (hour, carrier.to_string());
-        let table = if ok { &mut self.hourly_wins } else { &mut self.hourly_fails };
+        let table = if ok {
+            &mut self.hourly_wins
+        } else {
+            &mut self.hourly_fails
+        };
         let e = table.entry(key.clone()).or_insert(0);
         *e = e.saturating_add(1);
         // Memory decay: once an hour/carrier cell has plenty of evidence, halve
@@ -952,8 +1049,18 @@ impl State {
             (hour % 24, 1.0),
             ((hour + 1) % 24, 0.5),
         ] {
-            w += weight * self.hourly_wins.get(&(h, carrier.to_string())).copied().unwrap_or(0) as f64;
-            f += weight * self.hourly_fails.get(&(h, carrier.to_string())).copied().unwrap_or(0) as f64;
+            w += weight
+                * self
+                    .hourly_wins
+                    .get(&(h, carrier.to_string()))
+                    .copied()
+                    .unwrap_or(0) as f64;
+            f += weight
+                * self
+                    .hourly_fails
+                    .get(&(h, carrier.to_string()))
+                    .copied()
+                    .unwrap_or(0) as f64;
         }
         let evidence = ((w + f) / 6.0).min(1.0);
         if evidence <= 0.0 {
@@ -970,7 +1077,11 @@ impl State {
         if worst == 0 {
             return 0.0;
         }
-        let n = self.down_hours.get((hour % 24) as usize).copied().unwrap_or(0);
+        let n = self
+            .down_hours
+            .get((hour % 24) as usize)
+            .copied()
+            .unwrap_or(0);
         n as f64 / worst as f64
     }
 
@@ -995,7 +1106,8 @@ impl State {
 
     /// Drops penalties that have expired (they no longer change the order).
     pub fn prune_failed(&mut self, now: u64) {
-        self.failed.retain(|_, t| now.saturating_sub(*t) < PENALTY_SECS);
+        self.failed
+            .retain(|_, t| now.saturating_sub(*t) < PENALTY_SECS);
     }
 
     pub fn to_text(&self) -> String {
@@ -1076,7 +1188,11 @@ impl State {
             match p.as_slice() {
                 ["E", ts, k, d] => {
                     if let Ok(ts) = ts.parse() {
-                        st.events.push_back(Event { ts, kind: (*k).into(), detail: (*d).into() });
+                        st.events.push_back(Event {
+                            ts,
+                            kind: (*k).into(),
+                            detail: (*d).into(),
+                        });
                     }
                 }
                 ["R", ts] => {
@@ -1168,7 +1284,9 @@ impl State {
     }
 
     pub fn load(path: &str) -> State {
-        std::fs::read_to_string(path).map(|s| State::from_text(&s)).unwrap_or_default()
+        std::fs::read_to_string(path)
+            .map(|s| State::from_text(&s))
+            .unwrap_or_default()
     }
 
     pub fn save(&self, path: &str) {
@@ -1203,7 +1321,8 @@ pub fn effective_cooldown_min(base: u64, fail_streak: u32) -> u64 {
     if base >= MAX_COOLDOWN_MIN {
         return base;
     }
-    base.saturating_mul(backoff_factor(fail_streak)).min(MAX_COOLDOWN_MIN)
+    base.saturating_mul(backoff_factor(fail_streak))
+        .min(MAX_COOLDOWN_MIN)
 }
 
 /// 1, 2, 4, 8, 16 for 0..=4 (or more) failed runs in a row.
@@ -1226,9 +1345,13 @@ pub enum Diagnosis {
 impl Diagnosis {
     pub fn describe(self) -> &'static str {
         match self {
-            Diagnosis::TotalBlackout => "total blackout: every carrier is blocked, switching cannot help",
+            Diagnosis::TotalBlackout => {
+                "total blackout: every carrier is blocked, switching cannot help"
+            }
             Diagnosis::Selective => "selective block: some carriers still get through",
-            Diagnosis::AllReachable => "all carriers reachable but tunnel down: check the Exit process/session",
+            Diagnosis::AllReachable => {
+                "all carriers reachable but tunnel down: check the Exit process/session"
+            }
         }
     }
 }
@@ -1285,7 +1408,9 @@ pub fn learned_wait_min(base_min: u64, heals: &[u64]) -> u64 {
         return base_min;
     }
     short.sort_unstable();
-    let idx = ((short.len() * 9 + 9) / 10).saturating_sub(1).min(short.len() - 1);
+    let idx = ((short.len() * 9 + 9) / 10)
+        .saturating_sub(1)
+        .min(short.len() - 1);
     let p90 = short[idx];
     ((p90 * 3 / 2 + 59) / 60).clamp(1, base_min)
 }
@@ -1294,7 +1419,11 @@ pub fn learned_wait_min(base_min: u64, heals: &[u64]) -> u64 {
 /// windows several times in the last 24 hours (canary hits in the history) it polls faster so the
 /// next window is caught earlier.
 pub fn canary_interval_secs(st: &State, now: u64) -> u64 {
-    let hits = st.events.iter().filter(|e| e.kind == "canary" && now.saturating_sub(e.ts) <= 86_400).count();
+    let hits = st
+        .events
+        .iter()
+        .filter(|e| e.kind == "canary" && now.saturating_sub(e.ts) <= 86_400)
+        .count();
     match hits {
         0 => CANARY_EVERY_SECS,
         1..=2 => 45,
@@ -1329,25 +1458,40 @@ pub fn decide(l: &Limits, st: &State, now: u64, down_secs: u64, seen_up: bool) -
     let need_min = adaptive_down_min(l.down_min, st, local_hour(now, l.tz_offset_min));
     let need = need_min * 60;
     if down_secs < need {
-        return Verdict::Wait(format!("down for {} of {} minutes", down_secs / 60, need_min));
+        return Verdict::Wait(format!(
+            "down for {} of {} minutes",
+            down_secs / 60,
+            need_min
+        ));
     }
     if in_quiet(local_hour(now, l.tz_offset_min), l.quiet) {
         return Verdict::Wait("quiet hours".into());
     }
     let cooldown = effective_cooldown_min(l.cooldown_min, st.fail_streak);
-    let last_run = if st.bypass_cooldown { None } else { st.runs.iter().max() };
+    let last_run = if st.bypass_cooldown {
+        None
+    } else {
+        st.runs.iter().max()
+    };
     if let Some(last) = last_run {
         let next = last.saturating_add(cooldown.saturating_mul(60));
         if now < next {
             let mins = (next - now).div_ceil(60);
             return Verdict::Wait(if st.fail_streak > 0 {
-                format!("next run in {mins} minutes (backoff after {} failed runs)", st.fail_streak)
+                format!(
+                    "next run in {mins} minutes (backoff after {} failed runs)",
+                    st.fail_streak
+                )
             } else {
                 format!("next run in {mins} minutes")
             });
         }
     }
-    let in_day = st.runs.iter().filter(|&&t| now.saturating_sub(t) < 86400).count() as u32;
+    let in_day = st
+        .runs
+        .iter()
+        .filter(|&&t| now.saturating_sub(t) < 86400)
+        .count() as u32;
     if in_day >= l.per_day {
         return Verdict::Wait(format!("daily limit reached ({}/{})", in_day, l.per_day));
     }
@@ -1379,7 +1523,13 @@ pub fn regime_family_bonus(carrier: &str, regime: crate::censor::CensorRegime) -
         },
         R::SniTlsBlocking => match carrier {
             "tcp" | "wss" => -500,
-            _ if fam == "dgram" || fam == "entangled-rlnc" || fam == "asymmetric" || fam == "dns-covert" => 400,
+            _ if fam == "dgram"
+                || fam == "entangled-rlnc"
+                || fam == "asymmetric"
+                || fam == "dns-covert" =>
+            {
+                400
+            }
             "ws" | "ssh" => 250,
             _ => 0,
         },
@@ -1428,12 +1578,22 @@ pub fn prewarm_due(st: &State, hour: u8, quality_suspect: bool) -> bool {
 /// Ranking score of one candidate (higher = try earlier). Parts: live health + intelligence
 /// (selectable and up first), the autopilot's own win/fail rate, the rate in this time-of-day
 /// block, the tunnel bandit's reward for the carrier, and how fast it usually comes up.
-pub fn candidate_quality(l: &Limits, st: &State, now: u64, a: &str, snaps: &[crate::health::Snap]) -> i64 {
+pub fn candidate_quality(
+    l: &Limits,
+    st: &State,
+    now: u64,
+    a: &str,
+    snaps: &[crate::health::Snap],
+) -> i64 {
     let carrier = carrier_of(a);
     // Success rate (not raw win count): a carrier that keeps failing must not stay on top.
     let learned_bonus = ((st.carrier_rate(carrier) - 0.5) * 4800.0) as i64;
     // Carriers that historically came up faster after a switch get a small edge (0..300).
-    let ttr_bonus = st.ttr_ms.get(carrier).map(|ms| (45_000i64 - (*ms).min(45_000) as i64) / 150).unwrap_or(0);
+    let ttr_bonus = st
+        .ttr_ms
+        .get(carrier)
+        .map(|ms| (45_000i64 - (*ms).min(45_000) as i64) / 150)
+        .unwrap_or(0);
     // Same carrier, same time of day: censors often filter differently at night (-400..+400).
     let hour = local_hour(now, l.tz_offset_min);
     let block_bonus = ((st.block_rate(carrier, hour) - 0.5) * 800.0) as i64;
@@ -1471,21 +1631,50 @@ pub fn candidate_quality(l: &Limits, st: &State, now: u64, a: &str, snaps: &[cra
             }
         }
     }
-    let diversity_bonus = if failed_fam_exists && !my_fam_failed { 900 } else { 0 };
+    let diversity_bonus = if failed_fam_exists && !my_fam_failed {
+        900
+    } else {
+        0
+    };
     // Layered DNS survival gating: keep slow DNS (badsaba) strictly last in normal internet,
     // and strongly promote it as soon as a blackout / wartime condition is detected.
     let blackout_mode = st.fail_streak >= 1
         || stats::CENSOR_REGIME.load(Relaxed) == 1
         || crate::brain::with_vanguard(|v| v.is_blackout_frozen());
     let dns_tier_bonus = if is_dns_survival_carrier(carrier) {
-        if blackout_mode { 2_400 } else { -2_200 }
+        if blackout_mode {
+            2_400
+        } else {
+            -2_200
+        }
     } else {
         0
     };
-    let learned_bonus = learned_bonus + ttr_bonus + block_bonus + hint_bonus + spare_bonus + hourly_bonus + regime_bonus + diversity_bonus + brain_bonus + burn_bonus + vanguard_bonus + dns_tier_bonus;
+    let learned_bonus = learned_bonus
+        + ttr_bonus
+        + block_bonus
+        + hint_bonus
+        + spare_bonus
+        + hourly_bonus
+        + regime_bonus
+        + diversity_bonus
+        + brain_bonus
+        + burn_bonus
+        + vanguard_bonus
+        + dns_tier_bonus;
     if let Some(s) = snaps.iter().find(|s| s.addr == a) {
-        let intel = s.intel_score.filter(|v| v.is_finite()).unwrap_or(50.0).clamp(0.0, 100.0);
-        let sel_bonus = if s.selectable && s.up { 10_000 } else if s.up { 2_000 } else { 0 };
+        let intel = s
+            .intel_score
+            .filter(|v| v.is_finite())
+            .unwrap_or(50.0)
+            .clamp(0.0, 100.0);
+        let sel_bonus = if s.selectable && s.up {
+            10_000
+        } else if s.up {
+            2_000
+        } else {
+            0
+        };
         let intel_term = (intel * 100.0) as i64;
         let health_term = (10_000.0 - s.composite_score.min(9_999.0)) as i64;
         sel_bonus + intel_term + learned_bonus + health_term / 10
@@ -1496,10 +1685,22 @@ pub fn candidate_quality(l: &Limits, st: &State, now: u64, a: &str, snaps: &[cra
 
 /// Human-readable ranking, e.g. `udp 12300, tcp 9800`, written to the history so an operator can
 /// see why a carrier was tried first.
-pub fn explain_ranking(l: &Limits, st: &State, now: u64, ordered: &[String], snaps: &[crate::health::Snap]) -> String {
+pub fn explain_ranking(
+    l: &Limits,
+    st: &State,
+    now: u64,
+    ordered: &[String],
+    snaps: &[crate::health::Snap],
+) -> String {
     ordered
         .iter()
-        .map(|a| format!("{} {}", carrier_of(a), candidate_quality(l, st, now, a, snaps)))
+        .map(|a| {
+            format!(
+                "{} {}",
+                carrier_of(a),
+                candidate_quality(l, st, now, a, snaps)
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1524,7 +1725,11 @@ pub fn order_candidates_with_health(
         .filter(|a| l.allowed.is_empty() || l.allowed.iter().any(|c| c == carrier_of(a)))
         .cloned()
         .collect();
-    let penalised = |a: &String| st.failed.get(a).is_some_and(|t| now.saturating_sub(*t) < PENALTY_SECS);
+    let penalised = |a: &String| {
+        st.failed
+            .get(a)
+            .is_some_and(|t| now.saturating_sub(*t) < PENALTY_SECS)
+    };
 
     let quality = |a: &String| candidate_quality(l, st, now, a, snaps);
 
@@ -1535,7 +1740,11 @@ pub fn order_candidates_with_health(
 }
 
 /// Builds a staggered parallel shadow-race schedule across orthogonal transport families.
-pub fn plan_shadow_race(ordered_candidates: &[String], stagger_ms: u64, max_racers: usize) -> Vec<(String, Duration)> {
+pub fn plan_shadow_race(
+    ordered_candidates: &[String],
+    stagger_ms: u64,
+    max_racers: usize,
+) -> Vec<(String, Duration)> {
     let cap = max_racers.clamp(1, 8);
     let step = stagger_ms.clamp(50, 1_000);
     let mut seen_families = std::collections::HashSet::new();
@@ -1602,7 +1811,11 @@ pub fn learned_credit_ms(quality: i64) -> i64 {
 /// `candidate_quality` computed for the very same candidates. Here the cost of a carrier that
 /// answered is `rtt_ms - learned_credit_ms(quality)`, plus `PENALISED_COST_MS` when it failed
 /// recently; lowest cost first, blocked carriers dropped, ties keep their incoming order.
-pub fn rank_path_test_learned<Q, P>(results: Vec<(String, Option<Duration>)>, quality: Q, penalised: P) -> Vec<String>
+pub fn rank_path_test_learned<Q, P>(
+    results: Vec<(String, Option<Duration>)>,
+    quality: Q,
+    penalised: P,
+) -> Vec<String>
 where
     Q: Fn(&str) -> i64,
     P: Fn(&str) -> bool,
@@ -1718,13 +1931,17 @@ pub fn single_host(addrs: &[String]) -> bool {
 pub fn same_host_candidates(existing: &[String], current: &str) -> Vec<String> {
     // Opt-outs: PEYVAND_SINGLE_EXIT_EXPAND=0, or manager toggles
     // PEYVAND_CANDIDATE_METHODS=off / PEYVAND_METHOD_SWITCH=off.
-    let opted_out = ["PEYVAND_SINGLE_EXIT_EXPAND", "PEYVAND_CANDIDATE_METHODS", "PEYVAND_METHOD_SWITCH"]
-        .iter()
-        .any(|k| {
-            std::env::var(k)
-                .map(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
-                .unwrap_or(false)
-        });
+    let opted_out = [
+        "PEYVAND_SINGLE_EXIT_EXPAND",
+        "PEYVAND_CANDIDATE_METHODS",
+        "PEYVAND_METHOD_SWITCH",
+    ]
+    .iter()
+    .any(|k| {
+        std::env::var(k)
+            .map(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false"))
+            .unwrap_or(false)
+    });
     if opted_out {
         return Vec::new();
     }
@@ -1816,7 +2033,12 @@ pub struct HostDegrade {
 
 pub enum HostEvent {
     /// Quarantine this host; steer to `target` (best member elsewhere).
-    Quarantine { host: String, target: String, best_ms: f64, baseline_ms: f64 },
+    Quarantine {
+        host: String,
+        target: String,
+        best_ms: f64,
+        baseline_ms: f64,
+    },
     /// Host recovered; clear its quarantine.
     Recovered { host: String },
 }
@@ -1872,7 +2094,10 @@ impl HostDegrade {
         let mut by_host: std::collections::HashMap<String, Vec<&crate::health::Snap>> =
             std::collections::HashMap::new();
         for s in snap.iter().filter(|s| s.up && s.ewma_ms > 0.0) {
-            by_host.entry(host_of(&s.addr).to_string()).or_default().push(s);
+            by_host
+                .entry(host_of(&s.addr).to_string())
+                .or_default()
+                .push(s);
         }
         let mut hosts: std::collections::HashMap<String, (f64, String)> =
             std::collections::HashMap::new();
@@ -1948,7 +2173,8 @@ impl HostDegrade {
             {
                 continue;
             }
-            let candidate = best >= base + 200.0 && best >= base * 1.7 && other_best <= best - 150.0;
+            let candidate =
+                best >= base + 200.0 && best >= base * 1.7 && other_best <= best - 150.0;
             if !candidate {
                 if best < base + 150.0 {
                     self.streak.insert(host.clone(), 0);
@@ -2047,7 +2273,12 @@ where
         rank_path_test_learned(
             res,
             |a: &str| candidate_quality(l, st_ro, now, a, &health_snaps),
-            |a: &str| st_ro.failed.get(a).is_some_and(|t| now.saturating_sub(*t) < PENALTY_SECS),
+            |a: &str| {
+                st_ro
+                    .failed
+                    .get(a)
+                    .is_some_and(|t| now.saturating_sub(*t) < PENALTY_SECS)
+            },
         )
     };
     // Prefer a different Exit host: another carrier on the same degraded
@@ -2118,7 +2349,11 @@ pub fn format_autopilot_telegram(kind: &str, msg: &str) -> Option<String> {
     let (icon, title_fa, should_send) = match kind {
         "down" => ("🚨", "قطعی تونل شناسایی شد", true),
         "switched" => ("🔄", "جابجایی خودکار تونل انجام شد", true),
-        "voluntary" => ("⚡", "جابجایی پیشگیرانه (کاهش سرعت / Brownout / Rotate)", true),
+        "voluntary" => (
+            "⚡",
+            "جابجایی پیشگیرانه (کاهش سرعت / Brownout / Rotate)",
+            true,
+        ),
         "flapped" => ("⚠️", "ناپایداری و جریمه کریر (Flapping)", true),
         "failed" => ("❌", "تلاش جابجایی ناموفق بود (برگشت به مسیر قبلی)", true),
         "canary" => ("📡", "مسیر دوباره باز شد (Canary)", true),
@@ -2179,9 +2414,12 @@ mod peyvand_gost_telegram_tests {
         .unwrap();
         assert!(switched.contains("peyvand-gost-relay-tls"));
         assert!(switched.contains("old -> peyvand-gost-relay-tls"));
-        let frp = format_autopilot_telegram("switched", "frp-stealth-tls old -> frp-stealth-tls").unwrap();
+        let frp = format_autopilot_telegram("switched", "frp-stealth-tls old -> frp-stealth-tls")
+            .unwrap();
         assert!(frp.contains("frp-stealth-tls"));
-        let recovered = format_autopilot_telegram("recovered", "peyvand-gost-relay-quic route recovered").unwrap();
+        let recovered =
+            format_autopilot_telegram("recovered", "peyvand-gost-relay-quic route recovered")
+                .unwrap();
         assert!(recovered.contains("peyvand-gost-relay-quic"));
         let error = format_autopilot_telegram("failed", "frp-quic error").unwrap();
         assert!(error.contains("frp-quic"));
@@ -2198,15 +2436,21 @@ mod peyvand_gost_telegram_tests {
 pub fn apply_self_healing_reset(exits: &Arc<Exits>, st: &mut State, _now: u64, reason: &str) {
     st.failed.clear();
     st.fail_streak = 0;
-    st.spare.retain(|_, t| _now.saturating_sub(*t) <= SPARE_FRESH_SECS);
+    st.spare
+        .retain(|_, t| _now.saturating_sub(*t) <= SPARE_FRESH_SECS);
     st.bypass_cooldown = true;
     exits.force(None);
     crate::transport_engine::TransportRegistry::global().force_reselect(std::time::Instant::now());
     st.push("self_heal", reason);
 }
 
-pub async fn run<F, Fut>(exits: Arc<Exits>, l: Limits, state_path: Option<String>, alerts: Option<Arc<Alerts>>, probe: F)
-where
+pub async fn run<F, Fut>(
+    exits: Arc<Exits>,
+    l: Limits,
+    state_path: Option<String>,
+    alerts: Option<Arc<Alerts>>,
+    probe: F,
+) where
     F: Fn(String) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = anyhow::Result<Duration>> + Send + 'static,
 {
@@ -2264,7 +2508,8 @@ where
             a.send_event(&ev);
         }
     };
-    let (mut down_since, mut seen_up, mut was_down, mut last_traffic) = (None::<Instant>, false, false, traffic_total());
+    let (mut down_since, mut seen_up, mut was_down, mut last_traffic) =
+        (None::<Instant>, false, false, traffic_total());
     let mut last_wait = String::new();
     let mut next_canary_at = 0u64;
     let spare_enabled = std::env::var("PEYVAND_AUTOPILOT_SPARE")
@@ -2278,7 +2523,9 @@ where
     let mut timed_addr: Option<String> = None;
     let mut pending_end: Option<(String, u64)> = None;
     // v0.39 opt-ins that move a tunnel which is still up (both off by default).
-    let brownout_act = std::env::var("PEYVAND_AUTOPILOT_BROWNOUT").map(|v| v.eq_ignore_ascii_case("act")).unwrap_or(false);
+    let brownout_act = std::env::var("PEYVAND_AUTOPILOT_BROWNOUT")
+        .map(|v| v.eq_ignore_ascii_case("act"))
+        .unwrap_or(false);
     let rotate_enabled = std::env::var("PEYVAND_AUTOPILOT_ROTATE")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
@@ -2306,9 +2553,16 @@ where
         eprintln!("[autopilot] monitor only: alerts on down/up, no carrier switching");
     } else {
         eprintln!(
-        "[autopilot] on: down>{}m cooldown {}m max {}/day path-test={} carriers={:?}",
-        l.down_min, l.cooldown_min, l.per_day, l.path_test,
-        if l.allowed.is_empty() { vec!["all".to_string()] } else { l.allowed.clone() }
+            "[autopilot] on: down>{}m cooldown {}m max {}/day path-test={} carriers={:?}",
+            l.down_min,
+            l.cooldown_min,
+            l.per_day,
+            l.path_test,
+            if l.allowed.is_empty() {
+                vec!["all".to_string()]
+            } else {
+                l.allowed.clone()
+            }
         );
     }
     loop {
@@ -2319,14 +2573,23 @@ where
         if !l.monitor_only {
             for ev in host_degrade.observe(&snap, now_unix()) {
                 match ev {
-                    HostEvent::Quarantine { host, target, best_ms, baseline_ms } => {
+                    HostEvent::Quarantine {
+                        host,
+                        target,
+                        best_ms,
+                        baseline_ms,
+                    } => {
                         for s in snap.iter().filter(|s| host_of(&s.addr) == host) {
                             exits.mark_degraded(
                                 &s.addr,
                                 Duration::from_secs(DEGRADED_QUARANTINE_SECS),
                             );
                         }
-                        if exits.forced().as_deref().is_some_and(|f| host_of(f) == host) {
+                        if exits
+                            .forced()
+                            .as_deref()
+                            .is_some_and(|f| host_of(f) == host)
+                        {
                             exits.force(None);
                         }
                         exits.set_preferred(Some(target.clone()));
@@ -2339,7 +2602,9 @@ where
                         for s in snap.iter().filter(|s| host_of(&s.addr) == host) {
                             exits.clear_degraded(&s.addr);
                         }
-                        eprintln!("[autopilot] host-degrade: exit {host} recovered, quarantine cleared");
+                        eprintln!(
+                            "[autopilot] host-degrade: exit {host} recovered, quarantine cleared"
+                        );
                     }
                 }
             }
@@ -2383,9 +2648,13 @@ where
         // Global byte counters can move on a different exit; only a fresh successful link
         // on the active/forced carrier may suppress outage handling.
         let forced = exits.forced();
-        let active_addr = forced.filter(|a| snap.iter().any(|s| &s.addr == a))
+        let active_addr = forced
+            .filter(|a| snap.iter().any(|s| &s.addr == a))
             .or_else(|| snap.iter().find(|s| s.up).map(|s| s.addr.clone()));
-        let active_up = active_addr.as_deref().map(|a| exits.fresh_up(a)).unwrap_or(false);
+        let active_up = active_addr
+            .as_deref()
+            .map(|a| exits.fresh_up(a))
+            .unwrap_or(false);
         let up = active_up || (active_addr.is_none() && moving);
         let tick_now = now_unix();
         for m in crate::brain::tick(tick_now, up) {
@@ -2408,7 +2677,13 @@ where
         // never observe anything in production, so its regime was whatever was
         // persisted and its carrier nudges were based on a stale world.)
         {
-            let ratio = |pm: i64| if pm < 0 { 1.0 } else { (pm as f64 / 1000.0).clamp(0.0, 1.0) };
+            let ratio = |pm: i64| {
+                if pm < 0 {
+                    1.0
+                } else {
+                    (pm as f64 / 1000.0).clamp(0.0, 1.0)
+                }
+            };
             let udp_ratio = ratio(stats::RANK_OK_PM_UDP.load(Relaxed))
                 .min(ratio(stats::RANK_OK_PM_SBSX.load(Relaxed)));
             let tcp_ratio = ratio(stats::RANK_OK_PM_TCP.load(Relaxed))
@@ -2455,18 +2730,41 @@ where
         }
         if up {
             // Hot spares: while all is well, find out which carriers would answer right now.
-            if (spare_enabled || prewarm_due(&st, local_hour(tick_now, l.tz_offset_min), quality_drop.is_latched())) && !quality_drop.is_severe_latched() && !l.monitor_only && now_unix() >= next_spare_at && crate::brain::emission_allow(now_unix()) && (crate::pool::idle_mode() == crate::pool::IdleMode::Active || quality_drop.is_latched()) {
-                next_spare_at = now_unix() + jittered_secs(SPARE_CHECK_SECS, crate::util::rand_bytes::<1>()[0]);
+            if (spare_enabled
+                || prewarm_due(
+                    &st,
+                    local_hour(tick_now, l.tz_offset_min),
+                    quality_drop.is_latched(),
+                ))
+                && !quality_drop.is_severe_latched()
+                && !l.monitor_only
+                && now_unix() >= next_spare_at
+                && crate::brain::emission_allow(now_unix())
+                && (crate::pool::idle_mode() == crate::pool::IdleMode::Active
+                    || quality_drop.is_latched())
+            {
+                next_spare_at =
+                    now_unix() + jittered_secs(SPARE_CHECK_SECS, crate::util::rand_bytes::<1>()[0]);
                 let mut hs = Vec::new();
                 for a in all_addrs.clone() {
                     let (p, a2) = (probe.clone(), a.clone());
-                    hs.push((a, tokio::spawn(async move { tokio::time::timeout(Duration::from_secs(10), p(a2)).await })));
+                    hs.push((
+                        a,
+                        tokio::spawn(async move {
+                            tokio::time::timeout(Duration::from_secs(10), p(a2)).await
+                        }),
+                    ));
                 }
                 for (a, h) in hs {
                     if let Ok(Ok(Ok(d))) = h.await {
                         let c = carrier_of(&a);
                         crate::brain::observe_probe(&a, true);
-                        crate::intelligence::record_global_carrier_outcome(c, true, d.as_secs_f64() * 1000.0, 0.0);
+                        crate::intelligence::record_global_carrier_outcome(
+                            c,
+                            true,
+                            d.as_secs_f64() * 1000.0,
+                            0.0,
+                        );
                         st.spare.insert(a, now_unix());
                     } else {
                         let c = carrier_of(&a);
@@ -2558,7 +2856,11 @@ where
                         for s in snap.iter().filter(|s| host_of(&s.addr) == cur_host) {
                             exits.mark_degraded(&s.addr, Duration::from_secs(quarantine));
                         }
-                        if exits.forced().as_deref().is_some_and(|f| host_of(f) == cur_host) {
+                        if exits
+                            .forced()
+                            .as_deref()
+                            .is_some_and(|f| host_of(f) == cur_host)
+                        {
                             exits.force(None);
                         }
                         exits.set_preferred(Some(target_addr.clone()));
@@ -2604,7 +2906,10 @@ where
                 {
                     expand_candidates(
                         &all_addrs,
-                        cur_addr.as_deref().or_else(|| all_addrs.first().map(|a| a.as_str())).unwrap_or(""),
+                        cur_addr
+                            .as_deref()
+                            .or_else(|| all_addrs.first().map(|a| a.as_str()))
+                            .unwrap_or(""),
                     )
                 } else {
                     all_addrs.clone()
@@ -2613,10 +2918,13 @@ where
                 for a in cycle_addrs.clone() {
                     let (p, a2) = (probe.clone(), a.clone());
                     let jit = crate::util::rand_range(0, 250) as u64;
-                    hs.push((a, tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(jit)).await;
-                        tokio::time::timeout(Duration::from_secs(10), p(a2)).await
-                    })));
+                    hs.push((
+                        a,
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(jit)).await;
+                            tokio::time::timeout(Duration::from_secs(10), p(a2)).await
+                        }),
+                    ));
                 }
                 let mut verified: Vec<(String, Duration)> = Vec::new();
                 for (a, h) in hs {
@@ -2624,7 +2932,12 @@ where
                     match h.await {
                         Ok(Ok(Ok(d))) => {
                             crate::brain::observe_probe(&a, true);
-                            crate::intelligence::record_global_carrier_outcome(c, true, d.as_secs_f64() * 1000.0, 0.0);
+                            crate::intelligence::record_global_carrier_outcome(
+                                c,
+                                true,
+                                d.as_secs_f64() * 1000.0,
+                                0.0,
+                            );
                             if let Some(kind) = carrier_kind(c) {
                                 crate::transport_rank::record(&a, kind, true, d);
                             }
@@ -2633,7 +2946,9 @@ where
                         }
                         _ => {
                             crate::brain::observe_probe(&a, false);
-                            crate::intelligence::record_global_carrier_outcome(c, false, 999.0, 100.0);
+                            crate::intelligence::record_global_carrier_outcome(
+                                c, false, 999.0, 100.0,
+                            );
                             if let Some(kind) = carrier_kind(c) {
                                 crate::transport_rank::record(&a, kind, false, Duration::ZERO);
                             }
@@ -2644,12 +2959,20 @@ where
                 for (a, _) in &verified {
                     exits.ensure_member(a);
                 }
-                let ranked_addrs = order_candidates_with_health(&l, &st, tick_now, &cycle_addrs, &health_snaps)
-                    .into_iter()
-                    .filter(|a| verified.iter().any(|(v, _)| v == a))
-                    .collect::<Vec<_>>();
-                let ranked_carriers: Vec<String> = ranked_addrs.iter().map(|a| carrier_of(a).to_string()).collect();
-                let current_carrier = cur_addr.as_deref().map(carrier_of).unwrap_or("tcp").to_string();
+                let ranked_addrs =
+                    order_candidates_with_health(&l, &st, tick_now, &cycle_addrs, &health_snaps)
+                        .into_iter()
+                        .filter(|a| verified.iter().any(|(v, _)| v == a))
+                        .collect::<Vec<_>>();
+                let ranked_carriers: Vec<String> = ranked_addrs
+                    .iter()
+                    .map(|a| carrier_of(a).to_string())
+                    .collect();
+                let current_carrier = cur_addr
+                    .as_deref()
+                    .map(carrier_of)
+                    .unwrap_or("tcp")
+                    .to_string();
                 let hour_now = local_hour(tick_now, l.tz_offset_min);
                 let decision = decide_cycle(
                     &ranked_carriers,
@@ -2657,8 +2980,11 @@ where
                     quality_drop.is_latched(),
                     prewarm_due(&st, hour_now, false),
                 );
-                if let CycleDecision::PrepareFailover { best, .. } | CycleDecision::SwitchRecommended { best, .. } = &decision {
-                    if let Some(addr) = ranked_addrs.iter().find(|a| carrier_of(a) == best.as_str()) {
+                if let CycleDecision::PrepareFailover { best, .. }
+                | CycleDecision::SwitchRecommended { best, .. } = &decision
+                {
+                    if let Some(addr) = ranked_addrs.iter().find(|a| carrier_of(a) == best.as_str())
+                    {
                         exits.set_preferred(Some(addr.clone()));
                     }
                 }
@@ -2666,7 +2992,11 @@ where
                     "سنجش: {}/{} مسیر پاسخ دادند | رتبه کریرها: {}\n{}\n{}",
                     verified.len(),
                     cycle_addrs.len(),
-                    if ranked_carriers.is_empty() { "—".to_string() } else { ranked_carriers.join(" > ") },
+                    if ranked_carriers.is_empty() {
+                        "—".to_string()
+                    } else {
+                        ranked_carriers.join(" > ")
+                    },
                     decision.describe_fa(&current_carrier),
                     quality_drop.snapshot().format_fa("کیفیت فعلی"),
                 );
@@ -2675,18 +3005,28 @@ where
                 if decision.is_important() || cycle_count % 4 == 0 {
                     say_event(
                         crate::alerts::TunnelEvent::intel_cycle(&detail),
-                        &format!("intel_cycle #{cycle_count}: {}", decision.describe_fa(&current_carrier)),
+                        &format!(
+                            "intel_cycle #{cycle_count}: {}",
+                            decision.describe_fa(&current_carrier)
+                        ),
                     );
                 } else {
-                    eprintln!("[autopilot] intel_cycle #{cycle_count}: {}", decision.describe_fa(&current_carrier));
+                    eprintln!(
+                        "[autopilot] intel_cycle #{cycle_count}: {}",
+                        decision.describe_fa(&current_carrier)
+                    );
                 }
             }
             // v0.39 voluntary failover while the tunnel still works: a strangled tunnel (opt-in
             // `PEYVAND_AUTOPILOT_BROWNOUT=act`) or a session at its learned burn age (opt-in
             // `PEYVAND_AUTOPILOT_ROTATE=on`). Never in the tick the tunnel just recovered.
             if !was_down && !l.monitor_only {
-                let strangled = brownout_act && crate::brain::brownout_strangled_secs(tick_now) >= BROWNOUT_ACT_SECS;
-                let rotate = rotate_enabled && timed_addr.as_deref().is_some_and(|a| crate::brain::burn_should_rotate(a, tick_now));
+                let strangled = brownout_act
+                    && crate::brain::brownout_strangled_secs(tick_now) >= BROWNOUT_ACT_SECS;
+                let rotate = rotate_enabled
+                    && timed_addr
+                        .as_deref()
+                        .is_some_and(|a| crate::brain::burn_should_rotate(a, tick_now));
                 // Confirmed catastrophic drop: fast lane (60 s cooldown +
                 // hourly budget only). Marginal/brownout/rotate keep the
                 // 10-minute dwell and 15-minute retry anti-flap gates.
@@ -2718,7 +3058,13 @@ where
                         cur_addr.clone()
                     };
                     if let Some(cur) = switch_from {
-                        let why = if quality_drop_detected { "quality-drop" } else if strangled { "brownout" } else { "burn-clock" };
+                        let why = if quality_drop_detected {
+                            "quality-drop"
+                        } else if strangled {
+                            "brownout"
+                        } else {
+                            "burn-clock"
+                        };
                         let before_q = quality_drop.snapshot();
                         let why_fa = if quality_drop_detected {
                             quality_drop.last_reason
@@ -2727,7 +3073,11 @@ where
                         } else {
                             "چرخش پیشگیرانه قبل از سوختن مسیر (burn-clock)"
                         };
-                        match voluntary_switch(&exits, &l, &mut st, &probe, &all_addrs, &cur, tick_now).await {
+                        match voluntary_switch(
+                            &exits, &l, &mut st, &probe, &all_addrs, &cur, tick_now,
+                        )
+                        .await
+                        {
                             Ok(new_addr) => {
                                 if strangled || quality_drop_detected {
                                     st.failed.insert(cur.clone(), tick_now);
@@ -2759,7 +3109,11 @@ where
                                     }
                                 }
                                 last_switch = Some((new_addr.clone(), now_unix()));
-                                let m = format!("{why}: moved {} -> {}", carrier_of(&cur), carrier_of(&new_addr));
+                                let m = format!(
+                                    "{why}: moved {} -> {}",
+                                    carrier_of(&cur),
+                                    carrier_of(&new_addr)
+                                );
                                 st.push("voluntary", &m);
                                 save(&st);
                                 say_event(
@@ -2768,7 +3122,12 @@ where
                                         carrier_of(&new_addr),
                                         why_fa,
                                         Some(before_q),
-                                        Some(crate::alerts::QualitySnap::new(rtt_ms, loss_pct, active_jitter_ms, goodput_kbps)),
+                                        Some(crate::alerts::QualitySnap::new(
+                                            rtt_ms,
+                                            loss_pct,
+                                            active_jitter_ms,
+                                            goodput_kbps,
+                                        )),
                                     ),
                                     &format!("voluntary: {m}"),
                                 );
@@ -2788,20 +3147,30 @@ where
             // without penalizing badsaba (it saved the tunnel during blackout).
             if !was_down && !l.monitor_only && tick_now >= next_dns_upgrade_at {
                 if let Some(cur) = cur_addr.as_deref() {
-                    if is_dns_survival_carrier(carrier_of(cur)) && crate::brain::emission_allow(tick_now) {
-                        next_dns_upgrade_at = tick_now + jittered_secs(DNS_UPGRADE_CHECK_SECS, crate::util::rand_bytes::<1>()[0]);
-                        let fast_addrs: Vec<String> = order_candidates_with_health(&l, &st, tick_now, &all_addrs, &snap)
-                            .into_iter()
-                            .filter(|a| !is_dns_survival_carrier(carrier_of(a)))
-                            .collect();
+                    if is_dns_survival_carrier(carrier_of(cur))
+                        && crate::brain::emission_allow(tick_now)
+                    {
+                        next_dns_upgrade_at = tick_now
+                            + jittered_secs(
+                                DNS_UPGRADE_CHECK_SECS,
+                                crate::util::rand_bytes::<1>()[0],
+                            );
+                        let fast_addrs: Vec<String> =
+                            order_candidates_with_health(&l, &st, tick_now, &all_addrs, &snap)
+                                .into_iter()
+                                .filter(|a| !is_dns_survival_carrier(carrier_of(a)))
+                                .collect();
                         let mut hs = Vec::new();
                         for a in fast_addrs {
                             let (p, a2) = (probe.clone(), a.clone());
                             let jit = crate::util::rand_range(0, 250) as u64;
-                            hs.push((a, tokio::spawn(async move {
-                                tokio::time::sleep(Duration::from_millis(jit)).await;
-                                tokio::time::timeout(Duration::from_secs(10), p(a2)).await
-                            })));
+                            hs.push((
+                                a,
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(jit)).await;
+                                    tokio::time::timeout(Duration::from_secs(10), p(a2)).await
+                                }),
+                            ));
                         }
                         let mut promoted: Option<(String, Duration)> = None;
                         for (a, h) in hs {
@@ -2832,7 +3201,12 @@ where
                                     ok_fast = true;
                                     break;
                                 }
-                                if let Ok(Ok(d)) = tokio::time::timeout(Duration::from_secs(10), probe(best_fast.clone())).await {
+                                if let Ok(Ok(d)) = tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    probe(best_fast.clone()),
+                                )
+                                .await
+                                {
                                     exits.ok(&best_fast, d);
                                 }
                             }
@@ -2844,7 +3218,12 @@ where
                                 st.failed.remove(&best_fast);
                                 dns_upgrade_hits.clear();
                                 last_switch = Some((best_fast.clone(), t_up));
-                                let msg = format!("internet restored: upgraded from {} -> {} ({})", carrier_of(cur), c_fast, best_fast);
+                                let msg = format!(
+                                    "internet restored: upgraded from {} -> {} ({})",
+                                    carrier_of(cur),
+                                    c_fast,
+                                    best_fast
+                                );
                                 st.push("dns_upgrade", &msg);
                                 save(&st);
                                 say_event(
@@ -2853,7 +3232,12 @@ where
                                         c_fast,
                                         "اینترنت برگشت؛ خروج از بقای DNS به مسیر سریع",
                                         None,
-                                        Some(crate::alerts::QualitySnap::new(rtt_ms, loss_pct, active_jitter_ms, goodput_kbps)),
+                                        Some(crate::alerts::QualitySnap::new(
+                                            rtt_ms,
+                                            loss_pct,
+                                            active_jitter_ms,
+                                            goodput_kbps,
+                                        )),
                                     ),
                                     &format!("dns_upgrade: {msg}"),
                                 );
@@ -2877,7 +3261,10 @@ where
                 save(&st);
                 let mut ev = crate::alerts::TunnelEvent::recovered(
                     down_secs,
-                    &format!("تانل دوباره برقرار شد (کریر فعلی: {})", cur_addr.as_deref().map(carrier_of).unwrap_or("?")),
+                    &format!(
+                        "تانل دوباره برقرار شد (کریر فعلی: {})",
+                        cur_addr.as_deref().map(carrier_of).unwrap_or("?")
+                    ),
                 );
                 ev.after = Some(quality_drop.snapshot());
                 say_event(ev, "recovered: tunnel is up again");
@@ -2916,7 +3303,10 @@ where
                     if let Some(m) = crate::brain::thrash_failure(c, t_now) {
                         say("thrash", &m);
                     }
-                    let m = format!("{c} dropped again {}s after the switch; penalised", t_now.saturating_sub(at));
+                    let m = format!(
+                        "{c} dropped again {}s after the switch; penalised",
+                        t_now.saturating_sub(at)
+                    );
                     st.push("flapped", &m);
                     say("flapped", &m);
                 }
@@ -2943,18 +3333,34 @@ where
                     last_wait = bucket;
                 }
                 // Canary: during a cooldown, keep checking whether anything answers again.
-                if !l.monitor_only && why.starts_with("next run in") && now >= next_canary_at && crate::brain::emission_allow(now) {
-                    next_canary_at = now + jittered_secs(canary_interval_at(&l, &st, now), crate::util::rand_bytes::<1>()[0]);
+                if !l.monitor_only
+                    && why.starts_with("next run in")
+                    && now >= next_canary_at
+                    && crate::brain::emission_allow(now)
+                {
+                    next_canary_at = now
+                        + jittered_secs(
+                            canary_interval_at(&l, &st, now),
+                            crate::util::rand_bytes::<1>()[0],
+                        );
                     let mut hs = Vec::new();
                     // Single Exit: canary also checks generated methods,
                     // so a method that still answers ends the cooldown.
                     let canary_addrs = expand_candidates(
                         &all_addrs,
-                        last_known_addr.as_deref().or_else(|| all_addrs.first().map(|a| a.as_str())).unwrap_or(""),
+                        last_known_addr
+                            .as_deref()
+                            .or_else(|| all_addrs.first().map(|a| a.as_str()))
+                            .unwrap_or(""),
                     );
                     for a in canary_addrs {
                         let (p, a2) = (probe.clone(), a.clone());
-                        hs.push((a, tokio::spawn(async move { tokio::time::timeout(Duration::from_secs(10), p(a2)).await })));
+                        hs.push((
+                            a,
+                            tokio::spawn(async move {
+                                tokio::time::timeout(Duration::from_secs(10), p(a2)).await
+                            }),
+                        ));
                     }
                     let mut alive: Option<String> = None;
                     for (a, h) in hs {
@@ -2995,10 +3401,16 @@ where
                 // configured method is not the end of the road.
                 let run_addrs = expand_candidates(
                     &all_addrs,
-                    last_known_addr.as_deref().or_else(|| all_addrs.first().map(|a| a.as_str())).unwrap_or(""),
+                    last_known_addr
+                        .as_deref()
+                        .or_else(|| all_addrs.first().map(|a| a.as_str()))
+                        .unwrap_or(""),
                 );
                 let cands = order_candidates_with_health(&l, &st, now, &run_addrs, &health_snaps);
-                st.push("ranking", &explain_ranking(&l, &st, now, &cands, &health_snaps));
+                st.push(
+                    "ranking",
+                    &explain_ranking(&l, &st, now, &cands, &health_snaps),
+                );
                 st.runs.push(now);
                 st.runs.retain(|&r| now.saturating_sub(r) < 86400 * 2);
                 if cands.is_empty() {
@@ -3013,7 +3425,11 @@ where
                     let mut hs = Vec::new();
                     for a in cands.clone() {
                         let (p, a2) = (probe.clone(), a.clone());
-                        let p_timeout = if is_dns_survival_carrier(carrier_of(&a)) { 15 } else { 10 };
+                        let p_timeout = if is_dns_survival_carrier(carrier_of(&a)) {
+                            15
+                        } else {
+                            10
+                        };
                         // 0..250 ms apart: probes toward every Exit must not leave in one burst
                         let jit = crate::util::rand_range(0, 250) as u64;
                         hs.push((
@@ -3053,7 +3469,10 @@ where
                             now,
                             "all carriers reachable but session stuck; cleared sticky penalties; reconnecting best carrier",
                         );
-                        say("self_heal", "all carriers reachable but session stuck; reconnecting best carrier");
+                        say(
+                            "self_heal",
+                            "all carriers reachable but session stuck; reconnecting best carrier",
+                        );
                         diag_all_reachable = true;
                     }
                     if surv_diag == SurvivalDiagnosis::DnsSurvivalOnly {
@@ -3070,7 +3489,11 @@ where
                     if diag == Diagnosis::Selective {
                         for (a, r) in res.iter() {
                             let c = carrier_of(a);
-                            let m = if r.is_some() { crate::brain::thrash_success(c, now) } else { crate::brain::thrash_failure(c, now) };
+                            let m = if r.is_some() {
+                                crate::brain::thrash_success(c, now)
+                            } else {
+                                crate::brain::thrash_failure(c, now)
+                            };
                             if let Some(m) = m {
                                 st.push("thrash", &m);
                             }
@@ -3081,7 +3504,11 @@ where
                     let ranked = rank_path_test_learned(
                         res,
                         |a: &str| candidate_quality(&l, &st, now, a, &health_snaps),
-                        |a: &str| st.failed.get(a).is_some_and(|t| now.saturating_sub(*t) < PENALTY_SECS),
+                        |a: &str| {
+                            st.failed
+                                .get(a)
+                                .is_some_and(|t| now.saturating_sub(*t) < PENALTY_SECS)
+                        },
                     );
                     if let Some(winner) = ranked.first() {
                         let failover = ranked.get(1).map(|a| carrier_of(a)).unwrap_or("—");
@@ -3091,7 +3518,10 @@ where
                                 failover,
                                 &format!("نتیجه تست مسیرها: {}", detail.join("، ")),
                             ),
-                            &format!("path_test: winner={} failover={failover}", carrier_of(winner)),
+                            &format!(
+                                "path_test: winner={} failover={failover}",
+                                carrier_of(winner)
+                            ),
                         );
                     }
                     if ranked.is_empty() {
@@ -3122,14 +3552,18 @@ where
                 let run_deadline = Instant::now() + Duration::from_secs(RUN_DEADLINE_SECS);
                 for a in order.into_iter().take(MAX_TRIES_PER_RUN) {
                     if Instant::now() >= run_deadline {
-                        st.push("run_timeout", "autopilot run deadline reached before all candidates");
+                        st.push(
+                            "run_timeout",
+                            "autopilot run deadline reached before all candidates",
+                        );
                         break;
                     }
                     exits.ensure_member(&a);
                     let prev = exits.forced();
                     exits.force(Some(a.clone()));
                     let try_started = Instant::now();
-                    let deadline = (try_started + st.verify_for(l.verify, carrier_of(&a))).min(run_deadline);
+                    let deadline =
+                        (try_started + st.verify_for(l.verify, carrier_of(&a))).min(run_deadline);
                     let mut connected = false;
                     while Instant::now() < deadline {
                         tokio::time::sleep(l.tick.min(Duration::from_secs(1))).await;
@@ -3138,7 +3572,9 @@ where
                             break;
                         }
                         // the dialers only retry after their backoff; nudge a real attempt
-                        if let Ok(Ok(d)) = tokio::time::timeout(Duration::from_secs(10), probe(a.clone())).await {
+                        if let Ok(Ok(d)) =
+                            tokio::time::timeout(Duration::from_secs(10), probe(a.clone())).await
+                        {
                             exits.ok(&a, d);
                         }
                     }
@@ -3180,16 +3616,27 @@ where
                             ),
                             &format!("switched: tunnel moved to carrier {c} ({a})"),
                         );
-                                down_quality = None;
+                        down_quality = None;
                         done = true;
                         break;
                     }
                     exits.force(prev);
                     st.failed.insert(a.clone(), now_unix());
                     st.record_fail(carrier_of(&a));
-                    st.record_block(carrier_of(&a), false, local_hour(now_unix(), l.tz_offset_min));
+                    st.record_block(
+                        carrier_of(&a),
+                        false,
+                        local_hour(now_unix(), l.tz_offset_min),
+                    );
                     st.record_hourly_fail(local_hour(now_unix(), l.tz_offset_min), carrier_of(&a));
-                    crate::brain::record_switch_outcome(carrier_of(&a), false, 0.0, 0.0, false, now_unix());
+                    crate::brain::record_switch_outcome(
+                        carrier_of(&a),
+                        false,
+                        0.0,
+                        0.0,
+                        false,
+                        now_unix(),
+                    );
                     let t_fl = now_unix();
                     if let Some(m) = crate::brain::thrash_failure(carrier_of(&a), t_fl) {
                         st.push("thrash", &m);
@@ -3204,7 +3651,10 @@ where
                 }
                 if !done {
                     st.bump_streak();
-                    let m = format!("tried {}: did not connect, previous choice restored", tried.join(", "));
+                    let m = format!(
+                        "tried {}: did not connect, previous choice restored",
+                        tried.join(", ")
+                    );
                     st.push("failed", &m);
                     save(&st);
                     say("failed", &m);
@@ -3223,7 +3673,13 @@ pub fn status_text(path: &str) -> String {
         return format!("autopilot: no history in {path}\n");
     }
     let now = now_unix();
-    let mut o = format!("autopilot history ({path}), newest last; runs in last 24h: {}\n", st.runs.iter().filter(|&&t| now.saturating_sub(t) < 86400).count());
+    let mut o = format!(
+        "autopilot history ({path}), newest last; runs in last 24h: {}\n",
+        st.runs
+            .iter()
+            .filter(|&&t| now.saturating_sub(t) < 86400)
+            .count()
+    );
     for e in &st.events {
         o.push_str(&format!("  {}  {:<10} {}\n", e.ts, e.kind, e.detail));
     }
@@ -3235,16 +3691,26 @@ pub fn status_text(path: &str) -> String {
             MAX_COOLDOWN_MIN
         ));
     }
-    let mut seen: Vec<&String> = st.carrier_wins.keys().chain(st.carrier_fails.keys()).collect();
+    let mut seen: Vec<&String> = st
+        .carrier_wins
+        .keys()
+        .chain(st.carrier_fails.keys())
+        .collect();
     seen.sort();
     seen.dedup();
     for c in seen {
         let w = st.carrier_wins.get(c).copied().unwrap_or(0);
         let f = st.carrier_fails.get(c).copied().unwrap_or(0);
-        let ttr = st.ttr_ms.get(c).map(|ms| format!(", usually up in {}s", ms / 1000)).unwrap_or_default();
+        let ttr = st
+            .ttr_ms
+            .get(c)
+            .map(|ms| format!(", usually up in {}s", ms / 1000))
+            .unwrap_or_default();
         let rate_pct = (st.carrier_rate(c) * 100.0).round() as u32;
         let fam = transport_family(c);
-        o.push_str(&format!("  carrier {c} [{fam}]: {w} ok / {f} failed ({rate_pct}% smoothed){ttr}\n"));
+        o.push_str(&format!(
+            "  carrier {c} [{fam}]: {w} ok / {f} failed ({rate_pct}% smoothed){ttr}\n"
+        ));
     }
     let mut blocks: Vec<&String> = st.block_wins.keys().chain(st.block_fails.keys()).collect();
     blocks.sort();
@@ -3254,29 +3720,47 @@ pub fn status_text(path: &str) -> String {
         let f = st.block_fails.get(k).copied().unwrap_or(0);
         let (b, c) = k.split_once(':').unwrap_or(("?", k.as_str()));
         let from = b.parse::<u8>().unwrap_or(0).saturating_mul(BLOCK_HOURS);
-        o.push_str(&format!("  time of day {:02}:00-{:02}:59 carrier {c}: {w} ok / {f} failed\n", from, from.saturating_add(BLOCK_HOURS - 1).min(23)));
+        o.push_str(&format!(
+            "  time of day {:02}:00-{:02}:59 carrier {c}: {w} ok / {f} failed\n",
+            from,
+            from.saturating_add(BLOCK_HOURS - 1).min(23)
+        ));
     }
     if let Some(learn) = crate::intelligence::learn_state_path() {
         if let Ok(text) = std::fs::read_to_string(&learn) {
             let table = crate::intelligence::CarrierBandit::from_text(&text).table_at(now);
             for (mode, c, r, n) in table.iter().take(24) {
-                o.push_str(&format!("  tunnel learning [{}] {c}: reward {r:.2} over {n} recent sample(s)\n", mode.as_str()));
+                o.push_str(&format!(
+                    "  tunnel learning [{}] {c}: reward {r:.2} over {n} recent sample(s)\n",
+                    mode.as_str()
+                ));
             }
         }
     }
     if !st.heals.is_empty() {
         let mut h = st.heals.clone();
         h.sort_unstable();
-        o.push_str(&format!("  self-healed outages: {} remembered, median {} s, longest {} s\n", h.len(), h[h.len() / 2], h[h.len() - 1]));
+        o.push_str(&format!(
+            "  self-healed outages: {} remembered, median {} s, longest {} s\n",
+            h.len(),
+            h[h.len() / 2],
+            h[h.len() - 1]
+        ));
     }
     let hours = st.top_down_hours(3);
     if !hours.is_empty() {
-        let h: Vec<String> = hours.iter().map(|(h, n)| format!("{h:02}:00 ({n}x)")).collect();
+        let h: Vec<String> = hours
+            .iter()
+            .map(|(h, n)| format!("{h:02}:00 ({n}x)"))
+            .collect();
         o.push_str(&format!("  outages cluster around: {}\n", h.join(", ")));
     }
     for (a, t) in &st.failed {
         if now.saturating_sub(*t) < PENALTY_SECS {
-            o.push_str(&format!("  penalised (tried last for {}h): {a}\n", PENALTY_SECS / 3600));
+            o.push_str(&format!(
+                "  penalised (tried last for {}h): {a}\n",
+                PENALTY_SECS / 3600
+            ));
         }
     }
     o.push_str(&crate::brain::status_from_file(path));
@@ -3294,8 +3778,12 @@ mod tests {
     #[test]
     fn waits_until_down_long_enough_and_seen_up() {
         let st = State::default();
-        assert!(matches!(decide(&lim(), &st, 1000, 9999, false), Verdict::Wait(m) if m.contains("not seen up")));
-        assert!(matches!(decide(&lim(), &st, 1000, 120, true), Verdict::Wait(m) if m.contains("2 of 5")));
+        assert!(
+            matches!(decide(&lim(), &st, 1000, 9999, false), Verdict::Wait(m) if m.contains("not seen up"))
+        );
+        assert!(
+            matches!(decide(&lim(), &st, 1000, 120, true), Verdict::Wait(m) if m.contains("2 of 5"))
+        );
         assert_eq!(decide(&lim(), &st, 1000, 301, true), Verdict::Run);
     }
 
@@ -3304,37 +3792,58 @@ mod tests {
         let now = 1_000_000;
         let mut st = State::default();
         st.runs.push(now - 600); // 10 min ago, cooldown 30
-        assert!(matches!(decide(&lim(), &st, now, 9999, true), Verdict::Wait(m) if m.contains("next run in 20")));
+        assert!(
+            matches!(decide(&lim(), &st, now, 9999, true), Verdict::Wait(m) if m.contains("next run in 20"))
+        );
         let mut l = lim();
         l.cooldown_min = 1;
         st.runs = (1..=6).map(|i| now - i * 3000).collect();
-        assert!(matches!(decide(&l, &st, now, 9999, true), Verdict::Wait(m) if m.contains("daily limit")));
+        assert!(
+            matches!(decide(&l, &st, now, 9999, true), Verdict::Wait(m) if m.contains("daily limit"))
+        );
         l.per_day = 7;
         assert_eq!(decide(&l, &st, now, 9999, true), Verdict::Run);
     }
 
     #[test]
     fn quiet_hours_wrap_midnight() {
-        assert!(in_quiet(23, Some((22, 6))) && in_quiet(3, Some((22, 6))) && !in_quiet(12, Some((22, 6))));
+        assert!(
+            in_quiet(23, Some((22, 6)))
+                && in_quiet(3, Some((22, 6)))
+                && !in_quiet(12, Some((22, 6)))
+        );
         assert!(in_quiet(3, Some((2, 5))) && !in_quiet(5, Some((2, 5))));
         assert!(!in_quiet(3, None));
         assert_eq!(local_hour(0, 210), 3); // 03:30 in Iran at unix 0
         let mut l = lim();
         l.quiet = Some((2, 5));
         l.tz_offset_min = 210;
-        assert!(matches!(decide(&l, &State::default(), 0, 9999, true), Verdict::Wait(m) if m == "quiet hours"));
+        assert!(
+            matches!(decide(&l, &State::default(), 0, 9999, true), Verdict::Wait(m) if m == "quiet hours")
+        );
     }
 
     #[test]
     fn candidates_respect_allowed_and_penalty() {
-        let addrs: Vec<String> = ["1.1.1.1:443", "udp://1.1.1.1:444", "ktunnel://1.1.1.1:445"].map(String::from).to_vec();
+        let addrs: Vec<String> = ["1.1.1.1:443", "udp://1.1.1.1:444", "ktunnel://1.1.1.1:445"]
+            .map(String::from)
+            .to_vec();
         let mut l = lim();
         let mut st = State::default();
         st.failed.insert("1.1.1.1:443".into(), 1000);
-        assert_eq!(order_candidates(&l, &st, 2000, &addrs), vec!["udp://1.1.1.1:444", "ktunnel://1.1.1.1:445", "1.1.1.1:443"]);
-        assert_eq!(order_candidates(&l, &st, 1000 + PENALTY_SECS + 1, &addrs)[0], "1.1.1.1:443"); // penalty expired
+        assert_eq!(
+            order_candidates(&l, &st, 2000, &addrs),
+            vec!["udp://1.1.1.1:444", "ktunnel://1.1.1.1:445", "1.1.1.1:443"]
+        );
+        assert_eq!(
+            order_candidates(&l, &st, 1000 + PENALTY_SECS + 1, &addrs)[0],
+            "1.1.1.1:443"
+        ); // penalty expired
         l.allowed = vec!["udp".into(), "tcp".into()];
-        assert_eq!(order_candidates(&l, &State::default(), 0, &addrs), vec!["1.1.1.1:443", "udp://1.1.1.1:444"]);
+        assert_eq!(
+            order_candidates(&l, &State::default(), 0, &addrs),
+            vec!["1.1.1.1:443", "udp://1.1.1.1:444"]
+        );
     }
 
     #[test]
@@ -3396,16 +3905,30 @@ mod tests {
         st.runs.push(now - 3600); // an hour ago; base cooldown 30 min would allow a run
         assert_eq!(decide(&lim(), &st, now, 9999, true), Verdict::Run);
         st.fail_streak = 2; // cooldown 120 min
-        assert!(matches!(decide(&lim(), &st, now, 9999, true), Verdict::Wait(m) if m.contains("next run in 60") && m.contains("backoff")));
+        assert!(
+            matches!(decide(&lim(), &st, now, 9999, true), Verdict::Wait(m) if m.contains("next run in 60") && m.contains("backoff"))
+        );
     }
 
     #[test]
     fn quality_drop_requires_confirmation_and_recovery_hysteresis() {
         let mut q = QualityDropDetector::new();
-        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 50.0, jitter_ms: 3.0, goodput_kbps: 1000.0, streams_active: 2, frozen: false };
+        let healthy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 50.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 1000.0,
+            streams_active: 2,
+            frozen: false,
+        };
         assert_eq!(q.observe(healthy), QualityEvent::Healthy);
         // 30% loss is severe: two consecutive samples confirm (was three).
-        let bad = QualitySample { reachable: true, loss_pct: 30.0, ..healthy };
+        let bad = QualitySample {
+            reachable: true,
+            loss_pct: 30.0,
+            ..healthy
+        };
         assert_eq!(q.observe(bad), QualityEvent::Suspect);
         assert_eq!(q.observe(bad), QualityEvent::Drop);
         assert!(q.is_severe_latched());
@@ -3416,16 +3939,38 @@ mod tests {
 
     #[test]
     fn quality_drop_detects_latency_jitter_loss_and_goodput_regressions() {
-        let base = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 50.0, jitter_ms: 3.0, goodput_kbps: 1000.0, streams_active: 2, frozen: false };
+        let base = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 50.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 1000.0,
+            streams_active: 2,
+            frozen: false,
+        };
         for bad in [
-            QualitySample { loss_pct: 20.0, ..base },
-            QualitySample { rtt_ms: 120.0, ..base },
-            QualitySample { jitter_ms: 30.0, ..base },
-            QualitySample { goodput_kbps: 200.0, ..base },
+            QualitySample {
+                loss_pct: 20.0,
+                ..base
+            },
+            QualitySample {
+                rtt_ms: 120.0,
+                ..base
+            },
+            QualitySample {
+                jitter_ms: 30.0,
+                ..base
+            },
+            QualitySample {
+                goodput_kbps: 200.0,
+                ..base
+            },
         ] {
             let mut q = QualityDropDetector::new();
             assert_eq!(q.observe(base), QualityEvent::Healthy);
-            for _ in 0..QUALITY_DROP_CONFIRMATIONS - 1 { let _ = q.observe(bad); }
+            for _ in 0..QUALITY_DROP_CONFIRMATIONS - 1 {
+                let _ = q.observe(bad);
+            }
             assert_eq!(q.observe(bad), QualityEvent::Drop, "sample {bad:?}");
         }
     }
@@ -3433,14 +3978,33 @@ mod tests {
     #[test]
     fn quality_drop_rejects_non_finite_and_single_noisy_sample() {
         let mut q = QualityDropDetector::new();
-        let s = QualitySample { reachable: true, loss_pct: f64::NAN, rtt_ms: f64::INFINITY, jitter_ms: -3.0, goodput_kbps: 0.0, streams_active: 0, frozen: false };
+        let s = QualitySample {
+            reachable: true,
+            loss_pct: f64::NAN,
+            rtt_ms: f64::INFINITY,
+            jitter_ms: -3.0,
+            goodput_kbps: 0.0,
+            streams_active: 0,
+            frozen: false,
+        };
         assert_ne!(q.observe(s), QualityEvent::Drop);
     }
 
     #[test]
     fn quality_drop_severe_samples_confirm_faster_but_never_on_one_spike() {
-        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 50.0, jitter_ms: 3.0, goodput_kbps: 1000.0, streams_active: 2, frozen: false };
-        let catastrophic = QualitySample { loss_pct: 80.0, ..healthy };
+        let healthy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 50.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 1000.0,
+            streams_active: 2,
+            frozen: false,
+        };
+        let catastrophic = QualitySample {
+            loss_pct: 80.0,
+            ..healthy
+        };
         let mut q = QualityDropDetector::new();
         assert_eq!(q.observe(healthy), QualityEvent::Healthy);
         // One catastrophic spike: suspect only, no switch yet.
@@ -3457,7 +4021,10 @@ mod tests {
         // Goodput collapse to near zero is severe too.
         let mut q2 = QualityDropDetector::new();
         assert_eq!(q2.observe(healthy), QualityEvent::Healthy);
-        let collapsed = QualitySample { goodput_kbps: 50.0, ..healthy };
+        let collapsed = QualitySample {
+            goodput_kbps: 50.0,
+            ..healthy
+        };
         assert_eq!(q2.observe(collapsed), QualityEvent::Suspect);
         assert_eq!(q2.observe(collapsed), QualityEvent::Drop);
     }
@@ -3465,10 +4032,26 @@ mod tests {
     #[test]
     fn quality_netem_shape_confirms_in_two_ticks_and_spike_never_switches() {
         // Live netem shape: one Exit at 30% loss + 300 ms extra delay.
-        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 80.0, jitter_ms: 4.0, goodput_kbps: 4000.0, streams_active: 4, frozen: false };
-        let degraded = QualitySample { loss_pct: 30.0, rtt_ms: 380.0, jitter_ms: 60.0, goodput_kbps: 600.0, ..healthy };
+        let healthy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 80.0,
+            jitter_ms: 4.0,
+            goodput_kbps: 4000.0,
+            streams_active: 4,
+            frozen: false,
+        };
+        let degraded = QualitySample {
+            loss_pct: 30.0,
+            rtt_ms: 380.0,
+            jitter_ms: 60.0,
+            goodput_kbps: 600.0,
+            ..healthy
+        };
         let mut q = QualityDropDetector::new();
-        for _ in 0..5 { assert_eq!(q.observe(healthy), QualityEvent::Healthy); }
+        for _ in 0..5 {
+            assert_eq!(q.observe(healthy), QualityEvent::Healthy);
+        }
         // Tick 1 (10 s): suspect + severe, steering may start, no switch yet.
         assert_eq!(q.observe(degraded), QualityEvent::Suspect);
         assert!(q.suspect_severe());
@@ -3478,16 +4061,24 @@ mod tests {
         assert!(q.is_severe_latched());
         // Diluted combo shape (pool-global counters): 16% loss + RTT jump
         // is severe too, and also confirms on the second sample.
-        let combo = QualitySample { loss_pct: 16.0, rtt_ms: 200.0, ..healthy };
+        let combo = QualitySample {
+            loss_pct: 16.0,
+            rtt_ms: 200.0,
+            ..healthy
+        };
         let mut q2 = QualityDropDetector::new();
-        for _ in 0..5 { q2.observe(healthy); }
+        for _ in 0..5 {
+            q2.observe(healthy);
+        }
         assert_eq!(q2.observe(combo), QualityEvent::Suspect);
         assert_eq!(q2.observe(combo), QualityEvent::Drop);
         assert!(q2.is_severe_latched());
         // A lone catastrophic spike followed by health never latches, and
         // does not combine with a later unrelated spike.
         let mut q3 = QualityDropDetector::new();
-        for _ in 0..5 { q3.observe(healthy); }
+        for _ in 0..5 {
+            q3.observe(healthy);
+        }
         assert_eq!(q3.observe(degraded), QualityEvent::Suspect);
         assert_eq!(q3.observe(healthy), QualityEvent::Healthy);
         assert_eq!(q3.observe(degraded), QualityEvent::Suspect);
@@ -3499,11 +4090,27 @@ mod tests {
         // Degrading path flapping around the drop line: bad / marginal /
         // bad / marginal / bad must confirm (it previously reset forever
         // while the baseline absorbed the degraded numbers).
-        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 50.0, jitter_ms: 3.0, goodput_kbps: 1000.0, streams_active: 2, frozen: false };
-        let bad = QualitySample { loss_pct: 20.0, ..healthy };
-        let marginal = QualitySample { loss_pct: 10.0, ..healthy };
+        let healthy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 50.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 1000.0,
+            streams_active: 2,
+            frozen: false,
+        };
+        let bad = QualitySample {
+            loss_pct: 20.0,
+            ..healthy
+        };
+        let marginal = QualitySample {
+            loss_pct: 10.0,
+            ..healthy
+        };
         let mut q = QualityDropDetector::new();
-        for _ in 0..5 { q.observe(healthy); }
+        for _ in 0..5 {
+            q.observe(healthy);
+        }
         assert_eq!(q.observe(bad), QualityEvent::Suspect);
         assert_eq!(q.observe(marginal), QualityEvent::Suspect);
         assert_eq!(q.observe(bad), QualityEvent::Suspect);
@@ -3513,14 +4120,24 @@ mod tests {
         // Stale evidence decays: one bad sample, a long marginal run, then
         // another bad sample must not combine into a drop.
         let mut q2 = QualityDropDetector::new();
-        for _ in 0..5 { q2.observe(healthy); }
+        for _ in 0..5 {
+            q2.observe(healthy);
+        }
         assert_eq!(q2.observe(bad), QualityEvent::Suspect);
-        for _ in 0..6 { q2.observe(marginal); }
+        for _ in 0..6 {
+            q2.observe(marginal);
+        }
         assert_eq!(q2.observe(bad), QualityEvent::Suspect);
         assert!(!q2.is_latched());
         // Escalation: a latched mild drop turning catastrophic opens the
         // fast lane without waiting for recovery + a fresh confirmation.
-        assert_eq!(q.observe(QualitySample { loss_pct: 40.0, ..healthy }), QualityEvent::Suspect);
+        assert_eq!(
+            q.observe(QualitySample {
+                loss_pct: 40.0,
+                ..healthy
+            }),
+            QualityEvent::Suspect
+        );
         assert!(q.is_severe_latched());
     }
 
@@ -3530,11 +4147,23 @@ mod tests {
         // retry (next_voluntary_at far future) do not block; the 60 s fast
         // cooldown and the hourly budget still do.
         assert!(voluntary_gate(1000, true, 999_999, 1000, false, true));
-        assert!(!voluntary_gate(1000, true, 0, 1060, true, true), "fast cooldown");
-        assert!(!voluntary_gate(1000, true, 0, 0, true, false), "hourly budget");
+        assert!(
+            !voluntary_gate(1000, true, 0, 1060, true, true),
+            "fast cooldown"
+        );
+        assert!(
+            !voluntary_gate(1000, true, 0, 0, true, false),
+            "hourly budget"
+        );
         // Non-severe: classic gates unchanged.
-        assert!(!voluntary_gate(1000, false, 999_999, 0, true, true), "retry gate");
-        assert!(!voluntary_gate(1000, false, 0, 0, false, true), "dwell gate");
+        assert!(
+            !voluntary_gate(1000, false, 999_999, 0, true, true),
+            "retry gate"
+        );
+        assert!(
+            !voluntary_gate(1000, false, 0, 0, false, true),
+            "dwell gate"
+        );
         assert!(voluntary_gate(1000, false, 1000, 999_999, true, true));
         assert_eq!(QUALITY_FAST_RETRY_SECS, 60);
     }
@@ -3665,7 +4294,10 @@ mod tests {
         let after_expiry = 100 + DEGRADED_QUARANTINE_SECS + 10;
         let ev = d4.observe(&degraded, after_expiry);
         assert!(matches!(&ev[..], [HostEvent::Recovered { host }] if host == "exit2"));
-        assert!(d4.observe(&degraded, after_expiry + 30).is_empty(), "probation");
+        assert!(
+            d4.observe(&degraded, after_expiry + 30).is_empty(),
+            "probation"
+        );
         let fresh = vec![
             snap("sbsx://exit2:4443", 900.0),
             snap("sbsx://exit1:4443", 272.0),
@@ -3693,7 +4325,10 @@ mod tests {
         let d = |ms: Option<u64>| ms.map(Duration::from_millis);
         let all_bad = vec![("a".to_string(), d(None)), ("b".to_string(), d(None))];
         let mixed = vec![("a".to_string(), d(Some(40))), ("b".to_string(), d(None))];
-        let all_ok = vec![("a".to_string(), d(Some(40))), ("b".to_string(), d(Some(50)))];
+        let all_ok = vec![
+            ("a".to_string(), d(Some(40))),
+            ("b".to_string(), d(Some(50))),
+        ];
         assert_eq!(diagnose(&all_bad), Diagnosis::TotalBlackout);
         assert_eq!(diagnose(&mixed), Diagnosis::Selective);
         assert_eq!(diagnose(&all_ok), Diagnosis::AllReachable);
@@ -3710,7 +4345,9 @@ mod tests {
     #[test]
     fn failing_carrier_loses_rank_even_with_old_wins() {
         let l = Limits::default();
-        let addrs: Vec<String> = ["1.1.1.1:443", "udp://1.1.1.1:444"].map(String::from).to_vec();
+        let addrs: Vec<String> = ["1.1.1.1:443", "udp://1.1.1.1:444"]
+            .map(String::from)
+            .to_vec();
         let mut st = State::default();
         st.carrier_wins.insert("tcp".into(), 5);
         st.carrier_fails.insert("tcp".into(), 25); // 6/32 rate: worse than an unknown carrier
@@ -3725,7 +4362,10 @@ mod tests {
         for _ in 0..(OUTCOME_DECAY_AT + 5) {
             st.record_win("tcp", Duration::from_secs(10));
         }
-        assert!(st.carrier_wins["tcp"] <= OUTCOME_DECAY_AT, "old history must fade");
+        assert!(
+            st.carrier_wins["tcp"] <= OUTCOME_DECAY_AT,
+            "old history must fade"
+        );
         assert_eq!(st.ttr_ms["tcp"], 10_000);
         st.record_win("tcp", Duration::from_secs(20));
         assert_eq!(st.ttr_ms["tcp"], 13_000); // 0.7 * 10 s + 0.3 * 20 s
@@ -3742,7 +4382,10 @@ mod tests {
         st.record_down_hour(21);
         st.record_down_hour(21);
         st.record_down_hour(3);
-        let text = format!("{}H|99|5\nH|x|1\nC|notanumber\nX|tcp\nT|a|b\n", st.to_text());
+        let text = format!(
+            "{}H|99|5\nH|x|1\nC|notanumber\nX|tcp\nT|a|b\n",
+            st.to_text()
+        );
         let back = State::from_text(&text);
         assert_eq!(back.fail_streak, 3);
         assert_eq!(back.carrier_fails.get("tcp"), Some(&1));
@@ -3751,7 +4394,10 @@ mod tests {
         assert_eq!(back.top_down_hours(2), vec![(21, 2), (3, 1)]);
         assert_eq!(State::from_text("C|9999\n").fail_streak, MAX_FAIL_STREAK);
         // a state file written before these fields existed still loads
-        assert_eq!(State::from_text("R|5\nW|udp|2\n").carrier_wins.get("udp"), Some(&2));
+        assert_eq!(
+            State::from_text("R|5\nW|udp|2\n").carrier_wins.get("udp"),
+            Some(&2)
+        );
     }
 
     #[test]
@@ -3777,12 +4423,21 @@ mod tests {
             ]
         };
         // a is 30 ms slower but the intelligence likes it (credit 40 ms): a wins
-        assert_eq!(rank_path_test_with_health(r(70, 40), &snaps), vec!["a", "b"]);
+        assert_eq!(
+            rank_path_test_with_health(r(70, 40), &snaps),
+            vec!["a", "b"]
+        );
         // a is 60 ms slower: the credit is not enough
-        assert_eq!(rank_path_test_with_health(r(100, 40), &snaps), vec!["b", "a"]);
+        assert_eq!(
+            rank_path_test_with_health(r(100, 40), &snaps),
+            vec!["b", "a"]
+        );
         // NaN/garbage intelligence is ignored, never a panic
         snaps[0].intel_score = Some(f64::NAN);
-        assert_eq!(rank_path_test_with_health(r(70, 40), &snaps), vec!["b", "a"]);
+        assert_eq!(
+            rank_path_test_with_health(r(70, 40), &snaps),
+            vec!["b", "a"]
+        );
     }
 
     use crate::health::FailureKind;
@@ -3803,10 +4458,20 @@ mod tests {
         }
     }
     fn fast() -> Limits {
-        Limits { down_min: 0, cooldown_min: 1, tick: Duration::from_millis(40), verify: Duration::from_millis(600), ..Limits::default() }
+        Limits {
+            down_min: 0,
+            cooldown_min: 1,
+            tick: Duration::from_millis(40),
+            verify: Duration::from_millis(600),
+            ..Limits::default()
+        }
     }
     fn tmp(n: &str) -> String {
-        format!("{}/peyvand-ap-test-{}-{n}", std::env::temp_dir().display(), std::process::id())
+        format!(
+            "{}/peyvand-ap-test-{}-{n}",
+            std::env::temp_dir().display(),
+            std::process::id()
+        )
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3814,7 +4479,11 @@ mod tests {
         let e = two_exits();
         let path = tmp("move");
         let probe = |a: String| async move {
-            if a.starts_with("udp://") { Ok(Duration::from_millis(30)) } else { Err(anyhow::anyhow!("blocked")) }
+            if a.starts_with("udp://") {
+                Ok(Duration::from_millis(30))
+            } else {
+                Err(anyhow::anyhow!("blocked"))
+            }
         };
         let h = tokio::spawn(run(e.clone(), fast(), Some(path.clone()), None, probe));
         tokio::time::sleep(Duration::from_millis(200)).await; // monitor sees it up
@@ -3829,10 +4498,17 @@ mod tests {
         }
         h.abort();
         let kinds: Vec<_> = st.events.iter().map(|x| x.kind.as_str()).collect();
-        assert!(kinds.contains(&"path_test") && kinds.contains(&"switched"), "{kinds:?}");
+        assert!(
+            kinds.contains(&"path_test") && kinds.contains(&"switched"),
+            "{kinds:?}"
+        );
         assert_eq!(e.forced().as_deref(), Some("udp://1.1.1.1:444"));
         let pt = st.events.iter().find(|x| x.kind == "path_test").unwrap();
-        assert!(pt.detail.contains("udp 30ms") && pt.detail.contains("tcp blocked"), "{}", pt.detail);
+        assert!(
+            pt.detail.contains("udp 30ms") && pt.detail.contains("tcp blocked"),
+            "{}",
+            pt.detail
+        );
         let _ = std::fs::remove_file(path);
     }
 
@@ -3847,15 +4523,20 @@ mod tests {
         let tcp_answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let tcp2 = tcp_answered.clone();
         let probe = move |a: String| {
-            let first_tcp = a == "1.1.1.1:443"
-                && !tcp2.swap(true, Relaxed);
+            let first_tcp = a == "1.1.1.1:443" && !tcp2.swap(true, Relaxed);
             async move {
-                if first_tcp { Ok(Duration::from_millis(10)) } else { Err(anyhow::anyhow!("no")) }
+                if first_tcp {
+                    Ok(Duration::from_millis(10))
+                } else {
+                    Err(anyhow::anyhow!("no"))
+                }
             }
         };
         e.force(Some("keep-me".into())); // an earlier choice must come back after rollback
-        // A real successful link is required before a forced carrier counts as up.
-        for a in ["1.1.1.1:443", "udp://1.1.1.1:444"] { e.ok(a, Duration::from_millis(10)); }
+                                         // A real successful link is required before a forced carrier counts as up.
+        for a in ["1.1.1.1:443", "udp://1.1.1.1:444"] {
+            e.ok(a, Duration::from_millis(10));
+        }
         let h = tokio::spawn(run(e.clone(), fast(), Some(path.clone()), None, probe));
         tokio::time::sleep(Duration::from_millis(200)).await;
         open_all(&e);
@@ -3868,9 +4549,22 @@ mod tests {
             }
         }
         h.abort();
-        assert!(st.events.iter().any(|x| x.kind == "failed" && x.detail.contains("restored")), "{:?}", st.events);
-        assert_eq!(e.forced().as_deref(), Some("keep-me"), "previous choice restored");
-        assert!(st.failed.contains_key("1.1.1.1:443"), "failed carrier is penalised");
+        assert!(
+            st.events
+                .iter()
+                .any(|x| x.kind == "failed" && x.detail.contains("restored")),
+            "{:?}",
+            st.events
+        );
+        assert_eq!(
+            e.forced().as_deref(),
+            Some("keep-me"),
+            "previous choice restored"
+        );
+        assert!(
+            st.failed.contains_key("1.1.1.1:443"),
+            "failed carrier is penalised"
+        );
         assert!(!st.events.iter().any(|x| x.kind == "switched"));
         let _ = std::fs::remove_file(path);
     }
@@ -3881,7 +4575,9 @@ mod learning_tests {
     use super::*;
 
     fn addrs() -> Vec<String> {
-        ["1.1.1.1:443", "udp://1.1.1.1:444"].map(String::from).to_vec()
+        ["1.1.1.1:443", "udp://1.1.1.1:444"]
+            .map(String::from)
+            .to_vec()
     }
 
     #[test]
@@ -3891,16 +4587,29 @@ mod learning_tests {
         for _ in 0..5 {
             st.record_block("tcp", false, 2); // night block 0
         }
-        assert!(st.block_rate("tcp", 3) < 0.5, "same block: tcp is bad at night");
+        assert!(
+            st.block_rate("tcp", 3) < 0.5,
+            "same block: tcp is bad at night"
+        );
         assert_eq!(st.block_rate("tcp", 8), 0.5, "other block: nothing known");
         // at 02:00 udp (unknown) beats tcp (failing at night); in the afternoon the order is untouched
-        assert_eq!(order_candidates(&l, &st, 2 * 3600, &addrs())[0], "udp://1.1.1.1:444");
-        assert_eq!(order_candidates(&l, &st, 14 * 3600, &addrs())[0], "1.1.1.1:443");
+        assert_eq!(
+            order_candidates(&l, &st, 2 * 3600, &addrs())[0],
+            "udp://1.1.1.1:444"
+        );
+        assert_eq!(
+            order_candidates(&l, &st, 14 * 3600, &addrs())[0],
+            "1.1.1.1:443"
+        );
         assert_eq!(State::block_of(0), 0);
         assert_eq!(State::block_of(5), 0);
         assert_eq!(State::block_of(6), 1);
         assert_eq!(State::block_of(23), 3);
-        assert_eq!(State::block_of(200), 3, "out-of-range hour is clamped, never a panic");
+        assert_eq!(
+            State::block_of(200),
+            3,
+            "out-of-range hour is clamped, never a panic"
+        );
     }
 
     #[test]
@@ -3909,7 +4618,10 @@ mod learning_tests {
         for _ in 0..(BLOCK_DECAY_AT + 10) {
             st.record_block("udp", true, 9);
         }
-        assert!(st.block_wins["1:udp"] <= BLOCK_DECAY_AT, "old block history must fade");
+        assert!(
+            st.block_wins["1:udp"] <= BLOCK_DECAY_AT,
+            "old block history must fade"
+        );
         st.record_block("udp", false, 9);
         let back = State::from_text(&format!("{}BW|bad\nBF|x|y\nBW|9:tcp|zz\n", st.to_text()));
         assert_eq!(back.block_wins.get("1:udp"), st.block_wins.get("1:udp"));
@@ -3926,13 +4638,23 @@ mod learning_tests {
         st.down_hours[21] = 4;
         st.down_hours[3] = 1;
         assert_eq!(adaptive_down_min(5, &st, 21), 2);
-        assert_eq!(adaptive_down_min(5, &st, 3), 5, "one outage is not a pattern");
+        assert_eq!(
+            adaptive_down_min(5, &st, 3),
+            5,
+            "one outage is not a pattern"
+        );
         assert_eq!(adaptive_down_min(5, &st, 12), 5);
         assert_eq!(adaptive_down_min(1, &st, 21), 1, "never below one minute");
-        assert_eq!(adaptive_down_min(5, &State::default(), 21), 5, "no history, no change");
+        assert_eq!(
+            adaptive_down_min(5, &State::default(), 21),
+            5,
+            "no history, no change"
+        );
         let l = Limits::default();
         let now = 21 * 3600;
-        assert!(matches!(decide(&l, &st, now, 119, true), Verdict::Wait(m) if m.contains("1 of 2")));
+        assert!(
+            matches!(decide(&l, &st, now, 119, true), Verdict::Wait(m) if m.contains("1 of 2"))
+        );
         assert_eq!(decide(&l, &st, now, 120, true), Verdict::Run);
     }
 
@@ -3942,11 +4664,18 @@ mod learning_tests {
         let base = Duration::from_secs(45);
         assert_eq!(st.verify_for(base, "sbsx"), base);
         st.ttr_ms.insert("tcp".into(), 10_000);
-        assert_eq!(st.verify_for(base, "tcp"), base, "fast carrier keeps the configured window");
+        assert_eq!(
+            st.verify_for(base, "tcp"),
+            base,
+            "fast carrier keeps the configured window"
+        );
         st.ttr_ms.insert("sbsx".into(), 30_000);
         assert_eq!(st.verify_for(base, "sbsx"), Duration::from_secs(90));
         st.ttr_ms.insert("ssh".into(), 1_000_000);
-        assert_eq!(st.verify_for(base, "ssh"), Duration::from_secs(MAX_VERIFY_SECS));
+        assert_eq!(
+            st.verify_for(base, "ssh"),
+            Duration::from_secs(MAX_VERIFY_SECS)
+        );
     }
 
     #[test]
@@ -3956,7 +4685,10 @@ mod learning_tests {
         assert_eq!(order_candidates(&l, &st, 0, &addrs())[0], "1.1.1.1:443");
         st.hints.insert("udp".into(), 1.0);
         st.hints.insert("tcp".into(), 0.0);
-        assert_eq!(order_candidates(&l, &st, 0, &addrs())[0], "udp://1.1.1.1:444");
+        assert_eq!(
+            order_candidates(&l, &st, 0, &addrs())[0],
+            "udp://1.1.1.1:444"
+        );
         st.hints.insert("udp".into(), f64::NAN);
         st.hints.insert("tcp".into(), f64::INFINITY);
         // NaN is ignored, +inf is not finite so it is ignored too: back to the default order
@@ -3979,14 +4711,20 @@ mod learning_tests {
         st.runs.push(now - 600); // 10 min ago, cooldown 30
         st.fail_streak = 3; // backoff: 240 min
         let l = Limits::default();
-        assert!(matches!(decide(&l, &st, now, 9999, true), Verdict::Wait(m) if m.starts_with("next run in")));
+        assert!(
+            matches!(decide(&l, &st, now, 9999, true), Verdict::Wait(m) if m.starts_with("next run in"))
+        );
         st.bypass_cooldown = true;
         assert_eq!(decide(&l, &st, now, 9999, true), Verdict::Run);
         // the down timer still applies
-        assert!(matches!(decide(&l, &st, now, 60, true), Verdict::Wait(m) if m.contains("down for")));
+        assert!(
+            matches!(decide(&l, &st, now, 60, true), Verdict::Wait(m) if m.contains("down for"))
+        );
         // so does the daily limit
         st.runs = (1..=6).map(|i| now - i * 3000).collect();
-        assert!(matches!(decide(&l, &st, now, 9999, true), Verdict::Wait(m) if m.contains("daily limit")));
+        assert!(
+            matches!(decide(&l, &st, now, 9999, true), Verdict::Wait(m) if m.contains("daily limit"))
+        );
         // the flag is runtime-only
         assert!(!State::from_text(&st.to_text()).bypass_cooldown);
     }
@@ -3994,8 +4732,16 @@ mod learning_tests {
     #[test]
     fn wait_time_is_learned_from_self_healed_outages() {
         assert_eq!(learned_wait_min(5, &[]), 5, "no history, no change");
-        assert_eq!(learned_wait_min(5, &[60; 7]), 5, "seven samples are not enough");
-        assert_eq!(learned_wait_min(5, &[60; 8]), 2, "heals always ~1 min: act after 2");
+        assert_eq!(
+            learned_wait_min(5, &[60; 7]),
+            5,
+            "seven samples are not enough"
+        );
+        assert_eq!(
+            learned_wait_min(5, &[60; 8]),
+            2,
+            "heals always ~1 min: act after 2"
+        );
         // long heals are ignored; they would have been switched away from anyway
         let mut mixed = vec![30u64; 8];
         mixed.extend([5000, 9000]);
@@ -4021,8 +4767,14 @@ mod learning_tests {
         let l = Limits::default();
         // 2 minutes down: the default 5-minute wait would still hold, the learned one runs
         assert_eq!(decide(&l, &back, 1_000_000, 120, true), Verdict::Run);
-        assert!(matches!(decide(&l, &back, 1_000_000, 60, true), Verdict::Wait(_)));
-        assert!(matches!(decide(&l, &State::default(), 1_000_000, 120, true), Verdict::Wait(_)));
+        assert!(matches!(
+            decide(&l, &back, 1_000_000, 60, true),
+            Verdict::Wait(_)
+        ));
+        assert!(matches!(
+            decide(&l, &State::default(), 1_000_000, 120, true),
+            Verdict::Wait(_)
+        ));
     }
 
     #[test]
@@ -4030,7 +4782,11 @@ mod learning_tests {
         let now = 2_000_000;
         let mut st = State::default();
         assert_eq!(canary_interval_secs(&st, now), CANARY_EVERY_SECS);
-        let ev = |ts: u64, kind: &str| Event { ts, kind: kind.to_string(), detail: String::new() };
+        let ev = |ts: u64, kind: &str| Event {
+            ts,
+            kind: kind.to_string(),
+            detail: String::new(),
+        };
         st.events.push_back(ev(now - 100, "canary"));
         st.events.push_back(ev(now - 200, "ranking"));
         assert_eq!(canary_interval_secs(&st, now), 45);
@@ -4038,7 +4794,11 @@ mod learning_tests {
         st.events.push_back(ev(now - 400, "canary"));
         assert_eq!(canary_interval_secs(&st, now), 30);
         st.events.push_back(ev(now - 100_000, "canary"));
-        assert_eq!(canary_interval_secs(&st, now), 30, "events older than a day are ignored");
+        assert_eq!(
+            canary_interval_secs(&st, now),
+            30,
+            "events older than a day are ignored"
+        );
     }
 
     #[test]
@@ -4048,10 +4808,23 @@ mod learning_tests {
         let now = 3_000_000;
         assert_eq!(order_candidates(&l, &st, now, &addrs())[0], "1.1.1.1:443");
         st.spare.insert("udp://1.1.1.1:444".into(), now - 10);
-        assert_eq!(order_candidates(&l, &st, now, &addrs())[0], "udp://1.1.1.1:444");
-        st.spare.insert("udp://1.1.1.1:444".into(), now - SPARE_FRESH_SECS - 1);
-        assert_eq!(order_candidates(&l, &st, now, &addrs())[0], "1.1.1.1:443", "stale verification is ignored");
-        assert!(!State::from_text(&st.to_text()).spare.contains_key("udp://1.1.1.1:444"), "runtime only");
+        assert_eq!(
+            order_candidates(&l, &st, now, &addrs())[0],
+            "udp://1.1.1.1:444"
+        );
+        st.spare
+            .insert("udp://1.1.1.1:444".into(), now - SPARE_FRESH_SECS - 1);
+        assert_eq!(
+            order_candidates(&l, &st, now, &addrs())[0],
+            "1.1.1.1:443",
+            "stale verification is ignored"
+        );
+        assert!(
+            !State::from_text(&st.to_text())
+                .spare
+                .contains_key("udp://1.1.1.1:444"),
+            "runtime only"
+        );
     }
 
     #[test]
@@ -4059,11 +4832,20 @@ mod learning_tests {
         let l = Limits::default();
         let mut st = State::default();
         let now = 4_000_000;
-        let three: Vec<String> = ["1.1.1.1:443", "udp://1.1.1.1:444", "ktunnel://1.1.1.1:445"].map(String::from).to_vec();
-        assert_eq!(order_candidates(&l, &st, now, &three), three, "equal scores keep the given order");
+        let three: Vec<String> = ["1.1.1.1:443", "udp://1.1.1.1:444", "ktunnel://1.1.1.1:445"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            order_candidates(&l, &st, now, &three),
+            three,
+            "equal scores keep the given order"
+        );
         st.failed.insert(three[0].clone(), now - 10);
         let o = order_candidates(&l, &st, now, &three);
-        assert_eq!(o, vec![three[1].clone(), three[2].clone(), three[0].clone()]);
+        assert_eq!(
+            o,
+            vec![three[1].clone(), three[2].clone(), three[0].clone()]
+        );
     }
 
     #[test]
@@ -4083,13 +4865,25 @@ mod learning_tests {
         let now = 13 * 3600 + 100; // local hour 13 (offset 0)
         assert_eq!(canary_interval_at(&l, &st, now), CANARY_EVERY_SECS);
         st.record_window(13);
-        assert_eq!(canary_interval_at(&l, &st, now), CANARY_EVERY_SECS, "one window is not a pattern");
+        assert_eq!(
+            canary_interval_at(&l, &st, now),
+            CANARY_EVERY_SECS,
+            "one window is not a pattern"
+        );
         st.record_window(13);
         assert_eq!(canary_interval_at(&l, &st, now), 30);
-        assert_eq!(canary_interval_at(&l, &st, 5 * 3600), CANARY_EVERY_SECS, "other hours are unaffected");
+        assert_eq!(
+            canary_interval_at(&l, &st, 5 * 3600),
+            CANARY_EVERY_SECS,
+            "other hours are unaffected"
+        );
         let back = State::from_text(&format!("{}K|99|3\nK|x|1\nK|4|zz\n", st.to_text()));
         assert_eq!(back.window_hours[13], 2);
-        assert_eq!(back.window_hours.iter().sum::<u32>(), 2, "garbage lines are ignored");
+        assert_eq!(
+            back.window_hours.iter().sum::<u32>(),
+            2,
+            "garbage lines are ignored"
+        );
         st.record_window(200); // out-of-range hour must not panic
     }
 
@@ -4111,7 +4905,11 @@ mod learning_tests {
             ("baran://1.2.3.4:4443", "baran", "dgram"),
             ("kavir://1.2.3.4:4443", "kavir", "dgram"),
             ("sarab://1.2.3.4:4443", "sarab", "asymmetric"),
-            ("badsaba://1.2.3.4:53/t.example.com", "badsaba", "dns-covert"),
+            (
+                "badsaba://1.2.3.4:53/t.example.com",
+                "badsaba",
+                "dns-covert",
+            ),
             ("simorgh://1.2.3.4:443", "simorgh", "swarm"),
             ("fhss://1.2.3.4:20000", "fhss", "radio-wave"),
             ("chirp://1.2.3.4:20001", "chirp", "radio-wave"),
@@ -4143,7 +4941,16 @@ mod learning_tests {
         let w = crate::fleet_oracle::FleetAdvisory::sign_wire(&sk1, now - 1, 800, 500, 95, "udp");
         oracle.ingest_wire(&w, now);
         let mut st = State::default();
-        assert_eq!(st.apply_oracle_penalties(&oracle, &["udp://1.1.1.1:4443".into(), "fhss://1.1.1.1:20000".into()], 1, 80.0, now), 1);
+        assert_eq!(
+            st.apply_oracle_penalties(
+                &oracle,
+                &["udp://1.1.1.1:4443".into(), "fhss://1.1.1.1:20000".into()],
+                1,
+                80.0,
+                now
+            ),
+            1
+        );
         assert!(st.failed.contains_key("udp://1.1.1.1:4443"));
     }
 }
@@ -4167,7 +4974,11 @@ mod sentinel_tests {
 
     #[test]
     fn learned_quality_can_beat_a_slightly_faster_carrier() {
-        let res = vec![("fast".to_string(), d(100)), ("trusted".to_string(), d(250)), ("dead".to_string(), None)];
+        let res = vec![
+            ("fast".to_string(), d(100)),
+            ("trusted".to_string(), d(250)),
+            ("dead".to_string(), None),
+        ];
         let q = |a: &str| if a == "trusted" { 3000 } else { 0 };
         let out = rank_path_test_learned(res, q, |_| false);
         assert_eq!(out, vec!["trusted".to_string(), "fast".to_string()]);
@@ -4178,17 +4989,28 @@ mod sentinel_tests {
         let res = vec![("burnt".to_string(), d(100)), ("clean".to_string(), d(900))];
         let out = rank_path_test_learned(res, |_| 0, |a| a == "burnt");
         assert_eq!(out[0], "clean");
-        let res2 = vec![("burnt".to_string(), d(100)), ("clean".to_string(), d(3500))];
+        let res2 = vec![
+            ("burnt".to_string(), d(100)),
+            ("clean".to_string(), d(3500)),
+        ];
         let out2 = rank_path_test_learned(res2, |_| 0, |a| a == "burnt");
         assert_eq!(out2[0], "burnt");
         // alone, a penalised carrier is still offered
         let res3 = vec![("burnt".to_string(), d(100))];
-        assert_eq!(rank_path_test_learned(res3, |_| 0, |_| true), vec!["burnt".to_string()]);
+        assert_eq!(
+            rank_path_test_learned(res3, |_| 0, |_| true),
+            vec!["burnt".to_string()]
+        );
     }
 
     #[test]
     fn equal_costs_keep_incoming_order_and_blocked_are_dropped() {
-        let res = vec![("a".to_string(), d(200)), ("b".to_string(), d(200)), ("c".to_string(), None), ("d".to_string(), d(200))];
+        let res = vec![
+            ("a".to_string(), d(200)),
+            ("b".to_string(), d(200)),
+            ("c".to_string(), None),
+            ("d".to_string(), d(200)),
+        ];
         let out = rank_path_test_learned(res, |_| 0, |_| false);
         assert_eq!(out, vec!["a".to_string(), "b".to_string(), "d".to_string()]);
         assert!(rank_path_test_learned(Vec::new(), |_| 0, |_| false).is_empty());
@@ -4201,35 +5023,75 @@ mod sentinel_tests {
     }
     #[test]
     fn quality_recovery_needs_clearly_better_samples_not_marginal_ones() {
-        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 50.0, jitter_ms: 3.0, goodput_kbps: 1000.0, streams_active: 2, frozen: false };
+        let healthy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 50.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 1000.0,
+            streams_active: 2,
+            frozen: false,
+        };
         let mut q = QualityDropDetector::new();
-        for _ in 0..5 { q.observe(healthy); }
-        let bad = QualitySample { loss_pct: 30.0, ..healthy };
+        for _ in 0..5 {
+            q.observe(healthy);
+        }
+        let bad = QualitySample {
+            loss_pct: 30.0,
+            ..healthy
+        };
         q.observe(bad);
         assert_eq!(q.observe(bad), QualityEvent::Drop);
         // Marginal: loss 10% is below the 12% drop line but above the 6%
         // recovery line, so it must not count toward recovery.
-        let marginal = QualitySample { loss_pct: 10.0, ..healthy };
+        let marginal = QualitySample {
+            loss_pct: 10.0,
+            ..healthy
+        };
         for _ in 0..5 {
             assert_eq!(q.observe(marginal), QualityEvent::Recovering);
         }
         assert!(q.is_latched());
-        q.observe(healthy); q.observe(healthy);
+        q.observe(healthy);
+        q.observe(healthy);
         assert_eq!(q.observe(healthy), QualityEvent::Recovered);
     }
 
     #[test]
     fn quality_idle_trickle_does_not_teach_goodput_baseline_and_freeze_is_severe() {
-        let busy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 50.0, jitter_ms: 3.0, goodput_kbps: 2000.0, streams_active: 4, frozen: false };
+        let busy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 50.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 2000.0,
+            streams_active: 4,
+            frozen: false,
+        };
         let mut q = QualityDropDetector::new();
-        for _ in 0..10 { q.observe(busy); }
+        for _ in 0..10 {
+            q.observe(busy);
+        }
         let base_before = q.baseline_goodput_kbps.unwrap();
-        let idle = QualitySample { goodput_kbps: 2.0, streams_active: 0, ..busy };
-        for _ in 0..20 { q.observe(idle); }
-        assert!(q.baseline_goodput_kbps.unwrap() > base_before * 0.9,
-            "idle trickle dragged baseline: {:?}", q.baseline_goodput_kbps);
+        let idle = QualitySample {
+            goodput_kbps: 2.0,
+            streams_active: 0,
+            ..busy
+        };
+        for _ in 0..20 {
+            q.observe(idle);
+        }
+        assert!(
+            q.baseline_goodput_kbps.unwrap() > base_before * 0.9,
+            "idle trickle dragged baseline: {:?}",
+            q.baseline_goodput_kbps
+        );
         // Freeze: two consecutive frozen samples confirm a drop with reason.
-        let frozen = QualitySample { frozen: true, goodput_kbps: 0.0, ..busy };
+        let frozen = QualitySample {
+            frozen: true,
+            goodput_kbps: 0.0,
+            ..busy
+        };
         assert_eq!(q.observe(frozen), QualityEvent::Suspect);
         assert_eq!(q.observe(frozen), QualityEvent::Drop);
         assert!(q.last_reason.contains("یخ‌زدگی"), "{}", q.last_reason);
@@ -4239,8 +5101,14 @@ mod sentinel_tests {
     fn hourly_profile_uses_rate_neighbours_and_decays() {
         let mut st = State::default();
         // sbsx wins at 21:00, fails at 03:00; wss opposite.
-        for _ in 0..8 { st.record_hourly_win(21, "sbsx"); st.record_hourly_fail(21, "wss"); }
-        for _ in 0..8 { st.record_hourly_fail(3, "sbsx"); st.record_hourly_win(3, "wss"); }
+        for _ in 0..8 {
+            st.record_hourly_win(21, "sbsx");
+            st.record_hourly_fail(21, "wss");
+        }
+        for _ in 0..8 {
+            st.record_hourly_fail(3, "sbsx");
+            st.record_hourly_win(3, "wss");
+        }
         assert!(st.hourly_affinity_bonus(21, "sbsx") > 200);
         assert!(st.hourly_affinity_bonus(21, "wss") < -200);
         assert!(st.hourly_affinity_bonus(3, "sbsx") < -200);
@@ -4250,7 +5118,9 @@ mod sentinel_tests {
         assert_eq!(st.hourly_affinity_bonus(12, "udp"), 0);
         // Decay: flooding one cell halves old counters instead of growing forever.
         let mut st2 = State::default();
-        for _ in 0..41 { st2.record_hourly_win(10, "tcp"); }
+        for _ in 0..41 {
+            st2.record_hourly_win(10, "tcp");
+        }
         let w = st2.hourly_wins[&(10, "tcp".to_string())];
         assert!(w <= 21, "wins should have decayed, got {w}");
         // Persistence roundtrip including fails.
@@ -4278,7 +5148,10 @@ mod sentinel_tests {
         let mut st = State::default();
         st.down_hours[21] = 6;
         st.down_hours[9] = 1;
-        assert!(prewarm_due(&st, 20, false), "21:00 is dangerous, warm at 20:00");
+        assert!(
+            prewarm_due(&st, 20, false),
+            "21:00 is dangerous, warm at 20:00"
+        );
         assert!(!prewarm_due(&st, 8, false));
         assert!(prewarm_due(&st, 8, true), "suspect quality always prewarms");
         assert!(st.hour_risk(21) > 0.9 && st.hour_risk(9) < 0.3);
@@ -4297,7 +5170,10 @@ mod sentinel_tests {
 
         let ranked = vec!["wss".to_string(), "sbsx".to_string()];
         // Current is best and calm: stay.
-        assert_eq!(decide_cycle(&ranked, "wss", false, false), CycleDecision::Stay);
+        assert_eq!(
+            decide_cycle(&ranked, "wss", false, false),
+            CycleDecision::Stay
+        );
         // Current degraded, better verified: switch recommended.
         assert!(matches!(
             decide_cycle(&ranked, "sbsx", true, false),
@@ -4315,7 +5191,9 @@ mod sentinel_tests {
         ));
         // Nothing verified: stay (never switch into the void).
         assert_eq!(decide_cycle(&[], "wss", true, true), CycleDecision::Stay);
-        assert!(decide_cycle(&ranked, "sbsx", true, false).describe_fa("sbsx").contains("سوییچ"));
+        assert!(decide_cycle(&ranked, "sbsx", true, false)
+            .describe_fa("sbsx")
+            .contains("سوییچ"));
     }
 
     #[test]
@@ -4324,22 +5202,42 @@ mod sentinel_tests {
         let one = vec!["udp://203.0.113.7:4447".to_string()];
         assert!(single_host(&one));
         let gen = same_host_candidates(&one, &one[0]);
-        assert!(gen.contains(&"ws://203.0.113.7:2052".to_string()), "{gen:?}");
-        assert!(gen.contains(&"sbsx://203.0.113.7:443".to_string()), "{gen:?}");
+        assert!(
+            gen.contains(&"ws://203.0.113.7:2052".to_string()),
+            "{gen:?}"
+        );
+        assert!(
+            gen.contains(&"sbsx://203.0.113.7:443".to_string()),
+            "{gen:?}"
+        );
         assert!(gen.contains(&"203.0.113.7:443".to_string()), "{gen:?}");
-        assert!(!gen.iter().any(|a| carrier_of(a) == "udp"), "no duplicate method: {gen:?}");
-        assert!(!gen.iter().any(|a| matches!(carrier_of(a), "gost" | "badsaba" | "spoof" | "ssh")));
+        assert!(
+            !gen.iter().any(|a| carrier_of(a) == "udp"),
+            "no duplicate method: {gen:?}"
+        );
+        assert!(!gen
+            .iter()
+            .any(|a| matches!(carrier_of(a), "gost" | "badsaba" | "spoof" | "ssh")));
         // Main port is learned from a tcp/auto/sbsx member.
         let tcp = vec!["203.0.113.7:8443".to_string()];
         let gen = same_host_candidates(&tcp, &tcp[0]);
-        assert!(gen.contains(&"sbsx://203.0.113.7:8443".to_string()), "{gen:?}");
-        assert!(gen.contains(&"udp://203.0.113.7:4447".to_string()), "{gen:?}");
+        assert!(
+            gen.contains(&"sbsx://203.0.113.7:8443".to_string()),
+            "{gen:?}"
+        );
+        assert!(
+            gen.contains(&"udp://203.0.113.7:4447".to_string()),
+            "{gen:?}"
+        );
         // IPv6 host stays bracketed.
         let v6 = vec!["ws://[2404:a140::1]:2052".to_string()];
         let gen = same_host_candidates(&v6, &v6[0]);
         assert!(gen.iter().all(|a| a.contains("[2404:a140::1]")), "{gen:?}");
         // Multi-Exit pools never expand: steering beats method switching.
-        let two = vec!["ws://203.0.113.7:2052".to_string(), "ws://198.51.100.9:2052".to_string()];
+        let two = vec![
+            "ws://203.0.113.7:2052".to_string(),
+            "ws://198.51.100.9:2052".to_string(),
+        ];
         assert!(!single_host(&two));
         assert_eq!(expand_candidates(&two, &two[0]), two);
         // Single host, several methods: only the missing ones are added.
@@ -4354,16 +5252,31 @@ mod sentinel_tests {
 
     #[test]
     fn single_host_method_switch_keeps_healthy_baseline() {
-        let healthy = QualitySample { reachable: true, loss_pct: 0.0, rtt_ms: 60.0, jitter_ms: 3.0, goodput_kbps: 2000.0, streams_active: 2, frozen: false };
+        let healthy = QualitySample {
+            reachable: true,
+            loss_pct: 0.0,
+            rtt_ms: 60.0,
+            jitter_ms: 3.0,
+            goodput_kbps: 2000.0,
+            streams_active: 2,
+            frozen: false,
+        };
         let mut q = QualityDropDetector::new();
         for _ in 0..5 {
             q.observe(healthy);
         }
         let base = q.baseline_rtt_ms.unwrap();
-        let bad = QualitySample { loss_pct: 40.0, rtt_ms: 600.0, ..healthy };
+        let bad = QualitySample {
+            loss_pct: 40.0,
+            rtt_ms: 600.0,
+            ..healthy
+        };
         q.observe(bad);
         assert_eq!(q.observe(bad), QualityEvent::Drop);
-        assert!(q.is_severe_latched(), "fast lane must fire on the only Exit too");
+        assert!(
+            q.is_severe_latched(),
+            "fast lane must fire on the only Exit too"
+        );
         // Same-host method switch: baseline survives, latch clears, and a
         // still-bad new method re-detects against the healthy baseline.
         q.reset_keeping_baseline();
@@ -4392,7 +5305,10 @@ mod sentinel_tests {
             flapping: false,
             dampened: false,
         };
-        let snaps = vec![snap("udp://203.0.113.7:4447"), snap("ws://203.0.113.7:2052")];
+        let snaps = vec![
+            snap("udp://203.0.113.7:4447"),
+            snap("ws://203.0.113.7:2052"),
+        ];
         assert!(steering_target(&snaps, "udp://203.0.113.7:4447").is_none());
     }
 }

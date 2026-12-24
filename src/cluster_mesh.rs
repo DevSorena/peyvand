@@ -84,7 +84,9 @@ pub struct MeshVerifier {
 
 impl MeshVerifier {
     pub fn new() -> Self {
-        Self { seen_nonces: Mutex::new(HashMap::new()) }
+        Self {
+            seen_nonces: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn verify(
@@ -134,18 +136,18 @@ pub struct DnsTargetRecords {
     pub aaaa_records: Vec<String>,
 }
 
-pub fn compute_dns_records(
-    hubs: &[HubBeat],
-    mode: DnsMode,
-    slot_index: u64,
-) -> DnsTargetRecords {
+pub fn compute_dns_records(hubs: &[HubBeat], mode: DnsMode, slot_index: u64) -> DnsTargetRecords {
     let writer = elect_dns_writer(hubs);
     let healthy: Vec<&HubBeat> = hubs
         .iter()
         .filter(|h| !h.healthy_pools.is_empty() && !h.public_ipv4.is_empty())
         .collect();
     if healthy.is_empty() {
-        return DnsTargetRecords { writer_node_id: writer, a_records: vec![], aaaa_records: vec![] };
+        return DnsTargetRecords {
+            writer_node_id: writer,
+            a_records: vec![],
+            aaaa_records: vec![],
+        };
     }
 
     let selected: Vec<&HubBeat> = match mode {
@@ -189,7 +191,11 @@ pub fn compute_dns_records(
         }
     }
 
-    DnsTargetRecords { writer_node_id: writer, a_records, aaaa_records }
+    DnsTargetRecords {
+        writer_node_id: writer,
+        a_records,
+        aaaa_records,
+    }
 }
 
 /// Commands (printed by `mesh hub-fwd`) that forward `port` to the peer hub.
@@ -197,7 +203,11 @@ pub fn compute_dns_records(
 /// to that chain, so pasting the printed commands forwarded nothing. Now the chain is hooked from
 /// PREROUTING, ip_forward is enabled, and re-running does not pile up duplicate rules (flush our
 /// own chain; delete-then-add for the hook and MASQUERADE rules). The peer must be a valid IPv4.
-pub fn render_hub_forward_rules(port: u16, proto: &str, peer_hub_ip: &str) -> Result<Vec<Vec<String>>> {
+pub fn render_hub_forward_rules(
+    port: u16,
+    proto: &str,
+    peer_hub_ip: &str,
+) -> Result<Vec<Vec<String>>> {
     let protos: Vec<&str> = match proto {
         "tcp" => vec!["tcp"],
         "udp" => vec!["udp"],
@@ -226,11 +236,62 @@ pub fn render_hub_forward_rules(port: u16, proto: &str, peer_hub_ip: &str) -> Re
         ipt(&["-F", chain]), // re-running must not duplicate our DNAT rules
     ];
     for p in protos {
-        cmds.push(ipt(&["-A", chain, "-p", p, "--dport", port_s.as_str(), "-j", "DNAT", "--to-destination", dest.as_str()]));
-        cmds.push(ipt(&["-D", "PREROUTING", "-p", p, "--dport", port_s.as_str(), "-j", chain])); // no-op if absent
-        cmds.push(ipt(&["-A", "PREROUTING", "-p", p, "--dport", port_s.as_str(), "-j", chain]));
-        cmds.push(ipt(&["-D", "POSTROUTING", "-p", p, "-d", peer_s.as_str(), "--dport", port_s.as_str(), "-j", "MASQUERADE"]));
-        cmds.push(ipt(&["-A", "POSTROUTING", "-p", p, "-d", peer_s.as_str(), "--dport", port_s.as_str(), "-j", "MASQUERADE"]));
+        cmds.push(ipt(&[
+            "-A",
+            chain,
+            "-p",
+            p,
+            "--dport",
+            port_s.as_str(),
+            "-j",
+            "DNAT",
+            "--to-destination",
+            dest.as_str(),
+        ]));
+        cmds.push(ipt(&[
+            "-D",
+            "PREROUTING",
+            "-p",
+            p,
+            "--dport",
+            port_s.as_str(),
+            "-j",
+            chain,
+        ])); // no-op if absent
+        cmds.push(ipt(&[
+            "-A",
+            "PREROUTING",
+            "-p",
+            p,
+            "--dport",
+            port_s.as_str(),
+            "-j",
+            chain,
+        ]));
+        cmds.push(ipt(&[
+            "-D",
+            "POSTROUTING",
+            "-p",
+            p,
+            "-d",
+            peer_s.as_str(),
+            "--dport",
+            port_s.as_str(),
+            "-j",
+            "MASQUERADE",
+        ]));
+        cmds.push(ipt(&[
+            "-A",
+            "POSTROUTING",
+            "-p",
+            p,
+            "-d",
+            peer_s.as_str(),
+            "--dport",
+            port_s.as_str(),
+            "-j",
+            "MASQUERADE",
+        ]));
     }
     Ok(cmds)
 }
@@ -294,7 +355,9 @@ pub struct PeyvandMeshVerifier {
 
 impl PeyvandMeshVerifier {
     pub fn new() -> Self {
-        Self { seen_nonces: Mutex::new(HashMap::new()) }
+        Self {
+            seen_nonces: Mutex::new(HashMap::new()),
+        }
     }
 
     pub fn verify_headers(
@@ -307,9 +370,18 @@ impl PeyvandMeshVerifier {
         if secret.is_empty() {
             bail!("no cluster secret");
         }
-        let ts = headers.get("x-peyvand-ts").map(|s| s.as_str()).unwrap_or("");
-        let nonce = headers.get("x-peyvand-nonce").map(|s| s.as_str()).unwrap_or("");
-        let sig = headers.get("x-peyvand-sig").map(|s| s.as_str()).unwrap_or("");
+        let ts = headers
+            .get("x-peyvand-ts")
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let nonce = headers
+            .get("x-peyvand-nonce")
+            .map(|s| s.as_str())
+            .unwrap_or("");
+        let sig = headers
+            .get("x-peyvand-sig")
+            .map(|s| s.as_str())
+            .unwrap_or("");
         let sec: u64 = ts.parse().context("unsigned")?;
         if nonce.len() < 16 || sig.is_empty() {
             bail!("unsigned");
@@ -579,7 +651,10 @@ impl MeshCode {
             .set("u", self.url.clone())
             .set("a", self.ip.clone())
             .set("s", self.secret.clone());
-        format!("{MESH_CODE_HEAD}{}", hjson::b64url_encode(j.to_string_compact().as_bytes()))
+        format!(
+            "{MESH_CODE_HEAD}{}",
+            hjson::b64url_encode(j.to_string_compact().as_bytes())
+        )
     }
 
     pub fn parse(s: &str) -> Result<Self> {
@@ -714,7 +789,11 @@ impl ClusterMeshConfig {
     }
 
     pub fn from_json(j: &Json) -> Result<Self> {
-        let hubs = j.arr_of("hubs").iter().filter_map(HubPeer::from_json).collect();
+        let hubs = j
+            .arr_of("hubs")
+            .iter()
+            .filter_map(HubPeer::from_json)
+            .collect();
         let healthy_pools = j
             .arr_of("healthy_pools")
             .into_iter()
@@ -871,9 +950,16 @@ impl MeshNode {
 
         let mut self_beat = self.self_beat();
         self_beat.hubs = cur_hubs;
-        let (ans, lat) = self.post_beat(&mc.url, "/hello", &secret, &self_beat).await?;
+        let (ans, lat) = self
+            .post_beat(&mc.url, "/hello", &secret, &self_beat)
+            .await?;
         if ans.id != mc.id {
-            bail!("hub at {} answered as {}, expected {}", mc.url, ans.id, mc.id);
+            bail!(
+                "hub at {} answered as {}, expected {}",
+                mc.url,
+                ans.id,
+                mc.id
+            );
         }
         let peer = HubPeer {
             id: ans.id.clone(),
@@ -924,14 +1010,23 @@ impl MeshNode {
         let Some(peer) = gone else {
             return false;
         };
-        self.runtime.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         let mut bye = self.self_beat();
         bye.bye = true;
         let _ = self.post_beat(&peer.url, "/beat", &secret, &bye).await;
         true
     }
 
-    pub async fn post_beat(&self, url: &str, path: &str, secret: &str, beat: &MeshBeat) -> Result<(MeshBeat, f64)> {
+    pub async fn post_beat(
+        &self,
+        url: &str,
+        path: &str,
+        secret: &str,
+        beat: &MeshBeat,
+    ) -> Result<(MeshBeat, f64)> {
         let body = beat.to_json().to_string_compact();
         let start = Instant::now();
         let (status, hdrs, data) = mesh_http_post(url, path, secret, body.as_bytes()).await?;
@@ -1007,7 +1102,11 @@ impl MeshNode {
             out.push(HubBeat {
                 node_id: cfg.node_id.clone(),
                 public_ipv4: cfg.public_ip.clone(),
-                public_ipv6: if cfg.public_ip6.is_empty() { None } else { Some(cfg.public_ip6.clone()) },
+                public_ipv6: if cfg.public_ip6.is_empty() {
+                    None
+                } else {
+                    Some(cfg.public_ip6.clone())
+                },
                 healthy_pools: cfg.healthy_pools.clone(),
                 has_nat_pools: false,
                 can_reach_dns_provider: true,
@@ -1032,7 +1131,11 @@ impl MeshNode {
             out.push(HubBeat {
                 node_id: h.beat.id.clone(),
                 public_ipv4: h.beat.ip.clone(),
-                public_ipv6: if h.beat.ip6.is_empty() { None } else { Some(h.beat.ip6.clone()) },
+                public_ipv6: if h.beat.ip6.is_empty() {
+                    None
+                } else {
+                    Some(h.beat.ip6.clone())
+                },
                 healthy_pools: pools,
                 has_nat_pools: false,
                 can_reach_dns_provider: !h.beat.dns_down,
@@ -1062,15 +1165,25 @@ impl MeshNode {
         }
     }
 
-    async fn handle_http_conn(self: &Arc<Self>, mut stream: TcpStream, peer_addr: SocketAddr) -> Result<()> {
-        let Some((method, path, headers, body)) = read_http_request(&mut stream, 65536).await? else {
+    async fn handle_http_conn(
+        self: &Arc<Self>,
+        mut stream: TcpStream,
+        peer_addr: SocketAddr,
+    ) -> Result<()> {
+        let Some((method, path, headers, body)) = read_http_request(&mut stream, 65536).await?
+        else {
             return Ok(());
         };
         if method != "POST" {
             write_http_response(&mut stream, 404, &[], b"not found").await?;
             return Ok(());
         }
-        let secret = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).secret.clone();
+        let secret = self
+            .cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .secret
+            .clone();
         if secret.is_empty()
             || self
                 .verifier
@@ -1138,37 +1251,40 @@ impl MeshNode {
                         if in_beat.bye {
                             cfg.hubs.retain(|h| h.id != in_beat.id);
                             self.persist_locked(&cfg);
-                            self.runtime.lock().unwrap_or_else(|e| e.into_inner()).remove(&in_beat.id);
+                            self.runtime
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&in_beat.id);
                             None
                         } else if !hello && !known {
                             Some((404, b"not found"))
                         } else if hello {
-                        let ip = if in_beat.ip.is_empty() {
-                            peer_addr.ip().to_string()
-                        } else {
-                            in_beat.ip.clone()
-                        };
-                        let url = if ip.contains(':') {
-                            format!("http://[{}]:{}", ip, in_beat.port)
-                        } else {
-                            format!("http://{}:{}", ip, in_beat.port)
-                        };
-                        cfg.upsert_hub(HubPeer {
-                            id: in_beat.id.clone(),
-                            name: in_beat.name.clone(),
-                            url,
-                            public_ip: ip,
-                        });
-                        self.persist_locked(&cfg);
-                        for o in &in_beat.hubs {
-                            if o.id != cfg.node_id && !cfg.hubs.iter().any(|h| h.id == o.id) {
-                                to_meet.push(o.clone());
+                            let ip = if in_beat.ip.is_empty() {
+                                peer_addr.ip().to_string()
+                            } else {
+                                in_beat.ip.clone()
+                            };
+                            let url = if ip.contains(':') {
+                                format!("http://[{}]:{}", ip, in_beat.port)
+                            } else {
+                                format!("http://{}:{}", ip, in_beat.port)
+                            };
+                            cfg.upsert_hub(HubPeer {
+                                id: in_beat.id.clone(),
+                                name: in_beat.name.clone(),
+                                url,
+                                public_ip: ip,
+                            });
+                            self.persist_locked(&cfg);
+                            for o in &in_beat.hubs {
+                                if o.id != cfg.node_id && !cfg.hubs.iter().any(|h| h.id == o.id) {
+                                    to_meet.push(o.clone());
+                                }
                             }
+                            None
+                        } else {
+                            None
                         }
-                        None
-                    } else {
-                        None
-                    }
                     }
                 };
                 if let Some((code, msg)) = reject_status {
@@ -1186,7 +1302,12 @@ impl MeshNode {
                 }
                 let mut out_beat = self.self_beat();
                 if hello {
-                    out_beat.hubs = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).hubs.clone();
+                    out_beat.hubs = self
+                        .cfg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .hubs
+                        .clone();
                 }
                 let out_str = out_beat.to_json().to_string_compact();
                 let hdrs = make_signed_headers(&secret, out_str.as_bytes());
@@ -1248,7 +1369,11 @@ pub(crate) fn parse_http_url(base_url: &str) -> Result<(String, u16, String)> {
             .unwrap_or(80);
         Ok((host, port, base_path))
     } else if let Some((h, p)) = hostport.rsplit_once(':') {
-        Ok((h.to_string(), p.parse().context("invalid URL port")?, base_path))
+        Ok((
+            h.to_string(),
+            p.parse().context("invalid URL port")?,
+            base_path,
+        ))
     } else {
         Ok((hostport.to_string(), 80, base_path))
     }
@@ -1261,7 +1386,15 @@ pub(crate) async fn mesh_http_post(
     body: &[u8],
 ) -> Result<(u16, HashMap<String, String>, Vec<u8>)> {
     let full_path = format!("{MESH_ROUTE_PREFIX}{sub_path}");
-    signed_http_request("POST", base_url, &full_path, secret, body, Duration::from_millis(2500)).await
+    signed_http_request(
+        "POST",
+        base_url,
+        &full_path,
+        secret,
+        body,
+        Duration::from_millis(2500),
+    )
+    .await
 }
 
 pub(crate) async fn signed_http_request(
@@ -1411,22 +1544,22 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 // ============================================================================
 
 const AES_SBOX: [u8; 256] = [
-    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
 ];
 const AES_RCON: [u8; 7] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
 
@@ -1481,10 +1614,8 @@ fn aes256_encrypt_block(rk: &[u32; 60], blk: &[u8; 16]) -> [u8; 16] {
             *b = AES_SBOX[*b as usize];
         }
         s = [
-            s[0], s[5], s[10], s[15],
-            s[4], s[9], s[14], s[3],
-            s[8], s[13], s[2], s[7],
-            s[12], s[1], s[6], s[11],
+            s[0], s[5], s[10], s[15], s[4], s[9], s[14], s[3], s[8], s[13], s[2], s[7], s[12],
+            s[1], s[6], s[11],
         ];
         if r < 14 {
             for c in 0..4 {
@@ -1600,25 +1731,64 @@ mod tests {
         let v = MeshVerifier::new();
         let sec = b"cluster-secret-32-bytes-key-test";
         let sig = sign_heartbeat(sec, 1_700_000_000, "n1", b"{\"ok\":true}");
-        assert!(v.verify(sec, 1_700_000_000, "n1", b"{\"ok\":true}", &sig, 1_700_000_005).is_ok());
-        assert!(v.verify(sec, 1_700_000_000, "n1", b"{\"ok\":true}", &sig, 1_700_000_006).is_err());
-        assert!(v.verify(sec, 1_700_000_000, "n2", b"{\"ok\":true}", &sig, 1_700_000_200).is_err());
+        assert!(v
+            .verify(
+                sec,
+                1_700_000_000,
+                "n1",
+                b"{\"ok\":true}",
+                &sig,
+                1_700_000_005
+            )
+            .is_ok());
+        assert!(v
+            .verify(
+                sec,
+                1_700_000_000,
+                "n1",
+                b"{\"ok\":true}",
+                &sig,
+                1_700_000_006
+            )
+            .is_err());
+        assert!(v
+            .verify(
+                sec,
+                1_700_000_000,
+                "n2",
+                b"{\"ok\":true}",
+                &sig,
+                1_700_000_200
+            )
+            .is_err());
     }
 
     #[test]
     fn dns_writer_election_and_record_selection() {
         let hubs = vec![
             HubBeat {
-                node_id: "hub-b".into(), public_ipv4: "198.51.100.2".into(),
-                public_ipv6: Some("2001:db8::2".into()), healthy_pools: vec![443],
-                has_nat_pools: true, can_reach_dns_provider: true, is_controller: false,
-                weight: 1, load_pct: 20.0, ts_unix: 100,
+                node_id: "hub-b".into(),
+                public_ipv4: "198.51.100.2".into(),
+                public_ipv6: Some("2001:db8::2".into()),
+                healthy_pools: vec![443],
+                has_nat_pools: true,
+                can_reach_dns_provider: true,
+                is_controller: false,
+                weight: 1,
+                load_pct: 20.0,
+                ts_unix: 100,
             },
             HubBeat {
-                node_id: "hub-a".into(), public_ipv4: "198.51.100.1".into(),
-                public_ipv6: Some("2001:db8::1".into()), healthy_pools: vec![443],
-                has_nat_pools: false, can_reach_dns_provider: true, is_controller: true,
-                weight: 1, load_pct: 10.0, ts_unix: 100,
+                node_id: "hub-a".into(),
+                public_ipv4: "198.51.100.1".into(),
+                public_ipv6: Some("2001:db8::1".into()),
+                healthy_pools: vec![443],
+                has_nat_pools: false,
+                can_reach_dns_provider: true,
+                is_controller: true,
+                weight: 1,
+                load_pct: 10.0,
+                ts_unix: 100,
             },
         ];
         let rec = compute_dns_records(&hubs, DnsMode::Balance, 0);
@@ -1643,7 +1813,10 @@ mod tests {
         assert_eq!(pt, b"fedcba9876543210fedcba9876543210");
 
         let sealed = sync_seal(secret, "new-cluster-secret-0123456789abcdef").unwrap();
-        assert_eq!(sync_open(secret, &sealed).unwrap(), "new-cluster-secret-0123456789abcdef");
+        assert_eq!(
+            sync_open(secret, &sealed).unwrap(),
+            "new-cluster-secret-0123456789abcdef"
+        );
         assert!(sync_open("wrong-secret-0123456789abcdef0123", &sealed).is_err());
     }
 
@@ -1658,25 +1831,46 @@ mod tests {
 
         let n1 = MeshNode::new(
             ClusterMeshConfig {
-                node_id: "hub-1".into(), name: "Tehran-1".into(), public_ip: "127.0.0.1".into(),
-                public_ip6: String::new(), listen_port: p1, secret: String::new(),
-                weight: 1, master: true, healthy_pools: vec![443], hubs: vec![],
+                node_id: "hub-1".into(),
+                name: "Tehran-1".into(),
+                public_ip: "127.0.0.1".into(),
+                public_ip6: String::new(),
+                listen_port: p1,
+                secret: String::new(),
+                weight: 1,
+                master: true,
+                healthy_pools: vec![443],
+                hubs: vec![],
             },
             None,
         );
         let n2 = MeshNode::new(
             ClusterMeshConfig {
-                node_id: "hub-2".into(), name: "Tehran-2".into(), public_ip: "127.0.0.1".into(),
-                public_ip6: String::new(), listen_port: p2, secret: String::new(),
-                weight: 1, master: false, healthy_pools: vec![443], hubs: vec![],
+                node_id: "hub-2".into(),
+                name: "Tehran-2".into(),
+                public_ip: "127.0.0.1".into(),
+                public_ip6: String::new(),
+                listen_port: p2,
+                secret: String::new(),
+                weight: 1,
+                master: false,
+                healthy_pools: vec![443],
+                hubs: vec![],
             },
             None,
         );
         let n3 = MeshNode::new(
             ClusterMeshConfig {
-                node_id: "hub-3".into(), name: "Tehran-3".into(), public_ip: "127.0.0.1".into(),
-                public_ip6: String::new(), listen_port: p3, secret: String::new(),
-                weight: 1, master: false, healthy_pools: vec![443], hubs: vec![],
+                node_id: "hub-3".into(),
+                name: "Tehran-3".into(),
+                public_ip: "127.0.0.1".into(),
+                public_ip6: String::new(),
+                listen_port: p3,
+                secret: String::new(),
+                weight: 1,
+                master: false,
+                healthy_pools: vec![443],
+                hubs: vec![],
             },
             None,
         );
@@ -1696,12 +1890,20 @@ mod tests {
         let peer3 = n2.add_hub(&c3).await.unwrap();
         assert_eq!(peer3.id, "hub-3");
         tokio::time::sleep(Duration::from_millis(80)).await;
-        assert_eq!(n1.cfg.lock().unwrap_or_else(|e| e.into_inner()).secret, n3.cfg.lock().unwrap_or_else(|e| e.into_inner()).secret);
+        assert_eq!(
+            n1.cfg.lock().unwrap_or_else(|e| e.into_inner()).secret,
+            n3.cfg.lock().unwrap_or_else(|e| e.into_inner()).secret
+        );
 
         // 3. Unsigned / wrong-secret request gets stealth 404
-        let (st, _, _) = mesh_http_post(&format!("http://127.0.0.1:{p1}"), "/beat", "wrong-secret", b"{}")
-            .await
-            .unwrap();
+        let (st, _, _) = mesh_http_post(
+            &format!("http://127.0.0.1:{p1}"),
+            "/beat",
+            "wrong-secret",
+            b"{}",
+        )
+        .await
+        .unwrap();
         assert_eq!(st, 404);
 
         // 4. Heartbeat round updates runtime & DNS target records
@@ -1714,7 +1916,13 @@ mod tests {
         // 5. Graceful bye removes hub
         assert!(n2.remove_hub("hub-3").await);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!n3.cfg.lock().unwrap_or_else(|e| e.into_inner()).hubs.iter().any(|h| h.id == "hub-2"));
+        assert!(!n3
+            .cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hubs
+            .iter()
+            .any(|h| h.id == "hub-2"));
     }
 }
 
@@ -1727,14 +1935,23 @@ mod hubfwd_tests {
         let cmds = render_hub_forward_rules(443, "both", "198.51.100.9").unwrap();
         let flat: Vec<String> = cmds.iter().map(|c| c.join(" ")).collect();
         assert!(flat.iter().any(|c| c == "sysctl -w net.ipv4.ip_forward=1"));
-        assert!(flat.iter().any(|c| c == "iptables -t nat -F PEYVAND-HUBFWD"));
+        assert!(flat
+            .iter()
+            .any(|c| c == "iptables -t nat -F PEYVAND-HUBFWD"));
         for p in ["tcp", "udp"] {
             let dnat = format!("iptables -t nat -A PEYVAND-HUBFWD -p {p} --dport 443 -j DNAT --to-destination 198.51.100.9:443");
-            let hook = format!("iptables -t nat -A PREROUTING -p {p} --dport 443 -j PEYVAND-HUBFWD");
+            let hook =
+                format!("iptables -t nat -A PREROUTING -p {p} --dport 443 -j PEYVAND-HUBFWD");
             let unhook = hook.replace(" -A ", " -D ");
             assert!(flat.contains(&dnat) && flat.contains(&hook), "{p}");
-            let (i_del, i_add) = (flat.iter().position(|c| *c == unhook).unwrap(), flat.iter().position(|c| *c == hook).unwrap());
-            assert!(i_del < i_add, "delete before add so re-runs keep exactly one hook");
+            let (i_del, i_add) = (
+                flat.iter().position(|c| *c == unhook).unwrap(),
+                flat.iter().position(|c| *c == hook).unwrap(),
+            );
+            assert!(
+                i_del < i_add,
+                "delete before add so re-runs keep exactly one hook"
+            );
         }
     }
 

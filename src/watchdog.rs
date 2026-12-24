@@ -21,7 +21,9 @@ pub fn spawn_decoy_watchdog(fallback_addr: String, period: Duration) {
                 }
                 _ => {
                     stats::DECOY_UP.store(0, Relaxed);
-                    stats::log_err_rl(&format!("[watchdog] WARNING: decoy {fallback_addr} unreachable"));
+                    stats::log_err_rl(&format!(
+                        "[watchdog] WARNING: decoy {fallback_addr} unreachable"
+                    ));
                 }
             }
             sleep(period).await;
@@ -66,15 +68,34 @@ pub fn evaluate_three_layers(
     let (verdict, detail) = if !service_ok {
         (HealthVerdict::Fail, "service not running".to_string())
     } else if !session_ok {
-        (HealthVerdict::Unreachable, "no live Noise session to Exit".to_string())
+        (
+            HealthVerdict::Unreachable,
+            "no live Noise session to Exit".to_string(),
+        )
     } else if data_ok {
-        (HealthVerdict::Pass, format!("service + session + data OK ({data_rtt_ms:.1}ms)"))
+        (
+            HealthVerdict::Pass,
+            format!("service + session + data OK ({data_rtt_ms:.1}ms)"),
+        )
     } else if data_timed_out {
-        (HealthVerdict::Unreachable, "data probe timed out".to_string())
+        (
+            HealthVerdict::Unreachable,
+            "data probe timed out".to_string(),
+        )
     } else {
-        (HealthVerdict::Fail, "session up but data probe refused".to_string())
+        (
+            HealthVerdict::Fail,
+            "session up but data probe refused".to_string(),
+        )
     };
-    ThreeLayerHealth { service_ok, session_ok, data_ok, data_rtt_ms, verdict, detail }
+    ThreeLayerHealth {
+        service_ok,
+        session_ok,
+        data_ok,
+        data_rtt_ms,
+        verdict,
+        detail,
+    }
 }
 
 pub async fn check_three_layer_live(exits: &Exits, probe_addr: Option<&str>) -> ThreeLayerHealth {
@@ -86,9 +107,13 @@ pub async fn check_three_layer_live(exits: &Exits, probe_addr: Option<&str>) -> 
     };
     let t0 = Instant::now();
     match timeout(Duration::from_secs(4), TcpStream::connect(addr)).await {
-        Ok(Ok(_)) => {
-            evaluate_three_layers(service_ok, session_ok, true, t0.elapsed().as_secs_f64() * 1000.0, false)
-        }
+        Ok(Ok(_)) => evaluate_three_layers(
+            service_ok,
+            session_ok,
+            true,
+            t0.elapsed().as_secs_f64() * 1000.0,
+            false,
+        ),
         Ok(Err(_)) => evaluate_three_layers(service_ok, session_ok, false, 0.0, false),
         Err(_) => evaluate_three_layers(service_ok, session_ok, false, 0.0, true),
     }
@@ -183,11 +208,26 @@ mod tests {
 
     #[test]
     fn three_layer_verdict_and_exponential_backoff() {
-        assert_eq!(evaluate_three_layers(true, true, true, 12.5, false).verdict, HealthVerdict::Pass);
-        assert_eq!(evaluate_three_layers(false, true, true, 0.0, false).verdict, HealthVerdict::Fail);
-        assert_eq!(evaluate_three_layers(true, false, false, 0.0, false).verdict, HealthVerdict::Unreachable);
-        assert_eq!(evaluate_three_layers(true, true, false, 0.0, true).verdict, HealthVerdict::Unreachable);
-        assert_eq!(evaluate_three_layers(true, true, false, 0.0, false).verdict, HealthVerdict::Fail);
+        assert_eq!(
+            evaluate_three_layers(true, true, true, 12.5, false).verdict,
+            HealthVerdict::Pass
+        );
+        assert_eq!(
+            evaluate_three_layers(false, true, true, 0.0, false).verdict,
+            HealthVerdict::Fail
+        );
+        assert_eq!(
+            evaluate_three_layers(true, false, false, 0.0, false).verdict,
+            HealthVerdict::Unreachable
+        );
+        assert_eq!(
+            evaluate_three_layers(true, true, false, 0.0, true).verdict,
+            HealthVerdict::Unreachable
+        );
+        assert_eq!(
+            evaluate_three_layers(true, true, false, 0.0, false).verdict,
+            HealthVerdict::Fail
+        );
         assert_eq!(watchdog_backoff(1), Duration::from_secs(180));
         assert_eq!(watchdog_backoff(2), Duration::from_secs(360));
         assert_eq!(watchdog_backoff(3), Duration::from_secs(720));

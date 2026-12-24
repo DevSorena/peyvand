@@ -39,7 +39,11 @@ impl TunDevice {
         let n = nb.len().min(15);
         req.name[..n].copy_from_slice(&nb[..n]);
         let rc = unsafe {
-            libc::ioctl(file.as_raw_fd(), TUNSETIFF as _, &mut req as *mut _ as *mut libc::c_void)
+            libc::ioctl(
+                file.as_raw_fd(),
+                TUNSETIFF as _,
+                &mut req as *mut _ as *mut libc::c_void,
+            )
         };
         if rc < 0 {
             bail!("TUNSETIFF: {}", io::Error::last_os_error());
@@ -54,7 +58,10 @@ impl TunDevice {
         }
         let end = req.name.iter().position(|&b| b == 0).unwrap_or(16);
         let if_name = String::from_utf8_lossy(&req.name[..end]).into_owned();
-        Ok(TunDevice { file, name: if_name })
+        Ok(TunDevice {
+            file,
+            name: if_name,
+        })
     }
 
     pub fn as_raw_fd(&self) -> i32 {
@@ -96,25 +103,57 @@ fn raise_sysctl(key: &str, target: u64) {
 pub fn bring_up(cfg: &PeyvandLightConfig, dev: &str) -> Result<()> {
     let _ = sysrun::run(&cmd(&["ip", "addr", "flush", "dev", dev]));
     let out = sysrun::run(&cmd(&[
-        "ip", "addr", "add", &format!("{}/{}", cfg.tun_ip, cfg.prefix), "dev", dev,
+        "ip",
+        "addr",
+        "add",
+        &format!("{}/{}", cfg.tun_ip, cfg.prefix),
+        "dev",
+        dev,
     ]));
     if !out.ok {
         bail!("addr add: {}", out.stderr.trim());
     }
     // Clamp MTU to a fragmentation-safe range for UDP+header overhead (37 B stamp).
     let mtu = cfg.mtu.clamp(1280, 1400);
-    let _ = sysrun::run(&cmd(&["ip", "link", "set", "dev", dev, "mtu", &mtu.to_string()]));
+    let _ = sysrun::run(&cmd(&[
+        "ip",
+        "link",
+        "set",
+        "dev",
+        dev,
+        "mtu",
+        &mtu.to_string(),
+    ]));
     let out = sysrun::run(&cmd(&["ip", "link", "set", "dev", dev, "up"]));
     if !out.ok {
         bail!("link up: {}", out.stderr.trim());
     }
     // Large txqueuelen absorbs userspace bursts before qdisc drops.
-    let _ = sysrun::run(&cmd(&["ip", "link", "set", "dev", dev, "txqueuelen", "10000"]));
     let _ = sysrun::run(&cmd(&[
-        "ip", "route", "replace", &format!("{}/32", cfg.peer_ip), "dev", dev, "src", &cfg.tun_ip,
+        "ip",
+        "link",
+        "set",
+        "dev",
+        dev,
+        "txqueuelen",
+        "10000",
+    ]));
+    let _ = sysrun::run(&cmd(&[
+        "ip",
+        "route",
+        "replace",
+        &format!("{}/32", cfg.peer_ip),
+        "dev",
+        dev,
+        "src",
+        &cfg.tun_ip,
     ]));
     let _ = sysrun::run(&cmd(&["sysctl", "-w", "net.ipv4.ip_forward=1"]));
-    let _ = sysrun::run(&cmd(&["sysctl", "-w", &format!("net.ipv4.conf.{dev}.rp_filter=0")]));
+    let _ = sysrun::run(&cmd(&[
+        "sysctl",
+        "-w",
+        &format!("net.ipv4.conf.{dev}.rp_filter=0"),
+    ]));
     // Raise host UDP buffer caps so the 16MiB SO_*BUF requests can stick.
     raise_sysctl("net.core.rmem_max", 16_777_216);
     raise_sysctl("net.core.wmem_max", 16_777_216);

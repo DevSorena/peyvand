@@ -9,22 +9,22 @@
 //!   * Honest caveat on length masking: XOR-masking the 2-byte length header is cosmetic parser
 //!     hardening only; on-path observers still see TCP segment/frame sizes.
 
+use crate::badsaba;
 use crate::camo::{self, CamoCfg};
 use crate::ktunnel;
 use crate::link;
-use crate::badsaba;
 use crate::sangar;
 use crate::sarab;
 use crate::sbsx;
 use crate::shabnam;
-use crate::zalzal;
 use crate::spoof_carrier;
+use crate::ssh_carrier;
 use crate::transport_engine::{CarrierKind, TransportRegistry};
 use crate::transport_rank::{self, Kind as TKind};
-use crate::ssh_carrier;
 use crate::udp_transport;
-use crate::ws_transport;
 use crate::util::{ct_eq, BoxRw};
+use crate::ws_transport;
+use crate::zalzal;
 use anyhow::{bail, Context, Result};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -87,7 +87,10 @@ impl CapabilityHeader {
 
 pub trait Transport: Send + Sync {
     fn name(&self) -> &'static str;
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>>;
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>>;
 }
 
 /// Delay before the next resolved address is raced (see `util::connect_race`).
@@ -102,9 +105,16 @@ impl Transport for TcpTransport {
         "tcp"
     }
 
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         Box::pin(async move {
-            let tcp = timeout(self.connect_timeout, crate::util::connect_race(addr, RACE_STAGGER)).await??;
+            let tcp = timeout(
+                self.connect_timeout,
+                crate::util::connect_race(addr, RACE_STAGGER),
+            )
+            .await??;
             link::tune(&tcp);
             Ok(Box::new(tcp) as BoxRw)
         })
@@ -121,9 +131,16 @@ impl Transport for CamoTransport {
         "tcp+camo"
     }
 
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         Box::pin(async move {
-            let tcp = timeout(self.connect_timeout, crate::util::connect_race(addr, RACE_STAGGER)).await??;
+            let tcp = timeout(
+                self.connect_timeout,
+                crate::util::connect_race(addr, RACE_STAGGER),
+            )
+            .await??;
             link::tune(&tcp);
             camo::client(tcp, &self.cfg).await
         })
@@ -141,7 +158,10 @@ impl Transport for UdpTransport {
         "udp+arq"
     }
 
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.strip_prefix("udp://").unwrap_or(addr).to_string();
         Box::pin(async move {
             udp_transport::connect(&clean, &self.auth_key, self.connect_timeout).await
@@ -163,7 +183,10 @@ impl Transport for KtunnelTransport {
         "ktunnel+mux"
     }
 
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.strip_prefix("ktunnel://").unwrap_or(addr).to_string();
         let flows = self.flow_count;
         Box::pin(async move {
@@ -183,11 +206,12 @@ impl Transport for SbsxTransport {
         "sbsx+rs-fec"
     }
 
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.strip_prefix("sbsx://").unwrap_or(addr).to_string();
-        Box::pin(async move {
-            sbsx::connect(&clean, &self.auth_key, self.connect_timeout).await
-        })
+        Box::pin(async move { sbsx::connect(&clean, &self.auth_key, self.connect_timeout).await })
     }
 }
 
@@ -198,8 +222,13 @@ pub struct ZalzalTransport {
 }
 
 impl Transport for ZalzalTransport {
-    fn name(&self) -> &'static str { "zalzal+rlnc" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn name(&self) -> &'static str {
+        "zalzal+rlnc"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.to_string();
         Box::pin(async move { zalzal::connect(&clean, &self.auth_key, self.connect_timeout).await })
     }
@@ -212,10 +241,17 @@ pub struct ShabnamTransport {
 }
 
 impl Transport for ShabnamTransport {
-    fn name(&self) -> &'static str { "shabnam+0rtt" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn name(&self) -> &'static str {
+        "shabnam+0rtt"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.to_string();
-        Box::pin(async move { shabnam::connect(&clean, &self.auth_key, self.connect_timeout).await })
+        Box::pin(
+            async move { shabnam::connect(&clean, &self.auth_key, self.connect_timeout).await },
+        )
     }
 }
 
@@ -230,7 +266,10 @@ fn badsaba_auto_uri(auto_addr: &str) -> Option<String> {
     let target = match std::env::var("PEYVAND_BADSABA_TARGET") {
         Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
         _ => {
-            let host = auto_addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(auto_addr);
+            let host = auto_addr
+                .rsplit_once(':')
+                .map(|(h, _)| h)
+                .unwrap_or(auto_addr);
             format!("{host}:53")
         }
     };
@@ -245,8 +284,13 @@ pub struct SarabTransport {
 }
 
 impl Transport for SarabTransport {
-    fn name(&self) -> &'static str { "sarab+mirage" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn name(&self) -> &'static str {
+        "sarab+mirage"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.to_string();
         Box::pin(async move { sarab::connect(&clean, &self.auth_key, self.connect_timeout).await })
     }
@@ -259,8 +303,13 @@ pub struct SangarTransport {
 }
 
 impl Transport for SangarTransport {
-    fn name(&self) -> &'static str { "sangar+markov" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn name(&self) -> &'static str {
+        "sangar+markov"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         let clean = addr.to_string();
         Box::pin(async move { sangar::connect(&clean, &self.cfg, self.connect_timeout).await })
     }
@@ -273,9 +322,16 @@ pub struct SadafTransport {
 }
 
 impl Transport for SadafTransport {
-    fn name(&self) -> &'static str { "sadaf+srtp" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
-        Box::pin(async move { crate::sadaf::connect(addr, &self.auth_key, self.connect_timeout).await })
+    fn name(&self) -> &'static str {
+        "sadaf+srtp"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+        Box::pin(
+            async move { crate::sadaf::connect(addr, &self.auth_key, self.connect_timeout).await },
+        )
     }
 }
 
@@ -286,9 +342,16 @@ pub struct NafasTransport {
 }
 
 impl Transport for NafasTransport {
-    fn name(&self) -> &'static str { "nafas+quic-h3" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
-        Box::pin(async move { crate::nafas::connect(addr, &self.auth_key, self.connect_timeout).await })
+    fn name(&self) -> &'static str {
+        "nafas+quic-h3"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+        Box::pin(
+            async move { crate::nafas::connect(addr, &self.auth_key, self.connect_timeout).await },
+        )
     }
 }
 
@@ -299,9 +362,16 @@ pub struct TufanTransport {
 }
 
 impl Transport for TufanTransport {
-    fn name(&self) -> &'static str { "tufan+bond" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
-        Box::pin(async move { crate::tufan::connect(addr, &self.auth_key, self.connect_timeout).await })
+    fn name(&self) -> &'static str {
+        "tufan+bond"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+        Box::pin(
+            async move { crate::tufan::connect(addr, &self.auth_key, self.connect_timeout).await },
+        )
     }
 }
 
@@ -312,9 +382,16 @@ pub struct PeyghamTransport {
 }
 
 impl Transport for PeyghamTransport {
-    fn name(&self) -> &'static str { "peygham+h2-doh" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
-        Box::pin(async move { crate::peygham::connect(addr, &self.auth_key, self.connect_timeout).await })
+    fn name(&self) -> &'static str {
+        "peygham+h2-doh"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+        Box::pin(async move {
+            crate::peygham::connect(addr, &self.auth_key, self.connect_timeout).await
+        })
     }
 }
 
@@ -389,9 +466,16 @@ pub struct WsTransport {
 }
 
 impl Transport for WsTransport {
-    fn name(&self) -> &'static str { "ws" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
-        Box::pin(async move { ws_transport::connect_ws(addr, &self.auth_key, self.connect_timeout).await })
+    fn name(&self) -> &'static str {
+        "ws"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+        Box::pin(async move {
+            ws_transport::connect_ws(addr, &self.auth_key, self.connect_timeout).await
+        })
     }
 }
 
@@ -401,9 +485,16 @@ pub struct WssTransport {
 }
 
 impl Transport for WssTransport {
-    fn name(&self) -> &'static str { "wss" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
-        Box::pin(async move { ws_transport::connect_wss(addr, &self.cfg, self.connect_timeout).await })
+    fn name(&self) -> &'static str {
+        "wss"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+        Box::pin(
+            async move { ws_transport::connect_wss(addr, &self.cfg, self.connect_timeout).await },
+        )
     }
 }
 
@@ -412,8 +503,13 @@ pub struct SshTransport {
 }
 
 impl Transport for SshTransport {
-    fn name(&self) -> &'static str { "ssh+bagher" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn name(&self) -> &'static str {
+        "ssh+bagher"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         Box::pin(async move { ssh_carrier::connect_ssh(addr, self.connect_timeout).await })
     }
 }
@@ -423,8 +519,13 @@ pub struct SpoofTransport {
 }
 
 impl Transport for SpoofTransport {
-    fn name(&self) -> &'static str { "spoof+wg" }
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn name(&self) -> &'static str {
+        "spoof+wg"
+    }
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         Box::pin(async move { spoof_carrier::connect_spoof(addr, self.connect_timeout).await })
     }
 }
@@ -454,11 +555,17 @@ pub fn auto_stage_budgets(total: Duration, kinds: &[TKind]) -> Vec<Duration> {
         let each = total / kinds.len() as u32;
         return vec![each; kinds.len()];
     }
-    let reserve = (total / 4).clamp(Duration::from_secs(2), Duration::from_secs(5)).min(total);
+    let reserve = (total / 4)
+        .clamp(Duration::from_secs(2), Duration::from_secs(5))
+        .min(total);
     let share = (total - reserve) / non_tcp as u32;
     let each = share.clamp(Duration::from_millis(500), Duration::from_secs(3));
     // If the 500 ms floor would overshoot the total, shrink back to the exact share.
-    let each = if each * non_tcp as u32 + reserve > total { share } else { each };
+    let each = if each * non_tcp as u32 + reserve > total {
+        share
+    } else {
+        each
+    };
     let tcp_budget = total - each * non_tcp as u32;
     kinds
         .iter()
@@ -487,7 +594,10 @@ impl Transport for AutoTransport {
         }
     }
 
-    fn dial<'a>(&'a self, addr: &'a str) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
+    fn dial<'a>(
+        &'a self,
+        addr: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<BoxRw>> + Send + 'a>> {
         Box::pin(async move {
             if let Some(auto_addr) = addr.strip_prefix("auto://") {
                 // Carriers available for this configuration, in the static default order; the
@@ -531,36 +641,56 @@ impl Transport for AutoTransport {
                     // Hard per-stage deadline: a carrier that ignores its timeout
                     // parameter must not eat the tcp stage's reserved slice.
                     let stage = async {
-                    match kind {
-                        TKind::Zalzal => zalzal::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
-                        TKind::Shabnam => shabnam::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
-                        TKind::Sarab => sarab::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
-                        TKind::Badsaba => match badsaba_auto_uri(auto_addr) {
-                            // DNS round trips are slow: give the stage a floor of 6 s.
-                            Some(uri) => badsaba::connect(&uri, &self.udp_auth_key, stage_timeout.max(Duration::from_secs(6))).await,
-                            None => Err(anyhow::anyhow!("auto: badsaba zone not configured")),
-                        },
-                        TKind::Sangar => match &self.camo {
-                            Some(cfg) => sangar::connect(auto_addr, cfg, stage_timeout).await,
-                            None => Err(anyhow::anyhow!("auto: sangar needs camo config")),
-                        },
-                        TKind::Sbsx => sbsx::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
-                        TKind::Udp => udp_transport::connect(auto_addr, &self.udp_auth_key, stage_timeout).await,
-                        TKind::Ktunnel => {
-                            ktunnel::connect(
-                                auto_addr,
-                                &self.udp_auth_key,
-                                ktunnel::DEFAULT_KTUN_FLOWS,
-                                stage_timeout,
-                            )
-                            .await
+                        match kind {
+                            TKind::Zalzal => {
+                                zalzal::connect(auto_addr, &self.udp_auth_key, stage_timeout).await
+                            }
+                            TKind::Shabnam => {
+                                shabnam::connect(auto_addr, &self.udp_auth_key, stage_timeout).await
+                            }
+                            TKind::Sarab => {
+                                sarab::connect(auto_addr, &self.udp_auth_key, stage_timeout).await
+                            }
+                            TKind::Badsaba => match badsaba_auto_uri(auto_addr) {
+                                // DNS round trips are slow: give the stage a floor of 6 s.
+                                Some(uri) => {
+                                    badsaba::connect(
+                                        &uri,
+                                        &self.udp_auth_key,
+                                        stage_timeout.max(Duration::from_secs(6)),
+                                    )
+                                    .await
+                                }
+                                None => Err(anyhow::anyhow!("auto: badsaba zone not configured")),
+                            },
+                            TKind::Sangar => match &self.camo {
+                                Some(cfg) => sangar::connect(auto_addr, cfg, stage_timeout).await,
+                                None => Err(anyhow::anyhow!("auto: sangar needs camo config")),
+                            },
+                            TKind::Sbsx => {
+                                sbsx::connect(auto_addr, &self.udp_auth_key, stage_timeout).await
+                            }
+                            TKind::Udp => {
+                                udp_transport::connect(auto_addr, &self.udp_auth_key, stage_timeout)
+                                    .await
+                            }
+                            TKind::Ktunnel => {
+                                ktunnel::connect(
+                                    auto_addr,
+                                    &self.udp_auth_key,
+                                    ktunnel::DEFAULT_KTUN_FLOWS,
+                                    stage_timeout,
+                                )
+                                .await
+                            }
+                            TKind::Wss => match &self.camo {
+                                Some(cfg) => {
+                                    ws_transport::connect_wss(auto_addr, cfg, stage_timeout).await
+                                }
+                                None => Err(anyhow::anyhow!("auto: wss needs camo config")),
+                            },
+                            TKind::Tcp => self.tcp_stage(auto_addr, stage_timeout).await,
                         }
-                        TKind::Wss => match &self.camo {
-                            Some(cfg) => ws_transport::connect_wss(auto_addr, cfg, stage_timeout).await,
-                            None => Err(anyhow::anyhow!("auto: wss needs camo config")),
-                        },
-                        TKind::Tcp => self.tcp_stage(auto_addr, stage_timeout).await,
-                    }
                     };
                     // Badsaba is DNS-shaped and slow by design; it is the last resort
                     // and only configured with a zone, so it may overrun its slice.
@@ -587,37 +717,65 @@ impl Transport for AutoTransport {
                         TKind::Udp => CarrierKind::UdpArq,
                         TKind::Ktunnel => CarrierKind::Ktunnel,
                         TKind::Wss => CarrierKind::WssCamo,
-                        TKind::Tcp => if self.camo.is_some() { CarrierKind::TcpCamo } else { CarrierKind::Tcp },
+                        TKind::Tcp => {
+                            if self.camo.is_some() {
+                                CarrierKind::TcpCamo
+                            } else {
+                                CarrierKind::Tcp
+                            }
+                        }
                     };
                     let elapsed = t0.elapsed();
                     match res {
                         Ok(s) => {
                             transport_rank::record(auto_addr, kind, true, elapsed);
                             let rtt_ms = elapsed.as_secs_f64() * 1000.0;
-                            TransportRegistry::global().record_outcome(engine_kind, true, rtt_ms, 0);
-                            crate::intelligence::record_global_carrier_outcome(kind.as_str(), true, rtt_ms, 0.0);
+                            TransportRegistry::global().record_outcome(
+                                engine_kind,
+                                true,
+                                rtt_ms,
+                                0,
+                            );
+                            crate::intelligence::record_global_carrier_outcome(
+                                kind.as_str(),
+                                true,
+                                rtt_ms,
+                                0.0,
+                            );
                             return Ok(s);
                         }
                         Err(e) => {
                             transport_rank::record(auto_addr, kind, false, elapsed);
                             let rtt_ms = elapsed.as_secs_f64() * 1000.0;
-                            TransportRegistry::global().record_outcome(engine_kind, false, rtt_ms, 1000);
-                            crate::intelligence::record_global_carrier_outcome(kind.as_str(), false, rtt_ms, 100.0);
+                            TransportRegistry::global().record_outcome(
+                                engine_kind,
+                                false,
+                                rtt_ms,
+                                1000,
+                            );
+                            crate::intelligence::record_global_carrier_outcome(
+                                kind.as_str(),
+                                false,
+                                rtt_ms,
+                                100.0,
+                            );
                             last_err = Some(e);
                         }
                     }
                 }
-                return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("auto: no carrier available")));
+                return Err(
+                    last_err.unwrap_or_else(|| anyhow::anyhow!("auto: no carrier available"))
+                );
             }
             if addr.starts_with("wss://") {
-                let cfg = self
-                    .camo
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("wss:// requires --camo-secret and --camo-sni"))?;
+                let cfg = self.camo.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("wss:// requires --camo-secret and --camo-sni")
+                })?;
                 return ws_transport::connect_wss(addr, cfg, self.connect_timeout).await;
             }
             if addr.starts_with("ws://") {
-                return ws_transport::connect_ws(addr, &self.udp_auth_key, self.connect_timeout).await;
+                return ws_transport::connect_ws(addr, &self.udp_auth_key, self.connect_timeout)
+                    .await;
             }
             if addr.starts_with("ssh://") {
                 return ssh_carrier::connect_ssh(addr, self.connect_timeout).await;
@@ -626,7 +784,13 @@ impl Transport for AutoTransport {
                 return spoof_carrier::connect_spoof(addr, self.connect_timeout).await;
             }
             if let Some(ktun_addr) = addr.strip_prefix("ktunnel://") {
-                return ktunnel::connect(ktun_addr, &self.udp_auth_key, ktunnel::DEFAULT_KTUN_FLOWS, self.connect_timeout).await;
+                return ktunnel::connect(
+                    ktun_addr,
+                    &self.udp_auth_key,
+                    ktunnel::DEFAULT_KTUN_FLOWS,
+                    self.connect_timeout,
+                )
+                .await;
             }
             if addr.starts_with("zalzal://") {
                 return zalzal::connect(addr, &self.udp_auth_key, self.connect_timeout).await;
@@ -641,10 +805,9 @@ impl Transport for AutoTransport {
                 return badsaba::connect(addr, &self.udp_auth_key, self.connect_timeout).await;
             }
             if addr.starts_with("sangar://") {
-                let cfg = self
-                    .camo
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("sangar:// requires --camo-secret and --camo-sni"))?;
+                let cfg = self.camo.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("sangar:// requires --camo-secret and --camo-sni")
+                })?;
                 return sangar::connect(addr, cfg, self.connect_timeout).await;
             }
             if addr.starts_with("sadaf://") {
@@ -657,7 +820,8 @@ impl Transport for AutoTransport {
                 return crate::tufan::connect(addr, &self.udp_auth_key, self.connect_timeout).await;
             }
             if addr.starts_with("peygham://") {
-                return crate::peygham::connect(addr, &self.udp_auth_key, self.connect_timeout).await;
+                return crate::peygham::connect(addr, &self.udp_auth_key, self.connect_timeout)
+                    .await;
             }
             // `gost://` first-class Peyvand-Gost relay shorthand + `peyvand-gost-relay-*://` relays.
             // The relay forwards raw TCP to `?target=`, which in every manager
@@ -666,9 +830,15 @@ impl Transport for AutoTransport {
             // plain, camo-less Exit target).
             if addr.starts_with("gost://") || crate::gost_transport::scheme_of(addr).is_some() {
                 let stream = if addr.starts_with("gost://") {
-                    crate::gost_transport::connect_gost(addr, &self.udp_auth_key, self.connect_timeout).await?
+                    crate::gost_transport::connect_gost(
+                        addr,
+                        &self.udp_auth_key,
+                        self.connect_timeout,
+                    )
+                    .await?
                 } else {
-                    crate::gost_transport::connect(addr, &self.udp_auth_key, self.connect_timeout).await?
+                    crate::gost_transport::connect(addr, &self.udp_auth_key, self.connect_timeout)
+                        .await?
                 };
                 return match &self.camo {
                     Some(cfg) if !addr.contains("camo=0") => {
@@ -682,14 +852,19 @@ impl Transport for AutoTransport {
                 if crate::engines::FRP_ADVANCED.contains(&scheme) {
                     let remote = addr.split_once("://").map(|(_, r)| r).unwrap_or(addr);
                     let remote = remote.split('?').next().unwrap_or(remote);
-                    let tcp = timeout(self.connect_timeout, crate::util::connect_race(remote, RACE_STAGGER))
-                        .await
-                        .context("frp-advanced: connect timeout")??;
+                    let tcp = timeout(
+                        self.connect_timeout,
+                        crate::util::connect_race(remote, RACE_STAGGER),
+                    )
+                    .await
+                    .context("frp-advanced: connect timeout")??;
                     link::tune(&tcp);
                     // Same as gost: the forwarded target is the camo main
                     // listener, so the stream needs the camo wrap.
                     return match &self.camo {
-                        Some(cfg) if !addr.contains("camo=0") => crate::camo::client(tcp, cfg).await,
+                        Some(cfg) if !addr.contains("camo=0") => {
+                            crate::camo::client(tcp, cfg).await
+                        }
                         _ => Ok(Box::new(tcp) as BoxRw),
                     };
                 }
@@ -700,7 +875,12 @@ impl Transport for AutoTransport {
             if let Some(fnt_addr) = addr.strip_prefix("fnt://") {
                 #[cfg(feature = "fountain-carrier")]
                 {
-                    return crate::fountain_carrier::connect(fnt_addr, &self.udp_auth_key, self.connect_timeout).await;
+                    return crate::fountain_carrier::connect(
+                        fnt_addr,
+                        &self.udp_auth_key,
+                        self.connect_timeout,
+                    )
+                    .await;
                 }
                 #[cfg(not(feature = "fountain-carrier"))]
                 {
@@ -709,10 +889,28 @@ impl Transport for AutoTransport {
                 }
             }
             if let Some(udp_addr) = addr.strip_prefix("udp://") {
-                return udp_transport::connect(udp_addr, &self.udp_auth_key, self.connect_timeout).await;
+                return udp_transport::connect(udp_addr, &self.udp_auth_key, self.connect_timeout)
+                    .await;
+            }
+            // Unknown `scheme://` must fail loudly, never silently downgrade to a
+            // plain TCP dial of the literal "scheme://host" string. That hid typos
+            // and non-dialable registry carriers (baran/kavir/simorgh/...) behind a
+            // confusing DNS error -- and a scheme the operator believed was covert
+            // would have gone out as bare TCP if it had resolved.
+            if let Some((scheme, _)) = addr.split_once("://") {
+                if scheme != "tcp" {
+                    anyhow::bail!(
+                        "unknown or non-dialable carrier scheme '{scheme}://' in '{addr}'; \
+                         run `peyvand transports` for dialable carriers"
+                    );
+                }
             }
             let clean = addr.strip_prefix("tcp://").unwrap_or(addr);
-            let tcp = timeout(self.connect_timeout, crate::util::connect_race(clean, RACE_STAGGER)).await??;
+            let tcp = timeout(
+                self.connect_timeout,
+                crate::util::connect_race(clean, RACE_STAGGER),
+            )
+            .await??;
             link::tune(&tcp);
             match &self.camo {
                 Some(cfg) => camo::client(tcp, cfg).await,
@@ -743,7 +941,11 @@ fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
 }
 
 pub fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
-    let actual_salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
+    let actual_salt = if salt.is_empty() {
+        &[0u8; 32][..]
+    } else {
+        salt
+    };
     hmac_sha256(actual_salt, &[ikm])
 }
 
@@ -781,7 +983,10 @@ pub fn seal_bound_frame_into(
     out: &mut Vec<u8>,
 ) -> Result<()> {
     if payload.len() > MAX_BOUND_FRAME {
-        bail!("bound frame payload exceeds MAX_BOUND_FRAME ({})", payload.len());
+        bail!(
+            "bound frame payload exceeds MAX_BOUND_FRAME ({})",
+            payload.len()
+        );
     }
     let len_be = (payload.len() as u16).to_be_bytes();
     let mask = len_mask(&keys.len_key, seq);
@@ -801,7 +1006,11 @@ pub fn seal_bound_frame(keys: &DirectionKeys, seq: u64, payload: &[u8]) -> Resul
     Ok(out)
 }
 
-pub fn unmask_bound_len(keys: &DirectionKeys, expected_seq: u64, masked_hdr: [u8; 2]) -> Result<usize> {
+pub fn unmask_bound_len(
+    keys: &DirectionKeys,
+    expected_seq: u64,
+    masked_hdr: [u8; 2],
+) -> Result<usize> {
     let mask = len_mask(&keys.len_key, expected_seq);
     let len = u16::from_be_bytes([masked_hdr[0] ^ mask[0], masked_hdr[1] ^ mask[1]]) as usize;
     if len > MAX_BOUND_FRAME {
@@ -822,7 +1031,10 @@ pub fn verify_bound_body<'a>(
     let tag = &tag_and_payload[..BOUND_TAG_LEN];
     let payload = &tag_and_payload[BOUND_TAG_LEN..];
     let len_be = (payload_len as u16).to_be_bytes();
-    let expected = hmac_sha256(&keys.mac_key, &[&expected_seq.to_be_bytes(), &len_be, payload]);
+    let expected = hmac_sha256(
+        &keys.mac_key,
+        &[&expected_seq.to_be_bytes(), &len_be, payload],
+    );
     if !ct_eq(tag, &expected[..BOUND_TAG_LEN]) {
         bail!("channel binding MAC mismatch");
     }
@@ -894,6 +1106,106 @@ pub fn wrap_bound_stream(inner: BoxRw, tx_keys: DirectionKeys, rx_keys: Directio
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn unknown_carrier_scheme_fails_loudly_not_plain_tcp() {
+        let t = AutoTransport {
+            camo: None,
+            udp_auth_key: vec![7u8; 32],
+            connect_timeout: Duration::from_millis(200),
+        };
+        for addr in [
+            "baran://127.0.0.1:443",
+            "kavir://127.0.0.1:443",
+            "zalzla://127.0.0.1:443",
+            "quic-stream://127.0.0.1:443",
+        ] {
+            let err = t.dial(addr).await.err().expect("must error");
+            assert!(
+                err.to_string().contains("non-dialable carrier scheme"),
+                "{addr}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_dialable_carrier_scheme_needs_multi_transport() {
+        // Lock is_dialable() <-> needs_multi_transport() together: a carrier the
+        // registry recommends must route through the multi-carrier dialer (plain
+        // tcp/camo excepted), or entry would dial it as bare TCP.
+        use crate::transport_engine::CarrierKind as K;
+        let scheme = |k: K| match k {
+            K::Tcp | K::TcpCamo => None,
+            K::UdpArq => Some("udp"),
+            K::WsH2 => Some("ws"),
+            K::WssCamo => Some("wss"),
+            K::SshBagher => Some("ssh"),
+            K::SpoofWg => Some("spoof"),
+            K::Fountain => Some("fnt"),
+            other => Some(other.as_str()),
+        };
+        for k in [
+            K::Tcp,
+            K::TcpCamo,
+            K::UdpArq,
+            K::WsH2,
+            K::WssCamo,
+            K::Ktunnel,
+            K::SshBagher,
+            K::SpoofWg,
+            K::Sbsx,
+            K::Fountain,
+            K::Zalzal,
+            K::Shabnam,
+            K::Sarab,
+            K::Sangar,
+            K::Badsaba,
+            K::Sadaf,
+            K::Nafas,
+            K::Tufan,
+            K::Peygham,
+            K::Gost,
+            K::PeyvandGostRelayTls,
+            K::PeyvandGostRelayWss,
+            K::PeyvandGostRelayQuic,
+            K::PeyvandGostRelayGrpc,
+            K::PeyvandGostRelayH2,
+            K::PeyvandGostRelayKcp,
+            K::PeyvandGostRelayObfs,
+            K::FrpQuic,
+            K::FrpWssCdn,
+            K::FrpKcpTurbo,
+            K::FrpTcpmuxSni,
+            K::FrpXtcp,
+            K::FrpSudp,
+            K::FrpStealthTls,
+        ] {
+            assert!(k.is_dialable(), "{} must stay dialable", k.as_str());
+            if let Some(sc) = scheme(k) {
+                let uri = format!("{sc}://127.0.0.1:443");
+                assert!(
+                    needs_multi_transport(std::slice::from_ref(&uri)),
+                    "{uri} not routed to multi transport"
+                );
+            }
+        }
+        for k in [
+            K::QuicStream,
+            K::KcpFec,
+            K::Gre6to4,
+            K::Gre4in6,
+            K::Baran,
+            K::Kavir,
+            K::Simorgh,
+            K::Fhss,
+            K::Chirp,
+            K::Ark,
+            K::Beacon,
+            K::Wave,
+        ] {
+            assert!(!k.is_dialable(), "{} is registry-only", k.as_str());
+        }
+    }
+
     #[test]
     fn capability_negotiation_ignores_reserved_bits() {
         let h = CapabilityHeader::current(FEAT_CHANNEL_BINDING | FEAT_CAP_NEGOTIATION);
@@ -932,10 +1244,19 @@ mod tests {
     #[test]
     fn auto_cascade_budgets_reserve_time_for_tcp_stage() {
         // Live shape: sbsx, udp, ktunnel, wss dead, tcp works, 20 s total.
-        let kinds = [TKind::Sbsx, TKind::Udp, TKind::Ktunnel, TKind::Wss, TKind::Tcp];
+        let kinds = [
+            TKind::Sbsx,
+            TKind::Udp,
+            TKind::Ktunnel,
+            TKind::Wss,
+            TKind::Tcp,
+        ];
         let b = auto_stage_budgets(Duration::from_secs(20), &kinds);
         assert_eq!(b.len(), kinds.len());
-        assert!(b.iter().sum::<Duration>() <= Duration::from_secs(20), "budgets {b:?}");
+        assert!(
+            b.iter().sum::<Duration>() <= Duration::from_secs(20),
+            "budgets {b:?}"
+        );
         for (k, d) in kinds.iter().zip(&b) {
             if *k == TKind::Tcp {
                 assert!(*d >= Duration::from_secs(5), "tcp reserve too small: {d:?}");
@@ -945,20 +1266,38 @@ mod tests {
         }
         // Vanguard shape (8 non-tcp stages): still fits, tcp still reserved.
         let kinds = [
-            TKind::Zalzal, TKind::Shabnam, TKind::Sarab, TKind::Sbsx, TKind::Udp,
-            TKind::Ktunnel, TKind::Sangar, TKind::Wss, TKind::Tcp,
+            TKind::Zalzal,
+            TKind::Shabnam,
+            TKind::Sarab,
+            TKind::Sbsx,
+            TKind::Udp,
+            TKind::Ktunnel,
+            TKind::Sangar,
+            TKind::Wss,
+            TKind::Tcp,
         ];
         let b = auto_stage_budgets(Duration::from_secs(20), &kinds);
-        assert!(b.iter().sum::<Duration>() <= Duration::from_secs(20), "budgets {b:?}");
+        assert!(
+            b.iter().sum::<Duration>() <= Duration::from_secs(20),
+            "budgets {b:?}"
+        );
         assert!(*b.last().unwrap() >= Duration::from_secs(2));
-        assert!(b[..8].iter().all(|d| *d >= Duration::from_secs(1)), "stages starved: {b:?}");
+        assert!(
+            b[..8].iter().all(|d| *d >= Duration::from_secs(1)),
+            "stages starved: {b:?}"
+        );
         // Ranker may put tcp first: reserve follows the kind, not the position.
         let kinds = [TKind::Tcp, TKind::Udp, TKind::Sbsx];
         let b = auto_stage_budgets(Duration::from_secs(12), &kinds);
-        assert!(b[0] >= Duration::from_secs(3) && b.iter().sum::<Duration>() <= Duration::from_secs(12));
+        assert!(
+            b[0] >= Duration::from_secs(3) && b.iter().sum::<Duration>() <= Duration::from_secs(12)
+        );
         // Degenerate inputs stay sane.
         assert!(auto_stage_budgets(Duration::from_secs(20), &[]).is_empty());
-        assert_eq!(auto_stage_budgets(Duration::from_secs(9), &[TKind::Tcp]), vec![Duration::from_secs(9)]);
+        assert_eq!(
+            auto_stage_budgets(Duration::from_secs(9), &[TKind::Tcp]),
+            vec![Duration::from_secs(9)]
+        );
     }
 
     #[tokio::test]
@@ -995,7 +1334,10 @@ mod tests {
         raw_tx.shutdown().await.unwrap();
         let mut out = Vec::new();
         let n = bound_rx.read_to_end(&mut out).await.unwrap();
-        assert_eq!(n, 0, "tampered wire frame must deliver 0 bytes and close stream");
+        assert_eq!(
+            n, 0,
+            "tampered wire frame must deliver 0 bytes and close stream"
+        );
 
         // (c) Live wire frame replay: send valid frame seq=0 twice -> 2nd copy rejected
         let (mut raw_tx2, wire_rx2) = duplex(4096);
@@ -1006,6 +1348,9 @@ mod tests {
         raw_tx2.shutdown().await.unwrap();
         let mut out2 = Vec::new();
         bound_rx2.read_to_end(&mut out2).await.unwrap();
-        assert_eq!(out2, b"first-only", "replayed second frame must be rejected cleanly");
+        assert_eq!(
+            out2, b"first-only",
+            "replayed second frame must be rejected cleanly"
+        );
     }
 }

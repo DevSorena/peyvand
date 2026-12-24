@@ -62,6 +62,12 @@ python3 "$ROOT/scripts/ab_compare.py" "$T/A" "$T/B" >/dev/null 2>&1
 check "ab_compare: identical sides pass the clean gate" "$([ $? -eq 0 ] && echo yes || echo no)"
 python3 "$ROOT/scripts/ab_compare.py" "$T/A" "$T/B2" >/dev/null 2>&1
 check "ab_compare: a clearly worse B fails the gate" "$([ $? -eq 1 ] && echo yes || echo no)"
+mkdir "$T/C" "$T/D"
+for r in 1 2 3; do mk "$T/C/hostile_mix-200-r$r.json" 198 100 5000 40; mk "$T/D/clean-200-r$r.json" 198 100 3000 40; done
+python3 "$ROOT/scripts/ab_compare.py" "$T/C" "$T/B" >/dev/null 2>&1
+check "ab_compare: missing clean profile is INCOMPLETE (rc 2), never a pass" "$([ $? -eq 2 ] && echo yes || echo no)"
+python3 "$ROOT/scripts/ab_compare.py" "$T/A" "$T/D" >/dev/null 2>&1
+check "ab_compare: goodput-only drop with same ok% does not fail the gate" "$([ $? -eq 0 ] && echo yes || echo no)"
 python3 "$ROOT/scripts/check_baseline_regression.py" "$T/A/clean-200-r1.json" "$T/B/clean-200-r1.json" >/dev/null 2>&1
 check "baseline check: no regression passes" "$([ $? -eq 0 ] && echo yes || echo no)"
 python3 "$ROOT/scripts/check_baseline_regression.py" "$T/A/clean-200-r1.json" "$T/B2/clean-200-r1.json" >/dev/null 2>&1

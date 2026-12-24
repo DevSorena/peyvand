@@ -223,23 +223,42 @@ mod tests {
     #[test]
     fn auto_switches_to_public_returns_after_5_and_locks_30m_on_bounce() {
         let t0 = Instant::now();
-        let r = DialRouter::new(DialMode::Auto, "10.10.10.1:443".into(), "203.0.113.5:443".into());
+        let r = DialRouter::new(
+            DialMode::Auto,
+            "10.10.10.1:443".into(),
+            "203.0.113.5:443".into(),
+        );
         assert_eq!(r.tick_at(t0, false, false), Some(ActiveRoute::Public));
         assert_eq!(r.current_addr(), "203.0.113.5:443");
         for i in 1..=4 {
-            assert_eq!(r.tick_at(t0 + Duration::from_secs(60 * i), true, true), None);
+            assert_eq!(
+                r.tick_at(t0 + Duration::from_secs(60 * i), true, true),
+                None
+            );
         }
-        assert_eq!(r.tick_at(t0 + Duration::from_secs(300), true, true), Some(ActiveRoute::Gre));
+        assert_eq!(
+            r.tick_at(t0 + Duration::from_secs(300), true, true),
+            Some(ActiveRoute::Gre)
+        );
         let t_fail = t0 + Duration::from_secs(305);
         assert!(r.note_gre_connect_failed(t_fail));
         assert_eq!(r.current_addr(), "203.0.113.5:443");
         for i in 1..=10 {
-            assert_eq!(r.tick_at(t_fail + Duration::from_secs(60 * i), true, true), None);
+            assert_eq!(
+                r.tick_at(t_fail + Duration::from_secs(60 * i), true, true),
+                None
+            );
         }
         let t_unlock = t_fail + GRE_FAILBACK_LOCK + Duration::from_secs(1);
         for i in 0..4 {
-            assert_eq!(r.tick_at(t_unlock + Duration::from_secs(60 * i), true, true), None);
+            assert_eq!(
+                r.tick_at(t_unlock + Duration::from_secs(60 * i), true, true),
+                None
+            );
         }
-        assert_eq!(r.tick_at(t_unlock + Duration::from_secs(240), true, true), Some(ActiveRoute::Gre));
+        assert_eq!(
+            r.tick_at(t_unlock + Duration::from_secs(240), true, true),
+            Some(ActiveRoute::Gre)
+        );
     }
 }

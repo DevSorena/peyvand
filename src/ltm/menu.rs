@@ -1,11 +1,11 @@
 //! Interactive tunnel manager menu (integrated into `peyvand tunnels`).
 
+use super::cleanup::auto_cleanup;
 use super::config::ensure_state_dir;
 use super::drivers::{primary_ip, TunnelDriver};
-use super::peyvand_light::{self, PeyvandLightConfig};
 use super::persistence::{self, SavedTunnel};
+use super::peyvand_light::{self, PeyvandLightConfig};
 use super::registry::{by_id, PROTOCOLS};
-use super::cleanup::auto_cleanup;
 use anyhow::Result;
 use std::io::{self, Write};
 
@@ -29,7 +29,10 @@ const DEFAULT_AP_STATE: &str = "/var/lib/peyvand/autopilot.state";
 
 fn banner() {
     println!("\n======================================================");
-    println!("  Peyvand Control Center v{} (Complete Feature Console + Full Connection Test)", env!("CARGO_PKG_VERSION"));
+    println!(
+        "  Peyvand Control Center v{} (Complete Feature Console + Full Connection Test)",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("  Core + Autopilot + Harsh-Net Stealth + Blackout Ops");
     println!("======================================================");
     println!("  -- Kernel Tunnels & Light --");
@@ -144,7 +147,13 @@ fn list_protocols() {
     println!("\nSupported protocols:");
     for (i, p) in PROTOCOLS.iter().enumerate() {
         let port = p.port.map(|x| x.to_string()).unwrap_or_else(|| "-".into());
-        println!("  {:>2}. {:<16} layer={} port={}", i + 1, p.name, p.layer, port);
+        println!(
+            "  {:>2}. {:<16} layer={} port={}",
+            i + 1,
+            p.name,
+            p.layer,
+            port
+        );
     }
 }
 
@@ -163,7 +172,10 @@ fn create_tunnel() -> Result<()> {
     }
     let remote = read_line("Remote IP: ");
     let local = {
-        let s = read_line(&format!("Local bind IP [{}]: ", primary_ip().unwrap_or_default()));
+        let s = read_line(&format!(
+            "Local bind IP [{}]: ",
+            primary_ip().unwrap_or_default()
+        ));
         if s.is_empty() {
             primary_ip().unwrap_or_else(|| "0.0.0.0".into())
         } else {
@@ -185,11 +197,19 @@ fn create_tunnel() -> Result<()> {
     };
     let my_ip = {
         let s = read_line(&format!("Inner local IP [{def_my}]: "));
-        if s.is_empty() { def_my.into() } else { s }
+        if s.is_empty() {
+            def_my.into()
+        } else {
+            s
+        }
     };
     let peer_ip = {
         let s = read_line(&format!("Inner peer IP [{def_peer}]: "));
-        if s.is_empty() { def_peer.into() } else { s }
+        if s.is_empty() {
+            def_peer.into()
+        } else {
+            s
+        }
     };
     let wg_peer_pubkey = if proto.id == "wireguard" {
         let s = read_line("Peer WireGuard public key: ");
@@ -204,7 +224,17 @@ fn create_tunnel() -> Result<()> {
     let mtu: u32 = read_line("MTU [1400]: ").parse().unwrap_or(1400);
     let dev = format!("{}_0", proto.id);
     println!("[*] Creating {} on {} ...", proto.name, dev);
-    TunnelDriver::setup(proto.id, &dev, &local, &remote, &my_ip, &peer_ip, mtu, proto.port, wg_peer_pubkey.as_deref())?;
+    TunnelDriver::setup(
+        proto.id,
+        &dev,
+        &local,
+        &remote,
+        &my_ip,
+        &peer_ip,
+        mtu,
+        proto.port,
+        wg_peer_pubkey.as_deref(),
+    )?;
     persistence::add_tunnel(SavedTunnel {
         proto: proto.id.into(),
         dev: dev.clone(),
@@ -225,19 +255,35 @@ fn light_setup() -> Result<()> {
     let role = if role == "client" { "client" } else { "server" };
     let secret = {
         let s = read_line("Shared key (blank = auto): ");
-        if s.is_empty() { peyvand_light::gen_secret() } else { s }
+        if s.is_empty() {
+            peyvand_light::gen_secret()
+        } else {
+            s
+        }
     };
     let tun_name = {
         let s = read_line("Interface [peyvand_light0]: ");
-        if s.is_empty() { "peyvand_light0".into() } else { s }
+        if s.is_empty() {
+            "peyvand_light0".into()
+        } else {
+            s
+        }
     };
     let tun_ip = {
         let s = read_line("Inner IP [10.200.0.1]: ");
-        if s.is_empty() { "10.200.0.1".into() } else { s }
+        if s.is_empty() {
+            "10.200.0.1".into()
+        } else {
+            s
+        }
     };
     let peer_ip = {
         let s = read_line("Peer inner IP [10.200.0.2]: ");
-        if s.is_empty() { "10.200.0.2".into() } else { s }
+        if s.is_empty() {
+            "10.200.0.2".into()
+        } else {
+            s
+        }
     };
     let mtu: u32 = read_line("MTU [1400]: ").parse().unwrap_or(1400);
     let mut cfg = PeyvandLightConfig {
@@ -256,11 +302,19 @@ fn light_setup() -> Result<()> {
     if role == "server" {
         let port = {
             let s = read_line("Listen port [2096]: ");
-            if s.is_empty() { "2096".into() } else { s }
+            if s.is_empty() {
+                "2096".into()
+            } else {
+                s
+            }
         };
         let bind = {
             let s = read_line("Listen address [0.0.0.0]: ");
-            if s.is_empty() { "0.0.0.0".into() } else { s }
+            if s.is_empty() {
+                "0.0.0.0".into()
+            } else {
+                s
+            }
         };
         cfg.listen = format!("{bind}:{port}");
     } else {
@@ -293,7 +347,11 @@ fn optimize_sysctl() {
 fn run_qos_interactive() -> Result<()> {
     use super::qos::{self, QosProfile};
     let dev = read_line("Tunnel interface [peyvand_light0]: ");
-    let dev = if dev.is_empty() { "peyvand_light0".into() } else { dev };
+    let dev = if dev.is_empty() {
+        "peyvand_light0".into()
+    } else {
+        dev
+    };
     println!("Profiles:");
     println!("  1) host only (BBR + fq sysctl)");
     println!("  2) low-latency (fq_codel on iface)");
@@ -323,14 +381,16 @@ fn run_qos_interactive() -> Result<()> {
     Ok(())
 }
 
-
-
 fn run_bench_interactive() -> Result<()> {
-    use super::benchmark::{self, STREAM_PORT, DEFAULT_DURATION};
+    use super::benchmark::{self, DEFAULT_DURATION, STREAM_PORT};
     let role = read_line("Role [client/server]: ");
     if role == "server" {
-        let port: u16 = read_line(&format!("Port [{STREAM_PORT}]: ")).parse().unwrap_or(STREAM_PORT);
-        let dur: u64 = read_line(&format!("Duration seconds [{DEFAULT_DURATION}]: ")).parse().unwrap_or(DEFAULT_DURATION);
+        let port: u16 = read_line(&format!("Port [{STREAM_PORT}]: "))
+            .parse()
+            .unwrap_or(STREAM_PORT);
+        let dur: u64 = read_line(&format!("Duration seconds [{DEFAULT_DURATION}]: "))
+            .parse()
+            .unwrap_or(DEFAULT_DURATION);
         return benchmark::run_server_bench(port, dur);
     }
     let target = read_line("Peer inner IP (e.g. 10.99.1.2): ");
@@ -340,15 +400,26 @@ fn run_bench_interactive() -> Result<()> {
     }
     let bind = {
         let s = read_line("Bind inner IP (optional): ");
-        if s.is_empty() { None } else { Some(s) }
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     };
     let proto = {
         let s = read_line("Label/protocol name [manual]: ");
-        if s.is_empty() { "manual".into() } else { s }
+        if s.is_empty() {
+            "manual".into()
+        } else {
+            s
+        }
     };
-    let dur: u64 = read_line(&format!("Duration seconds [{}]: ", super::benchmark::DEFAULT_DURATION))
-        .parse()
-        .unwrap_or(super::benchmark::DEFAULT_DURATION);
+    let dur: u64 = read_line(&format!(
+        "Duration seconds [{}]: ",
+        super::benchmark::DEFAULT_DURATION
+    ))
+    .parse()
+    .unwrap_or(super::benchmark::DEFAULT_DURATION);
     let port: u16 = read_line(&format!("iperf port [{}]: ", super::benchmark::STREAM_PORT))
         .parse()
         .unwrap_or(super::benchmark::STREAM_PORT);
@@ -378,7 +449,10 @@ fn show_registered_transports() {
 }
 
 fn show_adaptive_apex() {
-    println!("\n{}", crate::brain::omega_status_text(Some(DEFAULT_AP_STATE)));
+    println!(
+        "\n{}",
+        crate::brain::omega_status_text(Some(DEFAULT_AP_STATE))
+    );
 }
 
 fn manage_autopilot_and_arbitrator() {
@@ -391,7 +465,9 @@ fn manage_autopilot_and_arbitrator() {
     });
     println!("  {arb_line}");
     println!("Actions:");
-    println!("  1) Force playbook (balanced | dpi_stealth | mirage | media | chrono | siphon | fnt)");
+    println!(
+        "  1) Force playbook (balanced | dpi_stealth | mirage | media | chrono | siphon | fnt)"
+    );
     println!("  2) Clear Arbitrator Tabu cooldown list");
     println!("  3) Save Brain snapshot now");
     println!("  0) Back");
@@ -432,7 +508,10 @@ fn manage_blackout_and_allowlist() {
     println!("\n--- Blackout & Allowlist Survival Panel (v0.38.0) ---");
     println!("  {}", crate::brain::with_world(|w| w.status(now)));
     println!("  {}", crate::brain::with_deadman(|d| d.status()));
-    println!("  {}", crate::brain::with_siphon(|s| s.status(now.saturating_mul(1000))));
+    println!(
+        "  {}",
+        crate::brain::with_siphon(|s| s.status(now.saturating_mul(1000)))
+    );
     println!("  {}", crate::brain::with_mirage(|m| m.status()));
     println!("Actions:");
     println!("  1) Set Siphon DNS zone");
@@ -452,12 +531,21 @@ fn manage_blackout_and_allowlist() {
         "2" => {
             let addr = read_line("Resolver ip:53 (e.g. 178.22.122.100:53): ");
             let kind_s = read_line("Record type [TXT|AAAA|HTTPS]: ");
-            let qps: u32 = read_line("Max QPS [2]: ").parse().unwrap_or(crate::siphon::DEFAULT_MAX_QPS);
-            let kind = crate::siphon::DnsRecordKind::parse(if kind_s.is_empty() { "TXT" } else { &kind_s });
+            let qps: u32 = read_line("Max QPS [2]: ")
+                .parse()
+                .unwrap_or(crate::siphon::DEFAULT_MAX_QPS);
+            let kind = crate::siphon::DnsRecordKind::parse(if kind_s.is_empty() {
+                "TXT"
+            } else {
+                &kind_s
+            });
             let ok = crate::brain::with_siphon(|s| s.add_resolver(&addr, qps, kind));
             if ok {
                 crate::brain::save_now();
-                println!("[+] Added Siphon resolver {addr} ({}, {qps} qps)", kind.as_str());
+                println!(
+                    "[+] Added Siphon resolver {addr} ({}, {qps} qps)",
+                    kind.as_str()
+                );
             } else {
                 println!("[!] Resolver already present or pool full.");
             }
@@ -472,9 +560,14 @@ fn manage_blackout_and_allowlist() {
             }
         }
         "4" => {
-            let dom = crate::world_oracle::ZoneState::parse(&read_line("Domestic [up|degraded|down]: "));
-            let edge = crate::world_oracle::ZoneState::parse(&read_line("Allowlist Edge [up|degraded|down]: "));
-            let intl = crate::world_oracle::ZoneState::parse(&read_line("International [up|degraded|down]: "));
+            let dom =
+                crate::world_oracle::ZoneState::parse(&read_line("Domestic [up|degraded|down]: "));
+            let edge = crate::world_oracle::ZoneState::parse(&read_line(
+                "Allowlist Edge [up|degraded|down]: ",
+            ));
+            let intl = crate::world_oracle::ZoneState::parse(&read_line(
+                "International [up|degraded|down]: ",
+            ));
             let tr = crate::brain::observe_zones(dom, edge, intl, now);
             crate::brain::save_now();
             println!("[+] World Oracle updated (transition={tr:?})");
@@ -489,7 +582,10 @@ fn manage_stealth_and_antiml() {
     println!("\n--- Stealth & Anti-ML Panel (v0.38.0) ---");
     println!("  {}", crate::brain::with_chrono(|c| c.status(now)));
     println!("  {}", crate::brain::with_spectral(|s| s.status()));
-    println!("  {}", crate::brain::with_ghost(|g| g.status().trim_end().to_string()));
+    println!(
+        "  {}",
+        crate::brain::with_ghost(|g| g.status().trim_end().to_string())
+    );
     println!("  {}", crate::brain::with_decoy(|d| d.status(now)));
     println!("  {}", crate::brain::with_pulse(|p| p.status()));
     println!("Actions:");
@@ -510,7 +606,10 @@ fn manage_stealth_and_antiml() {
             println!("[+] Chrono-Hop enabled={on}");
         }
         "2" => {
-            let secs: u64 = read_line("Epoch seconds [300]: ").parse().unwrap_or(300).max(30);
+            let secs: u64 = read_line("Epoch seconds [300]: ")
+                .parse()
+                .unwrap_or(300)
+                .max(30);
             crate::brain::with_chrono(|c| c.epoch_secs = secs);
             crate::brain::save_now();
             println!("[+] Chrono-Hop epoch set to {secs}s");
@@ -530,7 +629,11 @@ fn manage_stealth_and_antiml() {
         }
         "5" => {
             let range = read_line("Target range [default]: ");
-            let key = if range.is_empty() { "default" } else { range.as_str() };
+            let key = if range.is_empty() {
+                "default"
+            } else {
+                range.as_str()
+            };
             if let Some(plan) = crate::brain::with_ghost(|g| g.plan_for(key, true, true)) {
                 println!(
                     "  ghost-plan [{key}]: mode={} decoy_ttl={} real_ttl={} corrupt_cksum={} first_n={}",
@@ -544,7 +647,11 @@ fn manage_stealth_and_antiml() {
         }
         "6" => {
             let ok = crate::brain::with_pulse(|p| {
-                if let Some(wire) = p.emit(crate::covert_pulse::PulseOp::Heartbeat, (now & 0xFFFF_FFFF) as u32, b"v0.38-ok") {
+                if let Some(wire) = p.emit(
+                    crate::covert_pulse::PulseOp::Heartbeat,
+                    (now & 0xFFFF_FFFF) as u32,
+                    b"v0.38-ok",
+                ) {
                     let len = wire.len();
                     let dec = p.ingest(&wire).is_some();
                     println!("[+] Covert-Pulse frame={len}B (<=96B) roundtrip_ok={dec}");
@@ -563,7 +670,10 @@ fn manage_stealth_and_antiml() {
 
 fn show_flight_recorder() {
     let now = crate::util::now_unix();
-    println!("\n{}", crate::brain::flight_report_text(Some(DEFAULT_AP_STATE), 30));
+    println!(
+        "\n{}",
+        crate::brain::flight_report_text(Some(DEFAULT_AP_STATE), 30)
+    );
     println!("  {}", crate::brain::with_causality(|c| c.status(now)));
 }
 
@@ -609,10 +719,23 @@ fn run_pair_matrix_interactive() {
             let ip = read_line("Public IP of this server: ");
             let port = {
                 let p = read_line("Base port [29440]: ");
-                if p.is_empty() { "29440".into() } else { p }
+                if p.is_empty() {
+                    "29440".into()
+                } else {
+                    p
+                }
             };
             let _ = std::process::Command::new(&exe)
-                .args(["pair-test", "server", "--ip", &ip, "--port", &port, "--wait", "600"])
+                .args([
+                    "pair-test",
+                    "server",
+                    "--ip",
+                    &ip,
+                    "--port",
+                    &port,
+                    "--wait",
+                    "600",
+                ])
                 .status();
         }
         choice @ ("2" | "3" | "4") => {
@@ -628,12 +751,10 @@ fn run_pair_matrix_interactive() {
                     .status();
             }
         }
-        "5" => {
-            match std::fs::read_to_string("/tmp/peyvand-pair-last.txt") {
-                Ok(txt) => println!("{txt}"),
-                Err(_) => println!("No saved matrix report at /tmp/peyvand-pair-last.txt"),
-            }
-        }
+        "5" => match std::fs::read_to_string("/tmp/peyvand-pair-last.txt") {
+            Ok(txt) => println!("{txt}"),
+            Err(_) => println!("No saved matrix report at /tmp/peyvand-pair-last.txt"),
+        },
         _ => {}
     }
 }
@@ -649,8 +770,14 @@ fn show_censor_status() {
 fn generate_bootstrap_ed25519() {
     let (seed, pk) = crate::bootstrap::keygen_ed25519();
     println!("\nNew Ed25519 Bootstrap Keypair (kb2):");
-    println!("  seed (KEEP SECRET on operator): {}", crate::util::hex(&seed));
-    println!("  pubkey (embed in clients):      {}", crate::util::hex(&pk));
+    println!(
+        "  seed (KEEP SECRET on operator): {}",
+        crate::util::hex(&seed)
+    );
+    println!(
+        "  pubkey (embed in clients):      {}",
+        crate::util::hex(&pk)
+    );
 }
 
 fn show_tactical_advice() {
@@ -660,18 +787,41 @@ fn show_tactical_advice() {
         3 => crate::intelligence::NetworkMode::Critical,
         _ => crate::intelligence::NetworkMode::Normal,
     };
-    let loss_pct = crate::stats::UDP_LOSS_PER_MILLE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10.0;
+    let loss_pct =
+        crate::stats::UDP_LOSS_PER_MILLE.load(std::sync::atomic::Ordering::Relaxed) as f64 / 10.0;
     let advice = crate::intelligence::TacticalAdvice::compute(mode, loss_pct, 0, false);
     let surv = crate::pacer::MicroSurvivalProfile::evaluate(mode, loss_pct, 0.0);
     let top = crate::transport_engine::TransportRegistry::global().select_top_n_dialable(5);
     let top_s: Vec<&'static str> = top.into_iter().map(|c| c.as_str()).collect();
     println!("\nTactical Intelligence Recommendation:");
-    println!("  mode:               {} (loss={:.1}%)", mode.as_str(), loss_pct);
+    println!(
+        "  mode:               {} (loss={:.1}%)",
+        mode.as_str(),
+        loss_pct
+    );
     println!("  top carriers:       {}", top_s.join(" > "));
-    println!("  FEC confidence:     {:.3}  (open_loop_rain={})", advice.fec_confidence, advice.force_open_loop_rain);
-    println!("  low-entropy cover:  {} (PolyFrame QUIC/STUN)", advice.enable_low_entropy_cover);
-    println!("  suggested wire MTU: {} B  |  KAVIR stride={}", advice.suggested_wire_mtu, advice.kavir_stride);
-    println!("  canary gate:        {}  |  micro-survival={} (chaff={})", advice.require_canary_probe, surv.active, surv.allow_chaff);
-    println!("  SIMORGH swarm:      microflow_rot={}  |  p90_hedge={}", advice.enable_microflow_rotation, advice.enable_speculative_hedge);
-    println!("  MORPH & RadioWave:  morph={}  |  chirp_sf={}  |  dtn_ark={}", advice.recommended_morph, advice.radio_spread_factor, advice.dtn_store_forward);
+    println!(
+        "  FEC confidence:     {:.3}  (open_loop_rain={})",
+        advice.fec_confidence, advice.force_open_loop_rain
+    );
+    println!(
+        "  low-entropy cover:  {} (PolyFrame QUIC/STUN)",
+        advice.enable_low_entropy_cover
+    );
+    println!(
+        "  suggested wire MTU: {} B  |  KAVIR stride={}",
+        advice.suggested_wire_mtu, advice.kavir_stride
+    );
+    println!(
+        "  canary gate:        {}  |  micro-survival={} (chaff={})",
+        advice.require_canary_probe, surv.active, surv.allow_chaff
+    );
+    println!(
+        "  SIMORGH swarm:      microflow_rot={}  |  p90_hedge={}",
+        advice.enable_microflow_rotation, advice.enable_speculative_hedge
+    );
+    println!(
+        "  MORPH & RadioWave:  morph={}  |  chirp_sf={}  |  dtn_ark={}",
+        advice.recommended_morph, advice.radio_spread_factor, advice.dtn_store_forward
+    );
 }

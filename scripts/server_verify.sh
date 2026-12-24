@@ -121,11 +121,11 @@ else
 fi
 if [ "$SKIP_BUILD" = 0 ] && [ -z "${PEYVAND_NO_CARGO:-}" ]; then
   if have cargo; then
-    rec PASS toolchain "$(rustc --version 2>/dev/null) (project pins 1.85.0 via rust-toolchain.toml)"
+    rec PASS toolchain "$(rustc --version 2>/dev/null) (project pins 1.88.0 via rust-toolchain.toml)"
     step cargo-test 3600 cargo test --release --locked
     step cargo-build 3600 cargo build --release --locked
   else
-    rec FAIL toolchain "cargo not found (install rustup; rust-toolchain.toml pins 1.85.0)"
+    rec FAIL toolchain "cargo not found (install rustup; rust-toolchain.toml pins 1.88.0)"
   fi
 else
   skip cargo-test "--skip-build"

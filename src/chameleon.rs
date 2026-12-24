@@ -50,7 +50,11 @@ pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         matches!(
-            std::env::var("PEYVAND_CAMO_TRANSPLANT").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+            std::env::var("PEYVAND_CAMO_TRANSPLANT")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
             "1" | "on" | "true" | "yes"
         )
     })
@@ -200,7 +204,11 @@ impl FlightCollector {
             return FlightStatus::Done;
         }
         if now_ms >= HARD_MS {
-            return if self.records >= 2 { FlightStatus::Done } else { FlightStatus::Failed };
+            return if self.records >= 2 {
+                FlightStatus::Done
+            } else {
+                FlightStatus::Failed
+            };
         }
         FlightStatus::Collecting
     }
@@ -223,7 +231,11 @@ impl Budget {
     }
 
     pub fn allow(&mut self, now_s: u64, per_min: usize) -> bool {
-        while self.stamps.front().map_or(false, |t| now_s.saturating_sub(*t) >= 60) {
+        while self
+            .stamps
+            .front()
+            .map_or(false, |t| now_s.saturating_sub(*t) >= 60)
+        {
             self.stamps.pop_front();
         }
         if self.stamps.len() >= per_min {
@@ -261,7 +273,10 @@ pub async fn server_flight(
     if !budget_allow() {
         return None;
     }
-    let mut s = timeout(CONNECT_TIMEOUT, TcpStream::connect(site)).await.ok()?.ok()?;
+    let mut s = timeout(CONNECT_TIMEOUT, TcpStream::connect(site))
+        .await
+        .ok()?
+        .ok()?;
     s.write_all(client_hello_record).await.ok()?;
     let start = Instant::now();
     let mut col = FlightCollector::new();
@@ -277,7 +292,9 @@ pub async fn server_flight(
             Ok(Ok(0)) => {
                 // the site closed: whatever whole records arrived are the flight
                 let end_ms = start.elapsed().as_millis() as u64;
-                return if col.records() >= 2 && col.status(end_ms.max(HARD_MS)) == FlightStatus::Done {
+                return if col.records() >= 2
+                    && col.status(end_ms.max(HARD_MS)) == FlightStatus::Done
+                {
                     let mut f = col.take();
                     f.extend_from_slice(&marker_record(secret, sid, rand_range(180, 260)));
                     Some(f)
@@ -346,7 +363,6 @@ pub async fn client_finish_flight<S: AsyncRead + Unpin>(
     }
 }
 
-
 /// Traffic profile for first-N-records AnyTLS-style padding (v0.36).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AnyTlsProfile {
@@ -373,7 +389,9 @@ impl AnyTlsPaddingPlan {
     pub fn for_profile(profile: AnyTlsProfile, seed: u64) -> Self {
         let mut s = seed.wrapping_add(0x517c_c1b7_2722_0a95);
         let mut next = || -> usize {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (s >> 33) as usize
         };
         let (base, count, jitter): (&[usize], usize, u16) = match profile {
@@ -503,11 +521,18 @@ mod tests {
         assert_eq!(u16::from_be_bytes([r[3], r[4]]) as usize, r.len() - 5);
         assert_eq!(r.len(), 205);
         assert!(is_marker_body(SECRET, &sid, &r[5..]));
-        assert!(!is_marker_body(b"another-secret-another-secret-00", &sid, &r[5..]));
+        assert!(!is_marker_body(
+            b"another-secret-another-secret-00",
+            &sid,
+            &r[5..]
+        ));
         assert!(!is_marker_body(SECRET, &[6u8; 32], &r[5..]));
         assert!(!is_marker_body(SECRET, &sid, &r[5..20]));
         // two markers differ in their filler
-        assert_ne!(marker_record(SECRET, &sid, 200), marker_record(SECRET, &sid, 200));
+        assert_ne!(
+            marker_record(SECRET, &sid, 200),
+            marker_record(SECRET, &sid, 200)
+        );
         // length is clamped
         assert_eq!(marker_record(SECRET, &sid, 5).len(), 5 + 32);
         assert_eq!(marker_record(SECRET, &sid, 99_999).len(), 5 + 400);
@@ -532,7 +557,11 @@ mod tests {
         let mut random = [0u8; 32];
         random[..16].copy_from_slice(&nonce);
         assert!(client_wants_transplant(SECRET, &random, &sid));
-        assert!(!client_wants_transplant(b"another-secret-another-secret-00", &random, &sid));
+        assert!(!client_wants_transplant(
+            b"another-secret-another-secret-00",
+            &random,
+            &sid
+        ));
     }
 
     #[test]

@@ -95,7 +95,13 @@ impl ChronoHopper {
         let mut token = [0u8; 8];
         token.copy_from_slice(&digest[8..16]);
 
-        HopSlot { epoch, port, sni, profile_idx, token }
+        HopSlot {
+            epoch,
+            port,
+            sni,
+            profile_idx,
+            token,
+        }
     }
 
     pub fn current_slot(&self, now_unix: u64) -> HopSlot {
@@ -225,11 +231,15 @@ mod tests {
         let s2 = exit.current_slot(t);
         assert_eq!(s1, s2);
 
-        let verified = exit.verify_token(&s1.token, t + DEFAULT_EPOCH_SECS).unwrap();
+        let verified = exit
+            .verify_token(&s1.token, t + DEFAULT_EPOCH_SECS)
+            .unwrap();
         assert_eq!(verified.epoch, s1.epoch);
         assert_eq!(verified.port, s1.port);
 
-        assert!(exit.verify_token(&s1.token, t + DEFAULT_EPOCH_SECS * 3).is_none());
+        assert!(exit
+            .verify_token(&s1.token, t + DEFAULT_EPOCH_SECS * 3)
+            .is_none());
     }
 
     #[test]

@@ -108,7 +108,12 @@ impl GenEncoder {
             s.resize(sym_len, 0);
             src.push(s);
         }
-        Some(Self { gen, k, glen: data.len() as u32, src })
+        Some(Self {
+            gen,
+            k,
+            glen: data.len() as u32,
+            src,
+        })
     }
 
     pub fn k(&self) -> usize {
@@ -168,7 +173,13 @@ pub fn parse_data(p: &[u8]) -> Option<DataPacket<'_>> {
     if (glen as u64) < min || (glen as u64) > max {
         return None;
     }
-    Some(DataPacket { gen, idx, k, glen, sym })
+    Some(DataPacket {
+        gen,
+        idx,
+        k,
+        glen,
+        sym,
+    })
 }
 
 /// Incremental GF(2) Gaussian-elimination decoder for one generation.
@@ -187,7 +198,16 @@ pub struct GenDecoder {
 
 impl GenDecoder {
     pub fn new(k: usize, sym_len: usize, glen: u32) -> Self {
-        Self { k, sym_len, glen, rows: vec![None; k], rank: 0, received: 0, span: 0, result: None }
+        Self {
+            k,
+            sym_len,
+            glen,
+            rows: vec![None; k],
+            rank: 0,
+            received: 0,
+            span: 0,
+            result: None,
+        }
     }
 
     pub fn span(&self) -> u32 {
@@ -258,7 +278,9 @@ impl GenDecoder {
         let k = self.k;
         let mut sol: Vec<Vec<u8>> = vec![Vec::new(); k];
         for p in (0..k).rev() {
-            let Some((m, mut d)) = self.rows[p].take() else { return };
+            let Some((m, mut d)) = self.rows[p].take() else {
+                return;
+            };
             for q in (p + 1)..k {
                 if (m >> q) & 1 == 1 {
                     xor_into(&mut d, &sol[q]);
@@ -326,7 +348,11 @@ impl Ack {
                 u16::from_be_bytes([p[o + 7], p[o + 8]]),
             ));
         }
-        Some(Ack { next_gen, done_bmp, progress })
+        Some(Ack {
+            next_gen,
+            done_bmp,
+            progress,
+        })
     }
 }
 
@@ -423,13 +449,25 @@ impl Sender {
     pub fn poll(&mut self, now_ms: u64) -> Vec<Vec<u8>> {
         let mut out = Vec::new();
         let gen_bytes = self.gen_syms * self.sym_len;
-        let window = if self.acks_total == 0 { self.max_inflight.min(SLOW_START_GENS) } else { self.max_inflight };
+        let window = if self.acks_total == 0 {
+            self.max_inflight.min(SLOW_START_GENS)
+        } else {
+            self.max_inflight
+        };
         while self.gens.len() < window && !self.pending.is_empty() {
             let take = self.pending.len().min(gen_bytes);
             let chunk: Vec<u8> = self.pending.drain(..take).collect();
-            let Some(enc) = GenEncoder::new(self.next_gen, &chunk, self.sym_len) else { break };
+            let Some(enc) = GenEncoder::new(self.next_gen, &chunk, self.sym_len) else {
+                break;
+            };
             let k = enc.k();
-            let mut tg = TxGen { enc, next_idx: 0, last_sent_ms: now_ms, rounds: 0, peer_rank: 0 };
+            let mut tg = TxGen {
+                enc,
+                next_idx: 0,
+                last_sent_ms: now_ms,
+                rounds: 0,
+                peer_rank: 0,
+            };
             let total = Self::send_count(k, self.loss_est).max(k as u32 + 1);
             for _ in 0..total {
                 out.push(tg.enc.packet(tg.next_idx));
@@ -541,7 +579,13 @@ impl Default for Receiver {
 
 impl Receiver {
     pub fn new() -> Self {
-        Self { next_gen: 0, decoders: BTreeMap::new(), ready: BTreeMap::new(), recent_done: VecDeque::new(), ack_repeats: 0 }
+        Self {
+            next_gen: 0,
+            decoders: BTreeMap::new(),
+            ready: BTreeMap::new(),
+            recent_done: VecDeque::new(),
+            ack_repeats: 0,
+        }
     }
 
     /// True while an ack should still be sent (call `make_ack` every ~10-20 ms or so while true).
@@ -552,7 +596,9 @@ impl Receiver {
     /// Feed one data packet. Returns the in-order bytes that became deliverable (possibly empty).
     pub fn on_packet(&mut self, pkt: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        let Some(dp) = parse_data(pkt) else { return out };
+        let Some(dp) = parse_data(pkt) else {
+            return out;
+        };
         let d = dp.gen.wrapping_sub(self.next_gen);
         if d >= 0x8000_0000 {
             // already delivered: the sender missed our ack, tell it again
@@ -621,7 +667,11 @@ impl Receiver {
         for &(g, k, r, sp) in &self.recent_done {
             progress.push((g, k, r, sp));
         }
-        Ack { next_gen: self.next_gen, done_bmp, progress }
+        Ack {
+            next_gen: self.next_gen,
+            done_bmp,
+            progress,
+        }
     }
 }
 
@@ -657,7 +707,13 @@ mod tests {
     }
     impl Chan {
         fn bernoulli(p: f64) -> Self {
-            Chan { bad: false, p_gb: 0.0, p_bg: 1.0, p_bad_loss: p, p_good_loss: p }
+            Chan {
+                bad: false,
+                p_gb: 0.0,
+                p_bg: 1.0,
+                p_bad_loss: p,
+                p_good_loss: p,
+            }
         }
         fn lose(&mut self, r: &mut Rng) -> bool {
             if self.bad {
@@ -667,7 +723,12 @@ mod tests {
             } else if r.f() < self.p_gb {
                 self.bad = true;
             }
-            r.f() < if self.bad { self.p_bad_loss } else { self.p_good_loss }
+            r.f()
+                < if self.bad {
+                    self.p_bad_loss
+                } else {
+                    self.p_good_loss
+                }
         }
     }
 
@@ -677,7 +738,13 @@ mod tests {
     }
 
     /// Runs a transfer; returns (delivered ok, data packets sent, source symbols, sim ms).
-    fn run(data: &[u8], fwd: &mut Chan, rev: &mut Chan, one_way_ms: u64, seed: u64) -> (bool, u64, u64, u64) {
+    fn run(
+        data: &[u8],
+        fwd: &mut Chan,
+        rev: &mut Chan,
+        one_way_ms: u64,
+        seed: u64,
+    ) -> (bool, u64, u64, u64) {
         let mut rng = Rng(seed);
         let mut tx = Sender::new(1100, 32, 8, 2 * one_way_ms + 120);
         let mut rx = Receiver::new();
@@ -715,7 +782,12 @@ mod tests {
             }
             now += 5;
         }
-        (got == data, tx.stats.data_packets, tx.stats.source_symbols, now)
+        (
+            got == data,
+            tx.stats.data_packets,
+            tx.stats.source_symbols,
+            now,
+        )
     }
 
     #[test]
@@ -800,7 +872,11 @@ mod tests {
 
     #[test]
     fn ack_roundtrip() {
-        let a = Ack { next_gen: 5, done_bmp: 0b1010, progress: vec![(6, 20, 25, 50), (8, 3, 4, 9)] };
+        let a = Ack {
+            next_gen: 5,
+            done_bmp: 0b1010,
+            progress: vec![(6, 20, 25, 50), (8, 3, 4, 9)],
+        };
         assert_eq!(Ack::decode(&a.encode()).unwrap(), a);
     }
 
@@ -826,7 +902,13 @@ mod tests {
     #[test]
     fn transfer_is_exact_on_clean_link_with_small_overhead() {
         let data = payload(300_000, 10);
-        let (ok, sent, src, _) = run(&data, &mut Chan::bernoulli(0.0), &mut Chan::bernoulli(0.0), 40, 1);
+        let (ok, sent, src, _) = run(
+            &data,
+            &mut Chan::bernoulli(0.0),
+            &mut Chan::bernoulli(0.0),
+            40,
+            1,
+        );
         assert!(ok);
         let ratio = sent as f64 / src as f64;
         assert!(ratio < 1.25, "clean-link overhead {ratio}");
@@ -837,34 +919,70 @@ mod tests {
         let mut ratios = Vec::new();
         for seed in 1..=8u64 {
             let data = payload(400_000, 100 + seed);
-            let (ok, sent, src, ms) = run(&data, &mut Chan::bernoulli(0.5), &mut Chan::bernoulli(0.5), 100, seed);
-            assert!(ok, "seed {seed}: data corrupted or incomplete after {ms} ms");
+            let (ok, sent, src, ms) = run(
+                &data,
+                &mut Chan::bernoulli(0.5),
+                &mut Chan::bernoulli(0.5),
+                100,
+                seed,
+            );
+            assert!(
+                ok,
+                "seed {seed}: data corrupted or incomplete after {ms} ms"
+            );
             ratios.push(sent as f64 / src as f64);
         }
         let mean = ratios.iter().sum::<f64>() / ratios.len() as f64;
         let worst = ratios.iter().cloned().fold(0.0, f64::max);
         // ideal is 1/(1-0.5) = 2.0
-        assert!(mean < 3.2 && worst < 4.5, "50% loss overhead mean {mean:.2} worst {worst:.2}");
+        assert!(
+            mean < 3.2 && worst < 4.5,
+            "50% loss overhead mean {mean:.2} worst {worst:.2}"
+        );
         eprintln!("[fountain] 50% loss both ways: overhead mean {mean:.2}x worst {worst:.2}x (ideal 2.00x)");
     }
 
     #[test]
     fn transfer_survives_75_percent_loss_and_90_percent_ack_loss() {
         let data = payload(100_000, 12);
-        let (ok, sent, src, ms) = run(&data, &mut Chan::bernoulli(0.75), &mut Chan::bernoulli(0.9), 150, 3);
+        let (ok, sent, src, ms) = run(
+            &data,
+            &mut Chan::bernoulli(0.75),
+            &mut Chan::bernoulli(0.9),
+            150,
+            3,
+        );
         assert!(ok, "failed after {ms} ms");
-        eprintln!("[fountain] 75% loss/90% ack loss: overhead {:.2}x, {ms} ms", sent as f64 / src as f64);
+        eprintln!(
+            "[fountain] 75% loss/90% ack loss: overhead {:.2}x, {ms} ms",
+            sent as f64 / src as f64
+        );
     }
 
     #[test]
     fn transfer_survives_bursty_fading() {
         let data = payload(300_000, 13);
         // ~25 % of the time in a deep fade that drops 95 % of the packets
-        let mut fwd = Chan { bad: false, p_gb: 0.02, p_bg: 0.06, p_bad_loss: 0.95, p_good_loss: 0.02 };
-        let mut rev = Chan { bad: false, p_gb: 0.02, p_bg: 0.06, p_bad_loss: 0.95, p_good_loss: 0.02 };
+        let mut fwd = Chan {
+            bad: false,
+            p_gb: 0.02,
+            p_bg: 0.06,
+            p_bad_loss: 0.95,
+            p_good_loss: 0.02,
+        };
+        let mut rev = Chan {
+            bad: false,
+            p_gb: 0.02,
+            p_bg: 0.06,
+            p_bad_loss: 0.95,
+            p_good_loss: 0.02,
+        };
         let (ok, sent, src, ms) = run(&data, &mut fwd, &mut rev, 120, 4);
         assert!(ok, "failed after {ms} ms");
-        eprintln!("[fountain] bursty fade: overhead {:.2}x, {ms} ms", sent as f64 / src as f64);
+        eprintln!(
+            "[fountain] bursty fade: overhead {:.2}x, {ms} ms",
+            sent as f64 / src as f64
+        );
     }
 
     #[test]

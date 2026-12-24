@@ -405,7 +405,9 @@ impl MuxCarrier {
         let addr = link.addr().map(|a| a.to_string());
         let (mut lr, mut lw) = link.split();
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(CARRIER_TX_CAP);
-        let effective_max_age = max_age.min(crate::mayfly::rotate_age(REKEY_MAX_AGE)).max(Duration::from_secs(5));
+        let effective_max_age = max_age
+            .min(crate::mayfly::rotate_age(REKEY_MAX_AGE))
+            .max(Duration::from_secs(5));
         let (closed_tx, mut closed_rx) = watch::channel(false);
         let mut closed_wr_rx = closed_rx.clone();
         let carrier = Arc::new(Self {
@@ -444,7 +446,11 @@ impl MuxCarrier {
                 }
                 if c_wr.ping_pending.swap(false, Relaxed)
                     && !matches!(
-                        timeout(CARRIER_WRITE_TIMEOUT, lw.send(&encode_frame(CMD_PING, 0, &[]))).await,
+                        timeout(
+                            CARRIER_WRITE_TIMEOUT,
+                            lw.send(&encode_frame(CMD_PING, 0, &[]))
+                        )
+                        .await,
                         Ok(Ok(()))
                     )
                 {
@@ -467,15 +473,25 @@ impl MuxCarrier {
                     }
                 };
                 let flen = frame.len() as u64;
-                if !matches!(timeout(CARRIER_WRITE_TIMEOUT, lw.send(&frame)).await, Ok(Ok(()))) {
+                if !matches!(
+                    timeout(CARRIER_WRITE_TIMEOUT, lw.send(&frame)).await,
+                    Ok(Ok(()))
+                ) {
                     break;
                 }
                 let tot = c_wr.bytes_total.fetch_add(flen, Relaxed) + flen;
-                if !sent_rekey && (tot >= crate::mayfly::rotate_bytes() || c_wr.created.elapsed() >= c_wr.max_age) {
+                if !sent_rekey
+                    && (tot >= crate::mayfly::rotate_bytes()
+                        || c_wr.created.elapsed() >= c_wr.max_age)
+                {
                     sent_rekey = true;
                     c_wr.draining.store(true, Relaxed);
                     stats::REKEY_ROTATIONS.fetch_add(1, Relaxed);
-                    let _ = timeout(CARRIER_WRITE_TIMEOUT, lw.send(&encode_frame(CMD_REKEY, 0, &[]))).await;
+                    let _ = timeout(
+                        CARRIER_WRITE_TIMEOUT,
+                        lw.send(&encode_frame(CMD_REKEY, 0, &[])),
+                    )
+                    .await;
                 }
             }
             c_wr.mark_dead();
@@ -496,25 +512,41 @@ impl MuxCarrier {
                     }
                 };
                 c_rd.bytes_total.fetch_add(n as u64, Relaxed);
-                c_rd.last_rx_ms.store(c_rd.created.elapsed().as_millis() as u64, Relaxed);
+                c_rd.last_rx_ms
+                    .store(c_rd.created.elapsed().as_millis() as u64, Relaxed);
                 let Some((cmd, sid, payload)) = decode_header(&plain[..n]) else {
                     continue;
                 };
                 match cmd {
                     CMD_SYN_OK | CMD_SYN_ERR => {
-                        let waiter = c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).pending_syn.remove(&sid);
+                        let waiter = c_rd
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pending_syn
+                            .remove(&sid);
                         if let Some(w) = waiter {
                             let _ = w.send(cmd == CMD_SYN_OK);
                         }
                     }
                     CMD_DATA => {
-                        let tx_s = c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).streams.get(&sid).cloned();
+                        let tx_s = c_rd
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .streams
+                            .get(&sid)
+                            .cloned();
                         if let Some(tx_s) = tx_s {
                             match tx_s.try_send(StreamRx::Data(payload.to_vec())) {
                                 Ok(()) => {}
                                 Err(mpsc::error::TrySendError::Full(item)) => {
                                     if !matches!(
-                                        tokio::time::timeout(Duration::from_secs(2), tx_s.send(item)).await,
+                                        tokio::time::timeout(
+                                            Duration::from_secs(2),
+                                            tx_s.send(item)
+                                        )
+                                        .await,
                                         Ok(Ok(()))
                                     ) {
                                         c_rd.remove_stream(sid);
@@ -528,13 +560,23 @@ impl MuxCarrier {
                         }
                     }
                     CMD_FIN => {
-                        let tx_s = c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).streams.remove(&sid);
+                        let tx_s = c_rd
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .streams
+                            .remove(&sid);
                         if let Some(tx_s) = tx_s {
                             let _ = tx_s.try_send(StreamRx::Fin);
                         }
                     }
                     CMD_RST => {
-                        let tx_s = c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).streams.remove(&sid);
+                        let tx_s = c_rd
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .streams
+                            .remove(&sid);
                         if let Some(tx_s) = tx_s {
                             let _ = tx_s.try_send(StreamRx::Rst);
                         }
@@ -559,9 +601,12 @@ impl MuxCarrier {
                                     // A late ack of an older attempt (e.g. a "stale epoch" rejection)
                                     // must not complete or fail the attempt that is waiting now.
                                     let waiter = {
-                                        let mut st = c_rd.state.lock().unwrap_or_else(|e| e.into_inner());
+                                        let mut st =
+                                            c_rd.state.lock().unwrap_or_else(|e| e.into_inner());
                                         match st.pending_attach.get(&session_id) {
-                                            Some((e, _)) if *e == ack_epoch => st.pending_attach.remove(&session_id),
+                                            Some((e, _)) if *e == ack_epoch => {
+                                                st.pending_attach.remove(&session_id)
+                                            }
                                             _ => None,
                                         }
                                     };
@@ -598,8 +643,12 @@ impl MuxCarrier {
                                 ResumeFrame::SeqAck {
                                     session_id, ack, ..
                                 } => {
-                                    if let Some(ow) =
-                                        c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).resumable_owners.get(&session_id)
+                                    if let Some(ow) = c_rd
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .resumable_owners
+                                        .get(&session_id)
                                     {
                                         ow.apply_ack(ack);
                                     }
@@ -610,15 +659,23 @@ impl MuxCarrier {
                                     ranges,
                                     ..
                                 } => {
-                                    if let Some(ow) =
-                                        c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).resumable_owners.get(&session_id)
+                                    if let Some(ow) = c_rd
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .resumable_owners
+                                        .get(&session_id)
                                     {
                                         ow.apply_sack(ack, &ranges);
                                     }
                                 }
                                 ResumeFrame::SeqFin { session_id, .. } => {
-                                    if let Some(ow) =
-                                        c_rd.state.lock().unwrap_or_else(|e| e.into_inner()).resumable_owners.remove(&session_id)
+                                    if let Some(ow) = c_rd
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .resumable_owners
+                                        .remove(&session_id)
                                     {
                                         ow.close();
                                     }
@@ -703,7 +760,10 @@ impl MuxCarrier {
             } else if self.busy_since_ms.load(Relaxed) != 0 {
                 // died while work was in flight (RST, blackhole, stall); an idle close is not a
                 // flow kill and must not tighten the limits
-                crate::mayfly::note_death(self.created.elapsed().as_secs(), self.bytes_total.load(Relaxed));
+                crate::mayfly::note_death(
+                    self.created.elapsed().as_secs(),
+                    self.bytes_total.load(Relaxed),
+                );
             }
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -749,7 +809,11 @@ impl MuxCarrier {
 
     pub fn load(&self) -> usize {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.streams.len() + st.resumable_owners.values().filter(|o| !o.closed.load(Relaxed)).count()
+        st.streams.len()
+            + st.resumable_owners
+                .values()
+                .filter(|o| !o.closed.load(Relaxed))
+                .count()
     }
 
     /// Safely closes this carrier ONLY if it currently holds zero active, pending, or resumable
@@ -807,7 +871,11 @@ impl MuxCarrier {
             st.resumable_owners.insert(owner.session_id, owner.clone());
         }
 
-        let last_ack_seq = owner.dataplane.lock().unwrap_or_else(|e| e.into_inner()).current_ack();
+        let last_ack_seq = owner
+            .dataplane
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current_ack();
         let proof = compute_resume_proof(
             &owner.resume_token,
             &owner.peer_noise_pub,
@@ -890,11 +958,7 @@ impl MuxCarrier {
             return ResumableOpenResult::CarrierDead;
         }
         let (to_sock_tx, to_sock_rx) = mpsc::channel::<Vec<u8>>(STREAM_CHAN_CAP);
-        let owner = SessionOwner::new(
-            self.peer_pub.clone(),
-            target_addr.to_vec(),
-            to_sock_tx,
-        );
+        let owner = SessionOwner::new(self.peer_pub.clone(), target_addr.to_vec(), to_sock_tx);
         owner.set_attaching(true); // visible to the supervisor only once the first attach is in flight
         if registry.insert(owner.clone()).is_err() {
             return ResumableOpenResult::CarrierDead;
@@ -937,7 +1001,12 @@ impl MuxCarrier {
             st.streams.insert(sid, rx_tx);
             self.active_streams.store(st.streams.len(), Relaxed);
         }
-        if self.tx.send(encode_frame(CMD_SYN, sid, target_addr)).await.is_err() {
+        if self
+            .tx
+            .send(encode_frame(CMD_SYN, sid, target_addr))
+            .await
+            .is_err()
+        {
             self.remove_stream(sid);
             self.mark_dead();
             return MuxOpenResult::CarrierDead;
@@ -1003,11 +1072,16 @@ pub async fn serve_exit_with_registry(
         let mut sent_rekey = false;
         while let Some(frame) = rx.recv().await {
             let flen = frame.len() as u64;
-            if !matches!(timeout(CARRIER_WRITE_TIMEOUT, lw.send(&frame)).await, Ok(Ok(()))) {
+            if !matches!(
+                timeout(CARRIER_WRITE_TIMEOUT, lw.send(&frame)).await,
+                Ok(Ok(()))
+            ) {
                 break;
             }
             let tot = b_wr.fetch_add(flen, Relaxed) + flen;
-            if !sent_rekey && (tot >= crate::mayfly::rotate_bytes() || started.elapsed() >= exit_max_age) {
+            if !sent_rekey
+                && (tot >= crate::mayfly::rotate_bytes() || started.elapsed() >= exit_max_age)
+            {
                 sent_rekey = true;
                 stats::REKEY_ROTATIONS.fetch_add(1, Relaxed);
                 let _ = timeout(
@@ -1031,22 +1105,34 @@ pub async fn serve_exit_with_registry(
         };
         match cmd {
             CMD_SYN => {
-                if streams.lock().unwrap_or_else(|e| e.into_inner()).len() >= MUX_MAX_STREAMS_PER_CARRIER {
+                if streams.lock().unwrap_or_else(|e| e.into_inner()).len()
+                    >= MUX_MAX_STREAMS_PER_CARRIER
+                {
                     let _ = tx.try_send(encode_frame(CMD_SYN_ERR, sid, &[]));
                     continue;
                 }
                 let (s_tx, s_rx) = mpsc::channel::<StreamRx>(STREAM_CHAN_CAP);
-                streams.lock().unwrap_or_else(|e| e.into_inner()).insert(sid, s_tx);
+                streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(sid, s_tx);
                 let addr_bytes = payload.to_vec();
                 let tx_c = tx.clone();
                 let streams_c = streams.clone();
                 tokio::spawn(async move {
                     run_exit_stream(sid, addr_bytes, allow_private, tx_c, s_rx).await;
-                    streams_c.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                    streams_c
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&sid);
                 });
             }
             CMD_DATA => {
-                let s_tx = streams.lock().unwrap_or_else(|e| e.into_inner()).get(&sid).cloned();
+                let s_tx = streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&sid)
+                    .cloned();
                 if let Some(s_tx) = s_tx {
                     match s_tx.try_send(StreamRx::Data(payload.to_vec())) {
                         Ok(()) => {}
@@ -1055,24 +1141,36 @@ pub async fn serve_exit_with_registry(
                                 tokio::time::timeout(Duration::from_secs(2), s_tx.send(item)).await,
                                 Ok(Ok(()))
                             ) {
-                                streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                                streams
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .remove(&sid);
                                 let _ = tx.try_send(encode_frame(CMD_RST, sid, &[]));
                             }
                         }
                         Err(mpsc::error::TrySendError::Closed(_)) => {
-                            streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                            streams
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&sid);
                         }
                     }
                 }
             }
             CMD_FIN => {
-                let s_tx = streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                let s_tx = streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&sid);
                 if let Some(s_tx) = s_tx {
                     let _ = s_tx.try_send(StreamRx::Fin);
                 }
             }
             CMD_RST => {
-                let s_tx = streams.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                let s_tx = streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&sid);
                 if let Some(s_tx) = s_tx {
                     let _ = s_tx.try_send(StreamRx::Rst);
                 }
@@ -1109,10 +1207,14 @@ pub async fn serve_exit_with_registry(
                                 &session_id,
                                 epoch,
                                 &proof,
-                                binding.as_ref().map(|(t, p, c)| (t.as_slice(), p.as_slice(), *c)),
+                                binding
+                                    .as_ref()
+                                    .map(|(t, p, c)| (t.as_slice(), p.as_slice(), *c)),
                             );
                             if let Err(e) = &authorized {
-                                stats::log_err_rl(&format!("[exit] resume attach rejected: authorization failed: {e}"));
+                                stats::log_err_rl(&format!(
+                                    "[exit] resume attach rejected: authorization failed: {e}"
+                                ));
                                 let rej = ResumeFrame::AttachAck {
                                     session_id,
                                     epoch,
@@ -1122,9 +1224,15 @@ pub async fn serve_exit_with_registry(
                                 let _ = tx.try_send(encode_frame(CMD_RESUME, 0, &rej.encode()));
                                 continue;
                             }
-                            let ledger_res = session_reg.ledger().validate_and_record(&session_id, epoch, &proof);
+                            let ledger_res = session_reg.ledger().validate_and_record(
+                                &session_id,
+                                epoch,
+                                &proof,
+                            );
                             if let Err(e) = &ledger_res {
-                                stats::log_err_rl(&format!("[exit] resume attach rejected: replay ledger: {e}"));
+                                stats::log_err_rl(&format!(
+                                    "[exit] resume attach rejected: replay ledger: {e}"
+                                ));
                             }
                             let ledger_ok = ledger_res.is_ok();
                             if !ledger_ok {
@@ -1160,8 +1268,11 @@ pub async fn serve_exit_with_registry(
                                             }
                                         }
                                     });
-                                    let peer_ack =
-                                        existing.dataplane.lock().unwrap_or_else(|e| e.into_inner()).current_ack();
+                                    let peer_ack = existing
+                                        .dataplane
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .current_ack();
                                     let ack_msg = ResumeFrame::AttachAck {
                                         session_id,
                                         epoch,
@@ -1193,9 +1304,13 @@ pub async fn serve_exit_with_registry(
                                 tokio::spawn(async move {
                                     let target = match timeout(Duration::from_secs(12), async {
                                         let (host, port, _) = parse_addr(&target_addr)?;
-                                        let addrs =
-                                            resolve_validated(&host, port, allow_private, DNS_TIMEOUT)
-                                                .await?;
+                                        let addrs = resolve_validated(
+                                            &host,
+                                            port,
+                                            allow_private,
+                                            DNS_TIMEOUT,
+                                        )
+                                        .await?;
                                         for sa in addrs {
                                             if let Ok(s) = TcpStream::connect(sa).await {
                                                 return Ok::<TcpStream, anyhow::Error>(s);
@@ -1237,7 +1352,8 @@ pub async fn serve_exit_with_registry(
                                     if reg_c.insert(owner.clone()).is_err() {
                                         return;
                                     }
-                                    let (r_tx, mut r_rx) = mpsc::channel::<ResumeFrame>(STREAM_CHAN_CAP);
+                                    let (r_tx, mut r_rx) =
+                                        mpsc::channel::<ResumeFrame>(STREAM_CHAN_CAP);
                                     let tx_fwd = tx_init.clone();
                                     let owner_fwd = owner.clone();
                                     let tx_id = r_tx.clone();
@@ -1298,7 +1414,8 @@ pub async fn serve_exit_with_registry(
                                             }
                                         }
                                         // target closed: pass EOF on to the entry's client
-                                        let _ = owner_sock.send_fin(DEFAULT_SESSION_DETACH_TTL).await;
+                                        let _ =
+                                            owner_sock.send_fin(DEFAULT_SESSION_DETACH_TTL).await;
                                         Ok::<(), anyhow::Error>(())
                                     };
                                     let _ = join_half_closed(up, down).await;
@@ -1322,11 +1439,8 @@ pub async fn serve_exit_with_registry(
                                 if let Ok(Some(ack_f)) =
                                     ow.enqueue_from_carrier(epoch, seq, ack, payload)
                                 {
-                                    let _ = tx.try_send(encode_frame(
-                                        CMD_RESUME,
-                                        0,
-                                        &ack_f.encode(),
-                                    ));
+                                    let _ =
+                                        tx.try_send(encode_frame(CMD_RESUME, 0, &ack_f.encode()));
                                 }
                             }
                         }
@@ -1418,7 +1532,11 @@ async fn run_exit_stream(
                 }
                 Ok(n) => {
                     stats::BYTES_DOWN.fetch_add(n as u64, Relaxed);
-                    if tx_dn.send(encode_frame(CMD_DATA, sid, &buf[..n])).await.is_err() {
+                    if tx_dn
+                        .send(encode_frame(CMD_DATA, sid, &buf[..n]))
+                        .await
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1527,7 +1645,9 @@ mod tests {
         let echo_addr = echo.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut s, _)) = echo.accept().await else { break };
+                let Ok((mut s, _)) = echo.accept().await else {
+                    break;
+                };
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
                     loop {
@@ -1591,20 +1711,26 @@ mod tests {
         assert!(q.push_classified(&bulk_pkt, "bulk-1"));
         assert!(q.push_classified(&bulk_pkt, "bulk-2"));
         for i in 1..=5 {
-            assert!(q.push_classified(&small_pkt, match i {
-                1 => "int-1",
-                2 => "int-2",
-                3 => "int-3",
-                4 => "int-4",
-                _ => "int-5",
-            }));
+            assert!(q.push_classified(
+                &small_pkt,
+                match i {
+                    1 => "int-1",
+                    2 => "int-2",
+                    3 => "int-3",
+                    4 => "int-4",
+                    _ => "int-5",
+                }
+            ));
         }
         let mut drained = Vec::new();
         while let Some(x) = q.pop_next() {
             drained.push(x);
         }
         // First 4 interactive frames leapfrog bulk, then 1 bulk frame is guaranteed (no starvation)
-        assert_eq!(&drained[0..5], &["int-1", "int-2", "int-3", "int-4", "bulk-1"]);
+        assert_eq!(
+            &drained[0..5],
+            &["int-1", "int-2", "int-3", "int-4", "bulk-1"]
+        );
         assert_eq!(drained[5], "int-5");
         assert_eq!(drained[6], "bulk-2");
     }

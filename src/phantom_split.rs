@@ -239,9 +239,16 @@ impl PhantomSplit {
         self.routes.len()
     }
 
-    pub fn emit_uplink(&mut self, token: [u8; TOKEN_LEN], payload: &[u8]) -> Option<(String, Vec<u8>)> {
+    pub fn emit_uplink(
+        &mut self,
+        token: [u8; TOKEN_LEN],
+        payload: &[u8],
+    ) -> Option<(String, Vec<u8>)> {
         let idx = self.next_active_index(self.up_cursor)?;
-        let cap = self.routes[idx].uplink_profile.max_burst_bytes().min(MAX_SPLIT_PAYLOAD);
+        let cap = self.routes[idx]
+            .uplink_profile
+            .max_burst_bytes()
+            .min(MAX_SPLIT_PAYLOAD);
         let slice = &payload[..payload.len().min(cap)];
         let seq = self.up_seq;
         self.up_seq = self.up_seq.wrapping_add(1);
@@ -253,7 +260,9 @@ impl PhantomSplit {
         };
         let encoded = frame.encode()?;
         let endpoint = self.routes[idx].uplink_exit.clone();
-        self.routes[idx].up_bytes = self.routes[idx].up_bytes.saturating_add(encoded.len() as u64);
+        self.routes[idx].up_bytes = self.routes[idx]
+            .up_bytes
+            .saturating_add(encoded.len() as u64);
         if self.routes[idx].up_bytes >= self.rotate_every_bytes && self.routes.len() > 1 {
             self.routes[idx].up_bytes = 0;
             self.routes[idx].rotations = self.routes[idx].rotations.saturating_add(1);
@@ -262,7 +271,11 @@ impl PhantomSplit {
         Some((endpoint, encoded))
     }
 
-    pub fn emit_downlink(&mut self, token: [u8; TOKEN_LEN], payload: &[u8]) -> Option<(String, Vec<u8>)> {
+    pub fn emit_downlink(
+        &mut self,
+        token: [u8; TOKEN_LEN],
+        payload: &[u8],
+    ) -> Option<(String, Vec<u8>)> {
         let idx = self.next_active_index(self.down_cursor)?;
         let slice = &payload[..payload.len().min(MAX_SPLIT_PAYLOAD)];
         let seq = self.down_seq;
@@ -275,7 +288,9 @@ impl PhantomSplit {
         };
         let encoded = frame.encode()?;
         let endpoint = self.routes[idx].downlink_exit.clone();
-        self.routes[idx].down_bytes = self.routes[idx].down_bytes.saturating_add(encoded.len() as u64);
+        self.routes[idx].down_bytes = self.routes[idx]
+            .down_bytes
+            .saturating_add(encoded.len() as u64);
         if self.routes[idx].down_bytes >= self.rotate_every_bytes && self.routes.len() > 1 {
             self.routes[idx].down_bytes = 0;
             self.routes[idx].rotations = self.routes[idx].rotations.saturating_add(1);
@@ -311,7 +326,11 @@ impl PhantomSplit {
     }
 
     pub fn status(&self) -> String {
-        let asym = self.routes.iter().filter(|r| r.active && r.is_truly_asymmetric()).count();
+        let asym = self
+            .routes
+            .iter()
+            .filter(|r| r.active && r.is_truly_asymmetric())
+            .count();
         format!(
             "phantom-split: {} route(s) ({} asymmetric), rotate={} KiB",
             self.routes.len(),

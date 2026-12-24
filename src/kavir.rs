@@ -60,7 +60,10 @@ impl KavirKeys {
 }
 
 fn xor_keystream(keys: &KavirKeys, salt: &[u8; SALT_LEN], seq: u64, pulse_id: u32, buf: &mut [u8]) {
-    let seed = hmac_sha256(&keys.enc, &[salt, &seq.to_be_bytes(), &pulse_id.to_be_bytes()]);
+    let seed = hmac_sha256(
+        &keys.enc,
+        &[salt, &seq.to_be_bytes(), &pulse_id.to_be_bytes()],
+    );
     for (ctr, chunk) in buf.chunks_mut(32).enumerate() {
         let mut h = Sha256::new();
         h.update(seed);
@@ -75,12 +78,15 @@ fn xor_keystream(keys: &KavirKeys, salt: &[u8; SALT_LEN], seq: u64, pulse_id: u3
 pub fn kavir_mask(base_seq: u64, pulse_id: u32, w: usize) -> u64 {
     let w = w.clamp(1, KAVIR_MAX_WINDOW);
     let full = (1u64 << w) - 1;
-    let seed = base_seq
-        .rotate_left(17)
+    let seed = base_seq.rotate_left(17)
         ^ (pulse_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ 0x517C_C1B7_2722_0A95;
     let m = SplitMix(seed).next_u64() & full;
-    if m == 0 { 1 } else { m }
+    if m == 0 {
+        1
+    } else {
+        m
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +149,11 @@ pub fn open_frame(keys: &KavirKeys, raw: &[u8]) -> Option<KavirFrame> {
     let pulse_id = u32::from_be_bytes([h[10], h[11], h[12], h[13]]);
     let orig_len = u16::from_be_bytes([h[14], h[15]]);
     let enc = &body[SALT_LEN + HDR_LEN..];
-    if enc.len() < MIN_SYMBOL || enc.len() > MAX_SYMBOL || window_len == 0 || (window_len as usize) > KAVIR_MAX_WINDOW {
+    if enc.len() < MIN_SYMBOL
+        || enc.len() > MAX_SYMBOL
+        || window_len == 0
+        || (window_len as usize) > KAVIR_MAX_WINDOW
+    {
         return None;
     }
     if !is_repair && (orig_len as usize) > enc.len().saturating_sub(2) {
@@ -195,7 +205,11 @@ impl KavirEncoder {
 
     pub fn push_data(&mut self, data: &[u8]) -> Result<Vec<KavirFrame>> {
         if data.len() > self.sym_len.saturating_sub(2) {
-            bail!("kavir payload {} exceeds max {}", data.len(), self.sym_len.saturating_sub(2));
+            bail!(
+                "kavir payload {} exceeds max {}",
+                data.len(),
+                self.sym_len.saturating_sub(2)
+            );
         }
         let mut sym = vec![0u8; self.sym_len];
         sym[0..2].copy_from_slice(&(data.len() as u16).to_be_bytes());
@@ -291,7 +305,11 @@ impl KavirDecoder {
 
     pub fn push_frame(&mut self, frame: &KavirFrame) -> Result<Vec<(u64, Vec<u8>)>> {
         if frame.payload.len() != self.sym_len {
-            bail!("kavir symbol length {} != {}", frame.payload.len(), self.sym_len);
+            bail!(
+                "kavir symbol length {} != {}",
+                frame.payload.len(),
+                self.sym_len
+            );
         }
         let mut newly_solved: Vec<(u64, Vec<u8>)> = Vec::new();
         if !frame.is_repair {
@@ -341,7 +359,8 @@ impl KavirDecoder {
         while self.solved.len() > self.max_history {
             if let Some(&oldest) = self.solved.keys().next() {
                 self.solved.remove(&oldest);
-                self.pending.retain(|eq| eq.unknowns.iter().all(|&u| u > oldest));
+                self.pending
+                    .retain(|eq| eq.unknowns.iter().all(|&u| u > oldest));
             }
         }
         if self.pending.len() > KAVIR_MAX_WINDOW * 2 {
@@ -435,7 +454,9 @@ impl KavirDecoder {
 
         let mut solved_local: Vec<Vec<u8>> = vec![Vec::new(); nvars];
         for p in (0..nvars).rev() {
-            let Some((m, mut d)) = pivots[p].take() else { return };
+            let Some((m, mut d)) = pivots[p].take() else {
+                return;
+            };
             let mut rest = m & !(1u64 << p);
             while rest != 0 {
                 let j = rest.trailing_zeros() as usize;

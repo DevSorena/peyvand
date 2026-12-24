@@ -47,7 +47,10 @@ impl Default for SshFwdConfig {
 impl SshFwdConfig {
     pub fn validate(&self) -> Result<()> {
         if !matches!(self.mode.as_str(), "direct" | "reverse" | "bagher-frp") {
-            bail!("invalid sshfwd mode '{}' (expected direct|reverse|bagher-frp)", self.mode);
+            bail!(
+                "invalid sshfwd mode '{}' (expected direct|reverse|bagher-frp)",
+                self.mode
+            );
         }
         if self.remote_host.trim().is_empty() {
             bail!("sshfwd remote_host is required");
@@ -61,7 +64,12 @@ impl SshFwdConfig {
             bail!("sshfwd ssh_user contains unsafe characters");
         }
         let kp = &self.key_path;
-        if kp.is_empty() || kp.starts_with('-') || kp.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'\\;$%".contains(c)) {
+        if kp.is_empty()
+            || kp.starts_with('-')
+            || kp
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "\"'\\;$%".contains(c))
+        {
             bail!("sshfwd key_path contains unsafe characters (no spaces, quotes, ; $ % or backslash)");
         }
         if self.ssh_port == 0 {
@@ -168,7 +176,10 @@ impl SshFwdConfig {
             }
             "bagher-frp" => {
                 args.push("-L".into());
-                args.push(format!("127.0.0.1:{}:127.0.0.1:{}", self.frp_port, self.frp_port));
+                args.push(format!(
+                    "127.0.0.1:{}:127.0.0.1:{}",
+                    self.frp_port, self.frp_port
+                ));
             }
             _ => {}
         }
@@ -192,7 +203,12 @@ impl SshFwdConfig {
 }
 
 /// Formats a locked-down `authorized_keys` line restricting the key strictly to port forwarding.
-pub fn format_authorized_key_line(pub_key: &str, mode: &str, frp_port: u16, ports: &[u16]) -> Result<String> {
+pub fn format_authorized_key_line(
+    pub_key: &str,
+    mode: &str,
+    frp_port: u16,
+    ports: &[u16],
+) -> Result<String> {
     let pk = pub_key.trim();
     if pk.is_empty() || pk.contains('\n') || pk.contains('\r') {
         bail!("invalid SSH public key");
@@ -216,9 +232,7 @@ pub fn upgrade_bagher_key_locks(authorized_keys: &str) -> (String, usize) {
     let mut out = Vec::new();
     for line in authorized_keys.lines() {
         let t = line.trim();
-        if (t.contains("# peyvand-bagher"))
-            && !t.starts_with(BAGHER_KEY_LOCK)
-        {
+        if (t.contains("# peyvand-bagher")) && !t.starts_with(BAGHER_KEY_LOCK) {
             // Strip any old options before ssh-ed25519 / ssh-rsa / ecdsa-
             if let Some(pos) = t
                 .find("ssh-ed25519 ")
@@ -291,7 +305,13 @@ mod tests {
         assert!(unit.contains("-R 0.0.0.0:8443:127.0.0.1:8443"));
         assert!(unit.contains("ExitOnForwardFailure=yes"));
 
-        let line = format_authorized_key_line("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest", "direct", 7000, &[443]).unwrap();
+        let line = format_authorized_key_line(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest",
+            "direct",
+            7000,
+            &[443],
+        )
+        .unwrap();
         assert!(line.starts_with(BAGHER_KEY_LOCK));
         assert!(line.contains("permitopen=\"127.0.0.1:443\""));
 

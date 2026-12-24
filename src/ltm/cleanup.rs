@@ -3,8 +3,17 @@
 use crate::sysrun;
 
 const PREFIXES: &[&str] = &[
-    "tun_bench", "ipip_b", "gre_b", "gretap_b", "vxlan_b",
-    "geneve_b", "sit_b", "l2tp_b", "wg_b", "peyvand_light_b", "peyvand_light0",
+    "tun_bench",
+    "ipip_b",
+    "gre_b",
+    "gretap_b",
+    "vxlan_b",
+    "geneve_b",
+    "sit_b",
+    "l2tp_b",
+    "wg_b",
+    "peyvand_light_b",
+    "peyvand_light0",
 ];
 
 fn cmd(args: &[&str]) -> Vec<String> {

@@ -103,7 +103,14 @@ impl Bundle {
         if payload.len() + SEAL_OVERHEAD > MAX_BUNDLE_BYTES {
             return None;
         }
-        Some(Bundle { id: rand_bytes(), kind, created: now, ttl_secs, sealed: seal(key, payload), sig: None })
+        Some(Bundle {
+            id: rand_bytes(),
+            kind,
+            created: now,
+            ttl_secs,
+            sealed: seal(key, payload),
+            sig: None,
+        })
     }
 
     pub fn open(&self, key: &[u8]) -> Option<Vec<u8>> {
@@ -181,7 +188,14 @@ impl Bundle {
         } else {
             None
         };
-        Some(Bundle { id, kind, created, ttl_secs, sealed, sig })
+        Some(Bundle {
+            id,
+            kind,
+            created,
+            ttl_secs,
+            sealed,
+            sig,
+        })
     }
 }
 
@@ -202,7 +216,9 @@ pub fn packets_for(bundle: &Bundle, sym_len: usize, overhead_pct: u32) -> Vec<Ve
         return out;
     }
     for (g, chunk) in bytes.chunks(gen_bytes).enumerate() {
-        let Some(enc) = GenEncoder::new(g as u32, chunk, sym_len) else { continue };
+        let Some(enc) = GenEncoder::new(g as u32, chunk, sym_len) else {
+            continue;
+        };
         let k = enc.k();
         let extra = (k as u64 * overhead_pct as u64).div_ceil(100) as usize + 2;
         for idx in 0..(k + extra) {
@@ -257,12 +273,24 @@ impl Collector {
         if !self.asm.contains_key(&id) {
             if self.asm.len() >= MAX_ASSEMBLIES {
                 // drop the stalest assembly to make room
-                let stale = self.asm.iter().min_by_key(|(_, a)| a.last_seen).map(|(k, _)| *k);
+                let stale = self
+                    .asm
+                    .iter()
+                    .min_by_key(|(_, a)| a.last_seen)
+                    .map(|(k, _)| *k);
                 if let Some(k) = stale {
                     self.asm.remove(&k);
                 }
             }
-            self.asm.insert(id, Assembly { total_gens, decoders: BTreeMap::new(), done: BTreeMap::new(), last_seen: now });
+            self.asm.insert(
+                id,
+                Assembly {
+                    total_gens,
+                    decoders: BTreeMap::new(),
+                    done: BTreeMap::new(),
+                    last_seen: now,
+                },
+            );
         }
         let a = self.asm.get_mut(&id)?;
         if a.total_gens != total_gens {
@@ -272,10 +300,14 @@ impl Collector {
         if a.done.contains_key(&dp.gen) {
             return None;
         }
-        let entry = a
-            .decoders
-            .entry(dp.gen)
-            .or_insert_with(|| (dp.k, dp.glen, dp.sym.len(), GenDecoder::new(dp.k, dp.sym.len(), dp.glen)));
+        let entry = a.decoders.entry(dp.gen).or_insert_with(|| {
+            (
+                dp.k,
+                dp.glen,
+                dp.sym.len(),
+                GenDecoder::new(dp.k, dp.sym.len(), dp.glen),
+            )
+        });
         if entry.0 != dp.k || entry.1 != dp.glen || entry.2 != dp.sym.len() {
             return None;
         }
@@ -299,7 +331,8 @@ impl Collector {
 
     /// Forget assemblies not touched for `max_idle_secs`.
     pub fn prune(&mut self, now: u64, max_idle_secs: u64) {
-        self.asm.retain(|_, a| now.saturating_sub(a.last_seen) <= max_idle_secs);
+        self.asm
+            .retain(|_, a| now.saturating_sub(a.last_seen) <= max_idle_secs);
     }
 }
 
@@ -323,7 +356,10 @@ pub struct Spool {
 
 impl Spool {
     pub fn new(cap_bytes: usize) -> Spool {
-        Spool { items: Vec::new(), cap_bytes: cap_bytes.max(1024) }
+        Spool {
+            items: Vec::new(),
+            cap_bytes: cap_bytes.max(1024),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -354,12 +390,17 @@ impl Spool {
         }
         let bytes = b.sealed.len() + 40;
         let id = b.id;
-        self.items.push(Stored { bundle: b, bytes, forwarded: 0 });
+        self.items.push(Stored {
+            bundle: b,
+            bytes,
+            forwarded: 0,
+        });
         while self.total_bytes() > self.cap_bytes && !self.items.is_empty() {
             let mut worst = 0usize;
             for (i, s) in self.items.iter().enumerate() {
                 let w = &self.items[worst];
-                let worse = s.bundle.kind > w.bundle.kind || (s.bundle.kind == w.bundle.kind && s.bundle.created < w.bundle.created);
+                let worse = s.bundle.kind > w.bundle.kind
+                    || (s.bundle.kind == w.bundle.kind && s.bundle.created < w.bundle.created);
                 if worse {
                     worst = i;
                 }
@@ -371,7 +412,11 @@ impl Spool {
 
     /// Bundles to send in this window, most urgent first, at most `max_bytes` in total.
     pub fn due(&self, now: u64, max_bytes: usize) -> Vec<&Bundle> {
-        let mut v: Vec<&Stored> = self.items.iter().filter(|s| !s.bundle.is_expired(now)).collect();
+        let mut v: Vec<&Stored> = self
+            .items
+            .iter()
+            .filter(|s| !s.bundle.is_expired(now))
+            .collect();
         v.sort_by(|a, b| {
             a.bundle
                 .kind
@@ -421,7 +466,8 @@ impl Spool {
         let mut sp = Spool::new(cap_bytes);
         let mut off = 0usize;
         while off + 4 <= data.len() {
-            let len = u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]) as usize;
+            let len = u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+                as usize;
             off += 4;
             if len > MAX_BUNDLE_BYTES + 256 || off + len > data.len() {
                 break;
@@ -441,7 +487,6 @@ pub fn random_filler(n: usize) -> Vec<u8> {
     fill_random(&mut v);
     v
 }
-
 
 /// QoS Priority kinds for blackout store-and-forward (v0.36).
 /// Lower `kind` is more urgent in `Spool::due` and eviction.
@@ -673,7 +718,10 @@ mod tests {
     fn spool_persists_through_bytes() {
         let mut sp = Spool::new(100_000);
         for i in 0..4u8 {
-            sp.put(Bundle::new(KEY, i % 3, &payload(200, i as u64 + 1), 10, 1000).unwrap(), 10);
+            sp.put(
+                Bundle::new(KEY, i % 3, &payload(200, i as u64 + 1), 10, 1000).unwrap(),
+                10,
+            );
         }
         let blob = sp.to_bytes();
         let back = Spool::from_bytes(100_000, &blob, 10);

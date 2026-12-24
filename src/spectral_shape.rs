@@ -116,25 +116,49 @@ impl SpectralShaper {
                     .find(|&q| q >= payload_len)
                     .unwrap_or(payload_len);
                 let d = hi_byte % 9;
-                let c = if idle_ms >= 250 { 96 + (lo_byte % 96) } else { 0 };
+                let c = if idle_ms >= 250 {
+                    96 + (lo_byte % 96)
+                } else {
+                    0
+                };
                 (b, d, c)
             }
             TrafficMimicProfile::HlsVideo => {
-                let b = if payload_len < 512 { 512 } else { payload_len.max(1360) };
+                let b = if payload_len < 512 {
+                    512
+                } else {
+                    payload_len.max(1360)
+                };
                 let d = hi_byte % 4;
-                let c = if idle_ms >= 400 { 160 + (lo_byte % 128) } else { 0 };
+                let c = if idle_ms >= 400 {
+                    160 + (lo_byte % 128)
+                } else {
+                    0
+                };
                 (b, d, c)
             }
             TrafficMimicProfile::WebRtcVoice => {
                 let b = if payload_len <= 160 { 160 } else { payload_len };
                 let d = 17 + (hi_byte % 7);
-                let c = if idle_ms >= 25 { 80 + (lo_byte % 48) } else { 0 };
+                let c = if idle_ms >= 25 {
+                    80 + (lo_byte % 48)
+                } else {
+                    0
+                };
                 (b, d, c)
             }
             TrafficMimicProfile::ApiTelemetry => {
-                let b = if payload_len < 256 { 256 + (lo_byte % 64) } else { payload_len };
+                let b = if payload_len < 256 {
+                    256 + (lo_byte % 64)
+                } else {
+                    payload_len
+                };
                 let d = 5 + (hi_byte % 16);
-                let c = if idle_ms >= 500 { 64 + (lo_byte % 64) } else { 0 };
+                let c = if idle_ms >= 500 {
+                    64 + (lo_byte % 64)
+                } else {
+                    0
+                };
                 (b, d, c)
             }
         };

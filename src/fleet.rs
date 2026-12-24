@@ -63,10 +63,19 @@ impl NodeRegistry {
     }
 
     pub fn upsert(&self, rec: NodeRecord) {
-        self.nodes.lock().unwrap_or_else(|e| e.into_inner()).insert(rec.node_id.clone(), rec);
+        self.nodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(rec.node_id.clone(), rec);
     }
 
-    pub fn heartbeat(&self, node_id: &str, active_streams: u32, healthy: bool, now_secs: u64) -> bool {
+    pub fn heartbeat(
+        &self,
+        node_id: &str,
+        active_streams: u32,
+        healthy: bool,
+        now_secs: u64,
+    ) -> bool {
         let mut map = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = map.get_mut(node_id) {
             n.active_streams = active_streams;
@@ -78,7 +87,12 @@ impl NodeRegistry {
         }
     }
 
-    pub fn healthy_nodes_for_role(&self, role: NodeRole, max_stale_secs: u64, now_secs: u64) -> Vec<NodeRecord> {
+    pub fn healthy_nodes_for_role(
+        &self,
+        role: NodeRole,
+        max_stale_secs: u64,
+        now_secs: u64,
+    ) -> Vec<NodeRecord> {
         self.nodes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -93,7 +107,13 @@ impl NodeRegistry {
     }
 
     pub fn snapshot(&self) -> Vec<NodeRecord> {
-        let mut v: Vec<_> = self.nodes.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
+        let mut v: Vec<_> = self
+            .nodes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
         v.sort_by(|a, b| a.node_id.cmp(&b.node_id));
         v
     }
@@ -147,7 +167,10 @@ impl ServiceRegistry {
     }
 
     pub fn count(&self) -> usize {
-        self.services.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.services
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 }
 
@@ -162,7 +185,8 @@ pub struct SignedConfig {
 
 impl SignedConfig {
     fn compute_sig(signing_key: &[u8], revision: u64, expires_unix: u64, payload: &str) -> String {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(signing_key).expect("hmac accepts any key");
+        let mut mac =
+            <Hmac<Sha256> as Mac>::new_from_slice(signing_key).expect("hmac accepts any key");
         mac.update(b"peyvand/signed-config/v1");
         mac.update(&revision.to_be_bytes());
         mac.update(&expires_unix.to_be_bytes());
@@ -191,7 +215,8 @@ impl SignedConfig {
         if self.expires_unix <= now_secs {
             bail!("signed config expired at {}", self.expires_unix);
         }
-        let expected = Self::compute_sig(signing_key, self.revision, self.expires_unix, &self.payload);
+        let expected =
+            Self::compute_sig(signing_key, self.revision, self.expires_unix, &self.payload);
         if !ct_eq(expected.as_bytes(), self.signature_hex.as_bytes()) {
             bail!("signed config HMAC verification failed");
         }
@@ -212,9 +237,11 @@ signature={}
 
     pub fn parse_file(text: &str) -> Result<Self> {
         let (hdr, body) = text
-            .split_once("
+            .split_once(
+                "
 ---
-")
+",
+            )
             .ok_or_else(|| anyhow::anyhow!("missing '---' separator in signed config"))?;
         let mut revision = None;
         let mut expires_unix = None;
@@ -238,7 +265,11 @@ signature={}
     }
 }
 
-pub fn verify_signed_config_now(cfg: &SignedConfig, signing_key: &[u8], min_revision: u64) -> Result<()> {
+pub fn verify_signed_config_now(
+    cfg: &SignedConfig,
+    signing_key: &[u8],
+    min_revision: u64,
+) -> Result<()> {
     cfg.verify(signing_key, min_revision, now_unix())
 }
 
@@ -249,8 +280,14 @@ mod tests {
     #[test]
     fn signed_config_verifies_and_blocks_rollback_and_tamper() {
         let key = b"fleet-governance-signing-key-32b";
-        let sc = SignedConfig::sign(key, 5, 2_000_000_000, "exit=1.2.3.4:443
-pool=12".into());
+        let sc = SignedConfig::sign(
+            key,
+            5,
+            2_000_000_000,
+            "exit=1.2.3.4:443
+pool=12"
+                .into(),
+        );
         let wire = sc.render_file();
         let parsed = SignedConfig::parse_file(&wire).unwrap();
         assert_eq!(parsed, sc);
@@ -263,8 +300,10 @@ pool=12".into());
         assert!(parsed.verify(key, 4, 2_000_000_001).is_err());
         // Tampered payload rejected
         let mut tampered = parsed.clone();
-        tampered.payload.push_str("
-allow-private=true");
+        tampered.payload.push_str(
+            "
+allow-private=true",
+        );
         assert!(tampered.verify(key, 4, 1_900_000_000).is_err());
     }
 

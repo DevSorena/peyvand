@@ -202,7 +202,12 @@ fn spawn_session(
                 last_tx_any = Instant::now();
             }
             // 5. orderly close: FIN only once everything we sent has been acknowledged
-            if app_eof && tx.is_idle() && outq.is_empty() && fin_sent < 3 && last_fin_at.elapsed() >= Duration::from_millis(60) {
+            if app_eof
+                && tx.is_idle()
+                && outq.is_empty()
+                && fin_sent < 3
+                && last_fin_at.elapsed() >= Duration::from_millis(60)
+            {
                 let wire = seal(&tx_key, sid, &mut ctr, flags::IS_CTRL, &[CTRL_FIN], 0);
                 let _ = sock.send_to(&wire, peer).await;
                 fin_sent += 1;
@@ -235,7 +240,11 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
         .await?
         .next()
         .context("fnt: DNS lookup failed")?;
-    let bind = if target.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let bind = if target.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
     let sock = Arc::new(UdpSocket::bind(bind).await?);
     let (k_c2s, k_s2c) = keys(secret);
 
@@ -264,7 +273,10 @@ pub async fn connect(addr: &str, secret: &[u8], connect_timeout: Duration) -> Re
             match timeout(left, sock.recv_from(&mut buf)).await {
                 Ok(Ok((n, _src))) => {
                     if let Some((h, p)) = open_frame(&k_s2c, &buf[..n]) {
-                        if h.session_id == sid && h.flags & flags::IS_CTRL != 0 && p.first() == Some(&CTRL_SYN_ACK) {
+                        if h.session_id == sid
+                            && h.flags & flags::IS_CTRL != 0
+                            && p.first() == Some(&CTRL_SYN_ACK)
+                        {
                             connected = true;
                             break;
                         }
@@ -336,10 +348,21 @@ impl FountainListener {
                 if let Some(s_tx) = existing {
                     if is_syn {
                         // our SYN-ACK was lost: repeat it
-                        let sa = seal(&k_s2c, hdr.session_id, &mut ctr, flags::IS_CTRL, &[CTRL_SYN_ACK], 16);
+                        let sa = seal(
+                            &k_s2c,
+                            hdr.session_id,
+                            &mut ctr,
+                            flags::IS_CTRL,
+                            &[CTRL_SYN_ACK],
+                            16,
+                        );
                         let _ = sock.send_to(&sa, src).await;
                     } else {
-                        let _ = s_tx.try_send(Inbound { fl: hdr.flags, payload, src });
+                        let _ = s_tx.try_send(Inbound {
+                            fl: hdr.flags,
+                            payload,
+                            src,
+                        });
                     }
                     continue;
                 }
@@ -355,7 +378,14 @@ impl FountainListener {
                         continue;
                     }
                 }
-                let sa = seal(&k_s2c, hdr.session_id, &mut ctr, flags::IS_CTRL, &[CTRL_SYN_ACK], 16);
+                let sa = seal(
+                    &k_s2c,
+                    hdr.session_id,
+                    &mut ctr,
+                    flags::IS_CTRL,
+                    &[CTRL_SYN_ACK],
+                    16,
+                );
                 let _ = sock.send_to(&sa, src).await;
 
                 let (s_tx, s_rx) = mpsc::channel::<Inbound>(512);
@@ -372,7 +402,10 @@ impl FountainListener {
                     src,
                     s_rx,
                     Some(Box::new(move || {
-                        sessions_rm.lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+                        sessions_rm
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&sid);
                     })),
                 );
                 if tx_acc.send((stream, src)).await.is_err() {
@@ -381,7 +414,9 @@ impl FountainListener {
             }
         });
 
-        Ok(Self { rx_accepted: rx_acc })
+        Ok(Self {
+            rx_accepted: rx_acc,
+        })
     }
 
     pub async fn accept(&mut self) -> Option<(BoxRw, SocketAddr)> {

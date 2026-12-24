@@ -24,7 +24,10 @@ pub struct EpochReplayGuard {
 
 impl EpochReplayGuard {
     pub fn new(cap_per_epoch: usize) -> Self {
-        Self { gens: BTreeMap::new(), cap_per_epoch: cap_per_epoch.max(16) }
+        Self {
+            gens: BTreeMap::new(),
+            cap_per_epoch: cap_per_epoch.max(16),
+        }
     }
 
     /// True if this nonce was already accepted under any retained epoch.
@@ -74,7 +77,10 @@ mod tests {
         // them, so every earlier nonce is still rejected as a replay.
         assert!(!g.insert(100, 100, 999u64.to_be_bytes()));
         for i in 0..64u64 {
-            assert!(g.contains(&i.to_be_bytes()), "nonce {i} must still be remembered");
+            assert!(
+                g.contains(&i.to_be_bytes()),
+                "nonce {i} must still be remembered"
+            );
         }
     }
 
@@ -86,7 +92,10 @@ mod tests {
         g.insert(102, 102, [3; 8]);
         assert!(g.contains(&[1; 8]), "epoch cur-2 is still inside retention");
         g.insert(103, 103, [4; 8]);
-        assert!(!g.contains(&[1; 8]), "epoch cur-3 can no longer verify, so it is dropped");
+        assert!(
+            !g.contains(&[1; 8]),
+            "epoch cur-3 can no longer verify, so it is dropped"
+        );
         assert!(g.contains(&[2; 8]) && g.contains(&[3; 8]) && g.contains(&[4; 8]));
         assert_eq!(g.len(), 3);
     }

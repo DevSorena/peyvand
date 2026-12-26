@@ -109,7 +109,9 @@ jobs:
             echo "ERROR: unexpected sensitive or temporary file in release staging directory" >&2
             exit 1
           fi
-          (cd "$STAGE" && find . -type f | LC_ALL=C sort | xargs sha256sum) > "$STAGE/RELEASE_MANIFEST.sha256"
+          chmod +x "$STAGE/peyvand-methods" "$STAGE/peyvand-manager" "$STAGE/peyvand-tui"
+          (cd "$STAGE" && find . -type f ! -path ./RELEASE_MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$STAGE/RELEASE_MANIFEST.sha256"
+          (cd "$STAGE" && sha256sum -c --quiet RELEASE_MANIFEST.sha256)
           tar -czf "peyvand-${{ matrix.name }}.tar.gz" "$STAGE"
           sha256sum "peyvand-${{ matrix.name }}.tar.gz" > "peyvand-${{ matrix.name }}.tar.gz.sha256"
 

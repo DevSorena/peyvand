@@ -8,7 +8,7 @@
 [![License](https://img.shields.io/github/license/DevSorena/peyvand)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/DevSorena/peyvand)](https://github.com/DevSorena/peyvand/stargazers)
 
-آخرین نسخه: **v0.53.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
+آخرین نسخه: **v0.54.0** · مجوز: **MIT** · کانال تلگرام: [t.me/nullroutedev](https://t.me/nullroutedev)
 
 </div>
 
@@ -35,12 +35,12 @@
 
 نقش سوم اختیاری است: **Bridge**، فقط وقتی ایران مستقیم به خارج نمی‌رسد.
 
-## روش‌های جدید در سورس
+## تازه‌های v0.54.0
 
 - **تیزپر** با `--method tizpar` هنگام دانلودهای سنگین به درخواست‌های کوتاه TCP زودتر نوبت می‌دهد و نوشتن فریم‌های آماده را ترکیب می‌کند.
 - **یوز** با `--method yooz` تیزپر را برای TCP فعال می‌کند و برای هر نشست جدید UDP بین مسیر مستقیم و معکوس یک جفت سرور انتخاب می‌کند. بازی روی مسیر برنده می‌ماند.
 
-حالت پیش‌فرض `classic` است. این گزینه‌ها در باینری نسخهٔ ۰٫۵۳ وجود ندارند. [راهنمای راه‌اندازی، مقایسهٔ محلی، محدودیت‌ها و بازگشت](docs/TIZPAR-YOOZ.md)
+در `peyvand-manager` گزینهٔ **۱۴** برای ستاپ، تست و بازگشت است. با `sudo peyvand-manager method-test` بدون تغییر سرویس، عملکرد محلی را مقایسه کنید. گزینهٔ **۴** فهرست نسخهٔ نصب‌شده را نشان می‌دهد. حالت پیش‌فرض `classic` است. [راهنمای راه‌اندازی، مقایسهٔ محلی، محدودیت‌ها و بازگشت](docs/TIZPAR-YOOZ.md)
 
 ## تازه‌های v0.53.0
 
@@ -354,7 +354,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/DevSorena/peyvand/main/insta
 peyvand-manager
 ```
 
-Then run the Setup Wizard from the manager menu. Latest release: [v0.53.0](https://github.com/DevSorena/peyvand/releases/tag/v0.53.0). License: MIT.
+Then run the Setup Wizard from the manager menu. Latest release: [v0.54.0](https://github.com/DevSorena/peyvand/releases/tag/v0.54.0). License: MIT.
 
 ---
 

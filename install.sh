@@ -168,7 +168,7 @@ mkdir -p "$STATE_DIR" /etc/peyvand
 chmod 0700 "$STATE_DIR" /etc/peyvand
 
 backup_existing() {
-  for f in peyvand peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
+  for f in peyvand peyvand-tui peyvand-manager peyvand-methods peyvand-doctor peyvand-web; do
     if [ -f "$PREFIX/$f" ]; then cp -a "$PREFIX/$f" "$BACKUP/$f"; fi
   done
   return 0
@@ -176,7 +176,7 @@ backup_existing() {
 
 rollback_existing() {
   say "Rolling back previous installation..."
-  for f in peyvand peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
+  for f in peyvand peyvand-tui peyvand-manager peyvand-methods peyvand-doctor peyvand-web; do
     if [ -f "$BACKUP/$f" ]; then install -m 0755 "$BACKUP/$f" "$PREFIX/$f"; fi
   done
   return 0
@@ -195,7 +195,7 @@ install_from_dir() {
   if [ -f "$dir/peyvand-gost" ]; then
     install -m 0755 "$dir/peyvand-gost" "$PREFIX/peyvand-gost" && HELPERS_DONE="$HELPERS_DONE peyvand-gost "
   fi
-  for f in peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
+  for f in peyvand-tui peyvand-manager peyvand-methods peyvand-doctor peyvand-web; do
     if [ -f "$dir/$f" ]; then
       if ! install -m 0755 "$dir/$f" "$PREFIX/$f"; then
         # Roll back binary AND any newly-installed helpers so no mixed-version state remains
@@ -223,22 +223,30 @@ build_from_source() {
     # shellcheck disable=SC1091
     . "$HOME/.cargo/env"
   fi
-  if [ "$VERSION" != latest ]; then
-    git clone --depth 1 --branch "$VERSION" "https://github.com/$REPO.git" "$TMP/src"
-  else
-    git clone --depth 1 "https://github.com/$REPO.git" "$TMP/src"
+  # The default source fallback follows the published release too.
+  local build_ref="$VERSION"
+  if [ "$build_ref" = latest ]; then
+    build_ref="$(curl -fsSL --max-time 12 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null |
+      sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' | head -1 || true)"
+    if [ -z "$build_ref" ]; then
+      build_ref=$(git ls-remote --tags --refs "https://github.com/$REPO.git" 'v*' |
+        awk -F/ '$3 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ {print $3}' | sort -V | tail -1 || true)
+    fi
+    [ -n "$build_ref" ] || die "No stable release tag was found. Set PEYVAND_VERSION to a published tag."
   fi
+  git clone --depth 1 --branch "$build_ref" "https://github.com/$REPO.git" "$TMP/src"
   RESOLVED_COMMIT="$(git -C "$TMP/src" rev-parse HEAD 2>/dev/null || true)"
   TRUST_STATUS="source-build-locked"
   ( cd "$TMP/src" && { [ -f Cargo.lock ] || cargo generate-lockfile; } && cargo build --release --locked --features full )
   mkdir -p "$TMP/out"
   cp "$TMP/src/target/release/peyvand" "$TMP/out/"
+  [ ! -f "$TMP/src/tests/methods.py" ] || cp "$TMP/src/tests/methods.py" "$TMP/out/peyvand-methods"
   if need go && [ -d "$TMP/src/integrations/peyvand-gost" ]; then
     say "Building peyvand-gost from source..."
     ( cd "$TMP/src/integrations/peyvand-gost" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$TMP/out/peyvand-gost" ./cmd/peyvand-gost ) \
       || say "[!] peyvand-gost source build failed; gost methods will be unavailable until it is installed"
   fi
-  for f in peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
+  for f in peyvand-tui peyvand-manager peyvand-methods peyvand-doctor peyvand-web; do
     [ ! -f "$TMP/src/scripts/$f" ] || cp "$TMP/src/scripts/$f" "$TMP/out/"
   done
   install_from_dir "$TMP/out"
@@ -249,7 +257,8 @@ if [ -n "${PEYVAND_BIN:-}" ]; then
   say "Installing local binary $PEYVAND_BIN"
   mkdir -p "$TMP/out"
   cp "$PEYVAND_BIN" "$TMP/out/peyvand"
-  for f in peyvand-tui peyvand-manager peyvand-doctor peyvand-web; do
+  [ ! -f "$(dirname "$0")/tests/methods.py" ] || cp "$(dirname "$0")/tests/methods.py" "$TMP/out/peyvand-methods"
+  for f in peyvand-tui peyvand-manager peyvand-methods peyvand-doctor peyvand-web; do
     if [ -f "$(dirname "$0")/scripts/$f" ]; then cp "$(dirname "$0")/scripts/$f" "$TMP/out/"; fi
   done
   install_from_dir "$TMP/out"
@@ -346,6 +355,7 @@ echo "  Binary SHA-256       : ${ARTIFACT_SHA256:-unknown}"
 echo "  Host readiness check : peyvand doctor"
 echo "  Generate keys        : peyvand keygen"
 echo "  Menu                 : peyvand-manager"
+[ ! -x "$PREFIX/peyvand-methods" ] || echo "  Local comparison     : peyvand-manager method-test"
 echo "  Live dashboard       : peyvand-tui"
 echo "  Help / all commands  : peyvand --help"
 echo "  systemd unit samples : https://github.com/$REPO/tree/main/deploy/systemd"

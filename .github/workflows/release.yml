@@ -70,6 +70,8 @@ jobs:
           file "$B" | grep -qi "statically linked\|static-pie" || { echo "binary is not static"; file "$B"; exit 1; }
           "$B" version
           "$B" keygen | grep -q public
+          "$B" transports --catalog > /tmp/peyvand-catalog
+          grep -q "^tcp dialable$" /tmp/peyvand-catalog
           "$B" transports | grep -q wss
           "$B" transports | grep -q zalzal
           timeout 150 python3 tests/methods.py "$B" --mib 4 --rounds 1
@@ -94,6 +96,7 @@ jobs:
           cp scripts/peyvand-tui scripts/peyvand-manager "$STAGE/"
           mkdir -p "$STAGE/docs"
           cp docs/TIZPAR-YOOZ.md "$STAGE/docs/"
+          cp tests/methods.py "$STAGE/peyvand-methods"
           cp scripts/peyvand-gost-install.sh "$STAGE/scripts/"
           cp install.sh "$STAGE/scripts/"
           cp scripts/server_verify.sh scripts/netns_veth_check.sh scripts/real_path_check.sh "$STAGE/scripts/"

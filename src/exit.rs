@@ -276,10 +276,24 @@ pub async fn run(mut cfg: ExitCfg) -> Result<()> {
         });
     }
 
-    if let Some(rev_entry) = cfg.reverse_entry.clone() {
+    if let Some(mut rev_entry) = cfg.reverse_entry.clone() {
         let workers = cfg.reverse_pool.clamp(1, 32);
+        // Entry's --listen-exit accepts the authenticated Noise handshake
+        // directly, even when the public Exit listener has a Camo wrapper.
+        // Only this explicit scheme selects it. Preserve all prior defaults.
+        let noise = rev_entry.starts_with("noise://");
+        if noise {
+            rev_entry = rev_entry["noise://".len()..].to_string();
+            if rev_entry.is_empty() || rev_entry.contains("://") {
+                anyhow::bail!("--reverse-entry noise:// requires a host and port");
+            }
+        }
         let has_special = crate::transport::needs_multi_transport(std::slice::from_ref(&rev_entry));
-        let tx_impl: Arc<dyn Transport> = if has_special {
+        let tx_impl: Arc<dyn Transport> = if noise {
+            Arc::new(TcpTransport {
+                connect_timeout: Duration::from_secs(10),
+            })
+        } else if has_special {
             let auth_key = cfg
                 .camo
                 .as_ref()

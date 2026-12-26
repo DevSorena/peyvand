@@ -1,8 +1,8 @@
 [package]
 name = "peyvand"
-version = "0.53.0"
+version = "0.54.0"
 edition = "2021"
-description = "Peyvand Tunnel v0.53.0 (quality/CI hardening release: full-feature CI with clippy correctness + fmt gates, weekly stress gate fixed with failure alarm, carrier scheme fail-loud, hot-path panic ratchet, Rust 1.88, dependency refresh) — high-performance, pure-Rust censorship-circumvention tunnel (Entry ↔ Bridge ↔ Exit) with Noise_IK, ZALZAL (GF256 multi-lane RLNC), SHABNAM (0-RTT stateless asymmetric cloak), SARAB (rotating-cover split-path carrier), BADSABA (DNS-shaped last-resort carrier), SANGAR (anti-guillotine TCP-443 Markov baton relay), Vanguard Regime FSM + 6D contextual learner, Adaptive Omega, Sentinel Wave, session resume, adaptive FEC and cluster mesh."
+description = "Peyvand Tunnel v0.54.0 with TIZPAR TCP scheduling, YOOZ hybrid UDP, service management and local transport tests"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/DevSorena/peyvand"

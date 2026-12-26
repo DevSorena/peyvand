@@ -255,7 +255,7 @@ fn usage() {
                   (--listen 0.0.0.0:PORT binds dual-stack [::]:PORT when IPv6 is available;
                    --listen6 adds an explicit second IPv6 listener)
                   [--ws-listen ADDR] [--wss-listen ADDR]
-                  [--reverse-entry HOST:PORT [--reverse-pool N]]
+                  [--reverse-entry HOST:PORT|noise://HOST:PORT [--reverse-pool N]]
                   --key HEX --allow ENTRY_PUB [--allow ...] [--allow-private]
                   [--tun IFNAME [--tun-cidr 10.200.0.1/30]]
                   [--camo-secret HEX --camo-fallback HOST:PORT [--camo-pad N]]
@@ -2402,6 +2402,15 @@ action:     {}",
         "transports" => {
             let reg = transport_engine::TransportRegistry::global();
             for d in reg.list_descriptors() {
+                if a.flag("catalog") {
+                    let state = match (d.enabled, d.kind.is_dialable()) {
+                        (false, _) => "disabled",
+                        (true, true) => "dialable",
+                        (true, false) => "registry",
+                    };
+                    println!("{} {state}", d.kind.as_str());
+                    continue;
+                }
                 println!(
                     "{:<12} mux={:<5} migration={:<5} fec={:<5} mtu={:<5} loss_res={:.2} censor_res={:.2} bias={:+.1}",
                     d.kind.as_str(),

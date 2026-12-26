@@ -888,7 +888,13 @@ async fn relay_forwarded_udp_inner(
         .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], fwd.spec.listen_start)));
 
     let up = async {
+        // Both the target and the proxy header are constant for this UDP mapping.
         let mut frame = Vec::with_capacity(CHUNK);
+        frame.extend_from_slice(&target_addr_prefix);
+        if send_proxy_v2 {
+            frame.extend_from_slice(&encode_proxy_v2_header(peer, local_udp, ForwardProto::Udp));
+        }
+        let prefix_len = frame.len();
         let mut bucket = rate_bps.map(TokenBucket::new);
         loop {
             if fwd.quota_reached() || !fwd.enabled.load(Relaxed) {
@@ -901,22 +907,13 @@ async fn relay_forwarded_udp_inner(
             else {
                 return Ok(());
             };
-            let proxy_hdr = if send_proxy_v2 {
-                encode_proxy_v2_header(peer, local_udp, ForwardProto::Udp)
-            } else {
-                Vec::new()
-            };
-            if target_addr_prefix.len() + proxy_hdr.len() + pkt.len() > CHUNK {
+            if prefix_len + pkt.len() > CHUNK {
                 continue;
             }
             if let Some(ref mut b) = bucket {
                 b.consume(pkt.len()).await;
             }
-            frame.clear();
-            frame.extend_from_slice(&target_addr_prefix);
-            if !proxy_hdr.is_empty() {
-                frame.extend_from_slice(&proxy_hdr);
-            }
+            frame.truncate(prefix_len);
             frame.extend_from_slice(&pkt);
             let n64 = pkt.len() as u64;
             stats::BYTES_UP.fetch_add(n64, Relaxed);

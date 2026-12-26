@@ -106,3 +106,23 @@ jobs:
 
       - name: Validate Grafana JSON
         run: python3 -c "import json; json.load(open('deploy/grafana/peyvand-dashboard.json'))"
+  rakhsh-preview:
+    name: RAKHSH developer checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Formatting patch for reviewers
+        run: |
+          cargo fmt --all
+          echo 'FMT_BEGIN'
+          git diff --no-color -- src | gzip -c | base64
+          echo 'FMT_END'
+      - name: Test data plane
+        run: |
+          cargo test --locked --lib --quiet
+          cargo build --locked
+          if [[ -f tests/rakhsh.py ]]; then python3 tests/rakhsh.py target/debug/peyvand; fi

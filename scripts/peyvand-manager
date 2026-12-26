@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.53.0"
+VERSION_MGR="0.54.0"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"
@@ -269,7 +269,7 @@ ensure_clock(){ # called by every setup
 write_unit(){ (
   local role=$1 args="" mp se_env="" ms_env="" cm_env="" ai_env="" wl_env=""
   conf_valid "$ETC/$role.conf" || { err "$ETC/$role.conf has invalid lines"; return 1; }
-  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE TUNNEL_METHOD MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK ADAPT_STATE GOST_TOKEN
+  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE TUNNEL_METHOD YOOZ_ENTRY YOOZ_POOL YOOZ_MEMBER YOOZ_LISTEN MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK ADAPT_STATE GOST_TOKEN
   # shellcheck disable=SC1090
   set -f; set -a; . "$ETC/$role.conf"; set +a
   mp=$(metrics_port "$role"); [ -n "${METRICS:-}" ] && mp=${METRICS##*:}
@@ -304,6 +304,12 @@ write_unit(){ (
         [ -n "${CAMO_SNI:-}" ] && args+=" --camo-sni ${CAMO_SNI}"
         [ -n "${CAMO_PAD:-}" ] && args+=" --camo-pad ${CAMO_PAD}"
       fi
+      if [ -n "${YOOZ_ENTRY:-}" ]; then
+        method_endpoint exit "$YOOZ_ENTRY" || { err "Invalid YOOZ Entry address"; return 1; }
+        [[ "${YOOZ_POOL:-4}" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { err "Invalid YOOZ pool"; return 1; }
+        REVERSE_ENTRY="noise://$YOOZ_ENTRY"
+        REVERSE_POOL="${YOOZ_POOL:-4}"
+      fi
       [ -n "${REVERSE_ENTRY:-}" ] && { args+=" --reverse-entry ${REVERSE_ENTRY}"; [ -n "${REVERSE_POOL:-}" ] && args+=" --reverse-pool ${REVERSE_POOL}"; }
       [ -n "${TUN_IF:-}" ] && { args+=" --tun ${TUN_IF}"; [ -n "${TUN_CIDR:-}" ] && args+=" --tun-cidr ${TUN_CIDR}"; } ;;
     entry)
@@ -316,6 +322,22 @@ write_unit(){ (
       [ "$(lc "${MUX:-on}")" = off ] && args+=" --no-mux"
       local method
       method=$(lc "${TUNNEL_METHOD:-classic}")
+      # Select only for this unit. The on-disk pool is unchanged for rollback.
+      if [ "$method" = yooz ]; then
+        if [ -n "${YOOZ_MEMBER:-}" ]; then
+          local configured="${EXIT:-${EXITS:-}}" member found=0
+          for member in ${configured//,/ }; do
+            if [ "$member" = "$YOOZ_MEMBER" ]; then found=1; break; fi
+          done
+          [ "$found" = 1 ] || { err "YOOZ route no longer exists. Reselect via Methods."; return 1; }
+          EXIT="$YOOZ_MEMBER"
+        fi
+        if [ -n "${YOOZ_LISTEN:-}" ]; then
+          method_endpoint entry "$YOOZ_LISTEN" || { err "Invalid YOOZ bind address"; return 1; }
+          LISTEN_EXIT="$YOOZ_LISTEN"
+        fi
+        SINGLE_EXIT_MODE=off; METHOD_SWITCH=off; CANDIDATE_METHODS=off; AUTOPILOT=off
+      fi
       validate_method "$method" "${MUX:-on}" "${LISTEN_EXIT:-}" "${EXIT:-${EXITS:-}}" "${MODE:-direct}" || return 1
       [ "$method" = classic ] || args+=" --method $method"
       [ "$(lc "${SESSION_RESUME:-on}")" = off ] && args+=" --no-session-resume"
@@ -655,6 +677,7 @@ push_to(){
   local dst="$1" j; j=$(conf_get exit JOIN); [ -z "$dst" ] && dst=$(ask "Iran server (user@ip, or user@ip via jump: -J root@JUMP)")
   [ -z "$j" ] && { err "set up the Exit first"; return 1; }
   local files=("$BIN" /usr/local/bin/peyvand-manager); [ -x /usr/local/bin/peyvand-tui ] && files+=(/usr/local/bin/peyvand-tui)
+  [ -f /usr/local/bin/peyvand-methods ] && files+=(/usr/local/bin/peyvand-methods)
   # shellcheck disable=SC2086
   scp ${SSH_OPTS:-} "${files[@]}" "$dst:/usr/local/bin/" && \
   ssh -t ${SSH_OPTS:-} "$dst" "chmod +x /usr/local/bin/peyvand*; peyvand-manager join '$j'"
@@ -1054,7 +1077,20 @@ forwards(){
   fi
   SOCKS=$(conf_get entry SOCKS); BRIDGE_LISTEN=$(conf_get entry BRIDGE_LISTEN); METRICS=127.0.0.1:9109; EXIT=$(conf_get entry EXIT); EXITS=$EXIT
   for s in ${f//;/ }; do validate_forward "$s" || { err "invalid or looping forward: $s"; return; }; done
-  conf_set entry FORWARDS "$f"; apply_role entry
+  if [ "${1:-}" = methods ]; then
+    local rev port
+    rev=$(conf_get entry YOOZ_LISTEN); [ -n "$rev" ] || rev=$(conf_get entry LISTEN_EXIT)
+    if [ -n "$rev" ]; then
+      port=${rev##*:}
+      for s in ${f//;/ }; do
+        [[ "${s%%@*}" == */udp ]] && continue
+        if fwd_local_ports "$s" | grep -Fx "$port" >/dev/null; then err "Port $port is used by the reverse listener"; return 1; fi
+      done
+    fi
+    method_apply entry FORWARDS "$f"
+  else
+    conf_set entry FORWARDS "$f"; apply_role entry
+  fi
 }
 
 # ---------- misc ----------
@@ -1098,11 +1134,18 @@ restore(){ local f=${1:-}; [ -z "$f" ] && { ls -1 "$BK" 2>/dev/null; f=$(ask "Fi
   grep -qE '(^|/)\.\.(/|$)|^/' <<<"$lst" && { err "archive contains absolute or .. paths, refusing"; return 1; }
   tar -xzf "$f" -C "$(dirname "$ETC")" && { for r in $(roles); do apply_role "$r"; done; g6_apply_all; }; }
 cleanup(){ journalctl --vacuum-size=100M >/dev/null 2>&1; ls -1t "$BK"/*.tar.gz 2>/dev/null | tail -n +6 | xargs -r rm -f; ok "logs vacuumed to 100M, old backups pruned"; df -h / | tail -1; }
-update(){
-  local v; v=${PEYVAND_VERSION:-$(ask "Version tag (latest ignores pre-releases)" latest)}
-  PEYVAND_NO_MENU=1 PEYVAND_VERSION=$v bash <(curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.sh") || { err "update failed (GitHub blocked? use  peyvand-manager push  from the Exit)"; return 1; }
-  update_manager; for r in $(roles); do apply_role "$r"; done; g6_apply_all; ok "updated: $("$BIN" version)"
-}
+update(){ (
+  local v tmp r
+  v=${PEYVAND_VERSION:-$(ask "Version tag (latest ignores pre-releases)" latest)}
+  tmp=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$tmp"' EXIT
+  curl -fsSL "https://raw.githubusercontent.com/$REPO/main/install.sh" -o "$tmp/install.sh" &&
+    test -s "$tmp/install.sh" && bash -n "$tmp/install.sh" &&
+    PEYVAND_NO_MENU=1 PEYVAND_VERSION="$v" bash "$tmp/install.sh" || { err "Update failed. No services restarted."; return 1; }
+  # The verified archive already contains the matching manager and TUI.
+  for r in $(roles); do apply_role "$r" || return 1; done
+  g6_apply_all; ok "updated: $("$BIN" version)"
+); }
 update_manager(){ local f; for f in peyvand-manager peyvand-tui; do
   curl -fsSL "https://raw.githubusercontent.com/$REPO/main/scripts/$f" -o "/tmp/$f" || continue
   if [ $f = peyvand-manager ]; then bash -n /tmp/$f || continue; fi
@@ -1272,7 +1315,7 @@ sync_sub_w(){
   local c; c=$(term_cols)
   SUB_W=$((c - 4))
   [ "$SUB_W" -gt 114 ] && SUB_W=114
-  [ "$SUB_W" -lt 76 ] && SUB_W=76
+  [ "$SUB_W" -lt 26 ] && SUB_W=26
 }
 item(){
   box_row "$SUB_W" ""
@@ -1381,6 +1424,18 @@ render_main_menu(){
     ex_s="listen $(conf_get exit LISTEN)"
   fi
 
+  if [ "$cols" -lt 78 ] || { [ -t 1 ] && [ "$(tput lines 2>/dev/null || echo 50)" -lt 40 ]; }; then
+    local method label n=0
+    method=$(conf_get entry TUNNEL_METHOD)
+    printf " %sPEYVAND %s | %s%s\n" "$c_w" "$VERSION_MGR" "${method:-classic}" "$c_0"
+    for label in "Setup Wizard" "Live dashboard" "Connection tests" "Protocol catalog" \
+      "Radio and Wave" "Forensics and alerts" "Intel and Autopilot" "Linux tunnels" "Tunneling Suite" \
+      "Services and ports" "Optimize and update" "Feature console" "Path diagnostics" "TIZPAR + YOOZ [m]"; do
+      n=$((n+1)); printf " %s%2d)%s %s\n" "$c_R" "$n" "$c_0" "$label"
+    done
+    printf "   0) Exit\n"
+    return 0
+  fi
   if [ "$cols" -ge 116 ]; then
     # ===== WIDE DUAL-PANEL AIRY LAYOUT (scales dynamically up to 136 inner cols) =====
     local full=$((cols - 4))
@@ -1432,7 +1487,7 @@ render_main_menu(){
       "$(printf " %straffic%s   dn %s MB  /  up %s MB" "${c_d}" "${c_0}" "$dn_mb" "$up_mb")"
     box_split_row "$lw" "$rw" "" ""
     box_split_row "$lw" "$rw" \
-      "$(m_row 4 'Protocol Catalog' 'LTM + 40 Omega carriers')" \
+      "$(m_row 4 'Protocol Catalog' 'all methods in this build')" \
       "$(printf " %squality%s   rtt %s ms  loss %s/1000  sbsx=%s" "${c_d}" "${c_0}" "$rtt" "$loss" "$sbsx_act")"
 
     # Section 2 (per-item vertical spacing)
@@ -1486,6 +1541,10 @@ render_main_menu(){
       "$(printf " %sdiag%s  freeze-probe + ech-check + frag-test" "${c_d}" "${c_0}")"
     box_split_row "$lw" "$rw" "" ""
     box_split_row "$lw" "$rw" \
+      "$(m_row 14 'TIZPAR + YOOZ' 'setup, test and restore')" \
+      "$(printf " %smethod%s %s  |  m = setup and testing" "${c_d}" "${c_0}" "$(conf_get entry TUNNEL_METHOD || echo classic)")"
+    box_split_row "$lw" "$rw" "" ""
+    box_split_row "$lw" "$rw" \
       "$(m_row 0 'Exit' '')" \
       "$(printf " %stg%s    %s%s%s" "${c_d}" "${c_0}" "${c_w}" "$TG_CHAN" "${c_0}")"
     box_split_row "$lw" "$rw" "" ""
@@ -1500,7 +1559,7 @@ render_main_menu(){
     item 1 "Setup Wizard"           "exit (kharej) / entry (iran) / bridge"
     item 2 "Live Dashboard (TUI)"   "BackPack-style graphs, forensics, tabs"
     item 3 "2-Server Conn Test"     "all registered tunnels, wartime/DNS, auto-setup"
-    item 4 "Protocol Catalog"       "LTM + 40 Omega direct & wave carriers"
+    item 4 "Protocol Catalog"       "all methods in this build"
     section "RADIO, KERNEL LTM & INTELLIGENCE"
     item 5 "Radio, Wave & MORPH"    "SBS-X, MORPH, FHSS, CHIRP, BARAN, KAVIR"
     item 6 "Forensics & Telegram"   "live filter radar, instant alerts, bot"
@@ -1512,6 +1571,7 @@ render_main_menu(){
     item 11 "Optimize & Backup"     "BBR/fq, clock, backup, update, wipe"
     item 12 "Complete Feature Console" "every carrier, engine, knob, CLI"
     item 13 "Path Diagnostics"       "freeze, ECH, frag, hop + all tools"
+    item 14 "TIZPAR + YOOZ"          "setup, test and restore [m]"
     item 0 "Exit"                   ""
     box_row "$SUB_W" ""
     box_row "$SUB_W" "$(printf " %stunnel%s %s" "${c_d}" "${c_0}" "${ex_s:0:60}")"
@@ -1523,111 +1583,40 @@ render_main_menu(){
   fi
 }
 
-# ---------- Protocol Catalog (Airy Dual-Panel Double-Framed on wide screens) ----------
+# Always read the transport names and capabilities from this installation.
 show_catalog(){
-  [ -t 1 ] && clear 2>/dev/null || true
-  local cols; cols=$(term_cols)
-  if [ "$cols" -ge 116 ]; then
-    local lw=59 rw=54 full=114
-    box_split_top "$lw" "$rw"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %sDIRECT%s   %s.  iran dials kharej  .  35 carriers%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")" \
-      "$(printf " %sREVERSE & RESILIENCE%s   %s.  kharej dials iran%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
-    printf " %s%s%s%s%s%s%s\n" "${c_d}" "$B_ML" "$(rep_ch "$B_H" "$lw")" "$B_X" "$(rep_ch "$B_H" "$rw")" "$B_MR" "${c_0}"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_row "$lw" "$rw" \
-      " ${c_R}WAVE, RADIO & RATELESS FEC . 14${c_0}" \
-      " ${c_R}REVERSE & RELAY CARRIERS . 8${c_0}"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-13s %-15s %-11s %s%s" "${c_w}" "sbsx://wisp" "sbsx://stealth" "sbsx://rf" "sbsx://P1+P2" "${c_0}")" \
-      "$(printf " %-15s %-15s %s" "reverse-entry" "bridge-relay" "egress-bridge")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %-14s %-13s %-11s %s" "sbsx://blkout" "udp+arq+fec" "kcp-fec" "quic-stream")" \
-      "$(printf " %-15s %-15s %s" "frp:tcp/ws" "backhaul:mux" "backhaul:wss")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-13s %-15s %-11s %s%s" "${c_w}" "baran://spray" "fnt://rateless" "kavir://0r" "sbsx+morph" "${c_0}")" \
-      "$(printf " %-15s %-15s %s" "gre-backhaul" "ssh-fwd" "xray-bridge")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-13s %-15s %-11s %s%s" "${c_w}" "fhss://hop" "chirp://sf4" "ark://dtn" "beacon://53" "${c_0}")" \
-      "$(printf " %-15s %-15s %s" "wave://mesh" "pair-test15" "smart-setup")"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_row "$lw" "$rw" \
-      " ${c_R}ENCRYPTED, SPLIT & ANTI-DPI . 10${c_0}" \
-      " ${c_R}INTELLIGENCE v5 & ORACLE . 9${c_0}"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-14s%s %-13s %-11s %s" "${c_w}" "auto://smart" "${c_0}" "tcp+camo" "wss+camo" "ws-h2")" \
-      "$(printf " %-15s %-15s %s" "session-resume" "ed25519-kb2" "dns-bootstrap")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %-14s %-13s %-11s %s" "ktunnel+mux" "spoof-wg" "ssh-bagher" "xray-reality")" \
-      "$(printf " %-15s %-15s %s" "autopilot-v5" "fleet-oracle" "hot-spares")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-14s%s %-13s %-11s %s" "${c_w}" "zalzal://rlnc" "${c_0}" "shabnam://0r" "sangar://443" "simorgh://sw")" \
-      "$(printf " %-15s %-15s %s" "vanguard-fsm" "6d-context" "burn-clock")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-14s%s %-13s %-11s %s" "${c_w}" "sarab://split" "${c_0}" "polyframe" "uep-mux" "entropy-clk")" \
-      "$(printf " %-15s %-15s %s" "thrash-guard" "brownout" "cusum-drift")"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_row "$lw" "$rw" \
-      " ${c_R}LINUX TUNNEL MANAGER (LTM L3 + L2) . 11${c_0}" \
-      " ${c_R}OBSERVABILITY, QOS & SECURITY . 6${c_0}"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_row "$lw" "$rw" \
-      "$(printf " %s%-14s%s %-13s %-11s %s" "${c_w}" "peyvand_light:2096" "${c_0}" "gre" "ipip" "sit (6in4)")" \
-      "$(printf " %-15s %-15s %s" "cake / htb" "iperf3-bench" "grafana-8pan")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %-14s %-13s %-11s %s" "gretap (L2)" "vxlan:4789" "geneve:6081" "l2tpv3:5000")" \
-      "$(printf " %-15s %-15s %s" "noise-ik" "channel-bind" "exp-chaff")"
-    box_split_row "$lw" "$rw" \
-      "$(printf " %-14s %-13s %-11s %s" "wireguard" "tun-l3" "6to4" "4in6")" \
-      "$(printf " %-15s %-15s %s" "anti-replay64" "prometheus" "boot-restore")"
-    box_split_row "$lw" "$rw" "" ""
-    box_split_to_full "$lw" "$rw"
-    box_row "$full" "$(printf " %sTelegram: %s%s   %s|%s   %sgithub.com/%s%s" "${c_w}" "$TG_CHAN" "${c_0}" "${c_d}" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
-    box_bot "$full"
+  local raw group title names width count
+  width=$(term_cols); [ "$width" -gt 108 ] && width=108
+  [ "$width" -ge 28 ] || width=28
+  echo "PEYVAND  |  TCP & GAMING (14)"
+  echo "Classic   TIZPAR   YOOZ   lane=bulk"
+  if raw=$("$BIN" transports --catalog 2>/dev/null) && [ -n "$raw" ]; then
+    for group in dialable registry disabled; do
+      case $group in
+        dialable) title="Direct carriers";;
+        registry) title="Registered only (no direct dial)";;
+        disabled) title="Disabled in this build";;
+      esac
+      names=$(awk -v g="$group" '$2==g {print $1}' <<<"$raw" | LC_ALL=C sort -u)
+      [ -n "$names" ] || continue
+      count=$(wc -l <<<"$names")
+      printf "\n%s (%d)\n" "$title" "$count"
+      tr '\n' ' ' <<<"$names" | fold -sw "$width"; echo
+    done
+    if ! grep -Eq ' (dialable|registry|disabled)$' <<<"$raw"; then
+      echo "Earlier binary. Capabilities unavailable."
+      awk '{print $1}' <<<"$raw" | paste -sd' ' - | fold -sw "$width"
+    fi
   else
-    local w=76
-    box_top "$w"
-    box_row "$w" "$(printf " %sDIRECT%s   %s.  iran dials kharej  .  25 carriers%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
-    box_thin "$w"
-    box_row "$w" ""
-    box_row "$w" " ${c_R}WAVE, RADIO & RATELESS FEC . 14${c_0}"
-    box_row "$w" ""
-    box_row "$w" "$(printf " %s%-17s %-17s %-16s %s%s" "${c_w}" "sbsx://wisp" "sbsx://stealth" "sbsx://rf-kiss" "sbsx://blackout" "${c_0}")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "sbsx://P1+P2" "sbsx+morph" "baran://spray" "fnt://rateless")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "kavir://0rtt" "fhss://hop" "chirp://sf4" "ark://dtn")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "beacon://53" "wave://mesh" "simorgh://swarm" "sarab://split")"
-    box_row "$w" ""
-    box_row "$w" " ${c_R}ENCRYPTED & ANTI-DPI . 8${c_0}"
-    box_row "$w" ""
-    box_row "$w" "$(printf " %s%-17s%s %-17s %-16s %s" "${c_w}" "auto://smart" "${c_0}" "tcp+camo" "wss+camo" "ws-h2")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "ktunnel+mux" "spoof-wg" "ssh-bagher" "xray-reality")"
-    box_row "$w" ""
-    box_row "$w" " ${c_R}LINUX TUNNEL MANAGER (LTM L3 + L2) . 11${c_0}"
-    box_row "$w" ""
-    box_row "$w" "$(printf " %s%-17s%s %-17s %-16s %s" "${c_w}" "peyvand_light:2096" "${c_0}" "gre" "ipip" "sit (6in4)")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "gretap (L2)" "vxlan:4789" "geneve:6081" "l2tpv3:5000")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "wireguard" "tun-l3" "6to4" "4in6")"
-    box_row "$w" ""
-    box_mid "$w"
-    box_row "$w" "$(printf " %sREVERSE & RESILIENCE%s   %s.  kharej dials iran  .  anti-blackout%s" "${c_w}" "${c_0}" "${c_d}" "${c_0}")"
-    box_thin "$w"
-    box_row "$w" ""
-    box_row "$w" " ${c_R}REVERSE & RELAY CARRIERS . 8${c_0}"
-    box_row "$w" ""
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "reverse-entry" "bridge-relay" "egress-bridge" "frp:tcp/ws/kcp")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "backhaul:tcpmux" "backhaul:wss" "gre-backhaul" "ssh-fwd")"
-    box_row "$w" ""
-    box_row "$w" " ${c_R}INTELLIGENCE & DISCOVERY . 8${c_0}"
-    box_row "$w" ""
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "session-resume" "ed25519-kb2" "dns-bootstrap" "autopilot-v2")"
-    box_row "$w" "$(printf " %-17s %-17s %-16s %s" "predict-prewarm" "stealth-idle" "censor-forensics" "tg-bot-proxy")"
-    box_row "$w" ""
-    box_mid "$w"
-    box_row "$w" "$(printf " %s%s%s   |   %sgithub.com/%s%s" "${c_w}" "$TG_CHAN" "${c_0}" "${c_d}" "$REPO" "${c_0}")"
-    box_bot "$w"
+    warn "Registry unavailable. Check the installed binary."
   fi
+  printf '\nLinux tunnels (8) and IPv6 (g)\n'
+  echo 'peyvand_light:2096 gre ipip sit 6to4 4in6 gretap vxlan:4789 geneve:6081 l2tpv3:5000 wireguard tun-l3' | fold -sw "$width"
+  printf '\nReverse, bridges and integrations (9, 12)\n'
+  echo 'reverse-entry bridge-relay egress-bridge frp:tcp/ws/kcp frp-quic frp-wss-cdn frp-kcp-turbo frp-tcpmux-sni frp-xtcp frp-sudp frp-stealth-tls backhaul:tcpmux backhaul:wss gre-backhaul ssh-fwd xray-bridge peyvand-gost' | fold -sw "$width"
+  printf '\nSBS-X profiles (5)\n'
+  echo 'sbsx://wisp sbsx://stealth sbsx://rf sbsx://blackout sbsx://P1+P2' | fold -sw "$width"
+  echo "Setup: 1    Test: 3    TIZPAR / YOOZ: 14"
 }
 
 # ---------- 2-Server Paired Multi-Protocol Connection Test & Smart Auto-Setup ----------
@@ -1823,10 +1812,13 @@ menu_conntest(){ while true; do header "2-Server Full-Matrix Connection Test (Al
   item 7 "Auto-Optimize Entry"    "live-test all available Exit tunnels + AI"
   item 8 "Status & Doctor"        "service links, clock, DNS, firewall"
   item 9 "Local Omega Core Bench" "BARAN/FNT/KAVIR/SIMORGH/MORPH/RADIO"
-  item 10 "Pair-Test Readiness"   "Amadegi test: LTM/FRP/gost/g6/single-exit, fix menus"
+  item 10 "Pair-Test Readiness"   "LTM, FRP, GOST, IPv6 and single Exit"
+  item 11 "TIZPAR + YOOZ"        "local TCP and UDP comparison"
+  item 12 "Live link status"     "real links and method counters"
   item 0 "Back"                   ""
   footer
-  case $(choice "[0-10]") in
+  case $(choice "[0-12]") in
+    11) method_test;; 12) method_status;;
     10) pairtest_readiness ;;
     1) conntest_start_server ;;
     2) conntest_join_peer "" "full" ;;
@@ -1992,9 +1984,11 @@ menu_setup(){ while true; do header "Setup Wizard"
   item 6 "Push to Iran (SSH)"  "copy binary + scripts over SSH"
   item 7 "Smart Auto-Setup"    "1 question, IPv6 detect, single-exit method switching"
   item 8 "Path Diagnostics"    "freeze / ECH / frag / hop + all tools"
+  item 9 "TIZPAR + YOOZ"       "Entry and Exit setup, test and rollback"
   item 0 "Back"                ""
   footer
-  case $(choice "[0-8]") in
+  case $(choice "[0-9]") in
+    9) menu_methods; continue;;
     1) setup_exit;; 2) setup_entry;; 3) auto_optimize_entry;; 4) setup_bridge;; 5) show_join;; 6) push_to "";;
     7) smart_setup;; 8) menu_diag; continue;;
     0|b|"") return;; *) warn "unknown choice";;
@@ -2406,33 +2400,191 @@ validate_method(){
   return 0
 }
 
-menu_method(){
-  has_role entry || { warn "Set up Entry first"; return 1; }
-  local old method exits
-  old=$(conf_get entry TUNNEL_METHOD)
-  header "TCP and game traffic (Entry)"
-  echo "  Configured method: ${old:-classic}"
-  item 1 "Classic" "original queues and dedicated TCP forwards"
-  item 2 "TIZPAR"  "fair TCP queues for mixed traffic"
-  item 3 "YOOZ"    "hybrid UDP for games + TIZPAR TCP"
-  item 0 "Back" ""
-  case $(choice "[0-3]") in
-    1) method=classic;; 2) method=tizpar;; 3) method=yooz;;
-    *) return 0;;
-  esac
-  exits=$(conf_get entry EXIT); [ -n "$exits" ] || exits=$(conf_get entry EXITS)
-  validate_method "$method" "$(conf_get entry MUX)" "$(conf_get entry LISTEN_EXIT)" "$exits" "$(conf_get entry MODE)" || return 1
-  if [ "$method" != classic ] && ! supports_tunnel_methods; then
-    err "Update the Peyvand binary first. No settings changed."
+# Both endpoints keep their original settings. The wizard only writes
+# method-specific overrides, and stages the complete change before applying it.
+method_apply(){ (
+  local role=$1 before
+  shift
+  has_role "$role" && conf_valid "$(conf "$role")" || { err "Set up $role first (Setup Wizard)."; return 1; }
+  case "$role" in entry|exit) ;; *) return 1;; esac
+  ask "Save and restart $role? Active sessions can close [y/N]" n | grep -qiE '^(y|yes)$' || return 0
+  umask 077
+  before=$(mktemp -d "$ETC/.method.XXXXXX") || return 1
+  trap 'rm -rf -- "$before"' EXIT
+  cp -p "$(conf "$role")" "$before/old" || return 1
+  cp -p "$before/old" "$before/$role.conf" || return 1
+  while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || return 1
+    if [ -n "$2" ]; then
+      ETC="$before" conf_set "$role" "$1" "$2" || return 1
+    else
+      ETC="$before" conf_unset "$role" "$1" || return 1
+    fi
+    shift 2
+  done
+  conf_valid "$before/$role.conf" || return 1
+  cmp -s "$before/old" "$(conf "$role")" || { err "Settings changed. Retry from the menu."; return 1; }
+  mv -f "$before/$role.conf" "$(conf "$role")" || return 1
+  if ! apply_role "$role"; then
+    mv -f "$before/old" "$(conf "$role")" || {
+      trap - EXIT
+      err "Recovery copy kept at $before/old"
+      return 1
+    }
+    err "Could not apply. Restored previous settings."
     return 1
   fi
-  ask "Save $method and restart Entry now? Active connections may close [y/N]" n | grep -qiE '^(y|yes)$' || return 0
-  conf_set entry TUNNEL_METHOD "$method" || return 1
-  if ! apply_role entry; then
-    if [ -n "$old" ]; then conf_set entry TUNNEL_METHOD "$old"; else conf_unset entry TUNNEL_METHOD; fi
-    return 1
-  fi
+); }
+
+# The reverse socket is TCP. Accept numeric bind addresses only on Entry.
+# Validation excludes options and whitespace before passing values to systemd.
+method_endpoint(){
+  python3 -I - "$1" "$2" <<'PY'
+import ipaddress, re, sys
+kind, raw = sys.argv[1:]
+match = re.fullmatch(r'(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):([1-9][0-9]{0,4})', raw)
+if not match or int(match[2]) > 65535:
+    sys.exit(1)
+host = match[1].strip("[]")
+try:
+    addr = ipaddress.ip_address(host)
+except ValueError:
+    ok = (kind == "exit" and len(host) <= 253 and not re.fullmatch(r"[0-9.]+", host)
+          and all(re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
+                  for part in host.split(".")))
+    sys.exit(0 if ok else 1)
+if (addr.version == 6) != raw.startswith("[") or addr.is_multicast or (kind == "exit" and addr.is_unspecified):
+    sys.exit(1)
+PY
 }
+
+method_role(){
+  if ! has_role "$1"; then
+    echo "No $1 role yet. Complete Setup Wizard (1) on Exit, then Entry, and return here."
+    return 1
+  fi
+  supports_tunnel_methods || { err "Update both binaries to 0.54.0 or later first."; return 1; }
+}
+
+method_entry(){
+  local method=$1 selected="" listen="" exits key mode mux member n p ports spec i=0
+  local -a members
+  method_role entry || return 1
+  exits=$(conf_get entry EXIT); [ -n "$exits" ] || exits=$(conf_get entry EXITS)
+  mode=$(lc "$(conf_get entry MODE)"); mux=$(conf_get entry MUX)
+  if [ "$method" = yooz ]; then
+    [ "$mode" != bridge ] && [ -n "$exits" ] || { err "YOOZ needs a direct Entry with one Exit peer."; return 1; }
+    key=$(conf_get entry EXIT_PUB)
+    valid_key "$key" || { err "Use a single Exit public key for YOOZ."; return 1; }
+    read -ra members <<<"${exits//,/ }"
+    [ "${#members[@]}" -ge 1 ] || return 1
+    echo "Select one existing direct route. The saved pool returns on Classic or TIZPAR."
+    for member in "${members[@]}"; do
+      i=$((i+1))
+      printf "  %d) %-14s %s\n" "$i" "$(pool_member_scheme "$member")" "$(pool_member_host "$member")"
+    done
+    n=$(ask "Direct route number" 1)
+    [[ "$n" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$n" -le "$i" ] || { err "Invalid route"; return 1; }
+    selected=${members[n-1]}
+    exits=$selected
+    listen=$(conf_get entry YOOZ_LISTEN)
+    [ -n "$listen" ] || listen=$(conf_get entry LISTEN_EXIT)
+    echo "Bind a local IP:port (IPv6 in brackets). Restrict this TCP port to the Exit IP."
+    echo "No firewall changes will be made. Example: 192.0.2.10:7444"
+    listen=$(ask "Reverse bind address" "$listen")
+    method_endpoint entry "$listen" || { err "Invalid bind address or port"; return 1; }
+    p=${listen##*:}
+    ports=$(conf_get entry SOCKS); ports=${ports:-127.0.0.1:1080}
+    [ "$p" != "${ports##*:}" ] || { err "Port conflicts with SOCKS"; return 1; }
+    ports=$(conf_get entry METRICS); ports=${ports:-9109}
+    [ "$p" != "${ports##*:}" ] || { err "Port conflicts with metrics"; return 1; }
+    ports=$(conf_get entry FORWARDS)
+    for spec in ${ports//;/ }; do
+      [[ "${spec%%@*}" == */udp ]] && continue
+      if fwd_local_ports "$spec" | grep -Fx "$p" >/dev/null; then err "Port conflicts with a TCP forward"; return 1; fi
+    done
+    echo "YOOZ will use route $n and listen on $listen. Configure this Entry's reachable address on Exit."
+    echo "While YOOZ is active, automatic route changes are paused for this single peer."
+  fi
+  validate_method "$method" "$mux" "$listen" "$exits" "$mode" || return 1
+  echo "Entry method: $method"
+  method_apply entry TUNNEL_METHOD "$method" YOOZ_MEMBER "$selected" YOOZ_LISTEN "$listen"
+}
+
+method_exit(){
+  local host count
+  method_role exit || return 1
+  echo "Use the same Entry and port as the YOOZ listener. Both binaries must support noise://."
+  host=$(ask "Entry reachable IP or host:port" "$(conf_get exit YOOZ_ENTRY)")
+  method_endpoint exit "$host" || { err "Invalid Entry endpoint"; return 1; }
+  count=$(ask "Reverse connections (1..32)" 4)
+  [[ "$count" =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { err "Expected 1..32"; return 1; }
+  echo "Exit will use $count authenticated reverse connections to $host. Existing reverse settings are kept for rollback."
+  method_apply exit YOOZ_ENTRY "$host" YOOZ_POOL "$count"
+}
+
+method_status(){
+  local r mp value m seen=0
+  for r in entry exit; do
+    has_role "$r" || continue
+    seen=1
+    if [ "$r" = entry ]; then
+      m=$(conf_get entry TUNNEL_METHOD); echo "Entry method: ${m:-classic}"
+      if [ "$m" = yooz ]; then
+        value=$(conf_get entry YOOZ_LISTEN); [ -n "$value" ] || value=$(conf_get entry LISTEN_EXIT)
+        echo "Reverse listener: ${value:-missing}"
+      fi
+    else
+      value=$(conf_get exit YOOZ_ENTRY); echo "Exit YOOZ target: ${value:-not set}"
+    fi
+    mp=$(conf_get "$r" METRICS); mp=${mp##*:}; [ -n "$mp" ] || mp=$(metrics_port "$r")
+    [[ "$mp" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$mp" -le 65535 ] || { warn "Invalid metrics port"; continue; }
+    value=$(curl --noproxy '*' -fsS --max-time 3 "http://127.0.0.1:$mp/metrics" 2>/dev/null) || {
+      warn "$r metrics unavailable. Check that the service is running."; continue; }
+    printf '%s\n' "$value" | grep -E '^peyvand_(links_ready|reverse_exits_connected|mux_carriers_active|tizpar_|tcp_bulk_|yooz_)' || warn "No method counters"
+    if [ "$r" = entry ] && [ "${m:-}" = yooz ] && ! grep -Eq '^peyvand_reverse_exits_connected [1-9]' <<<"$value"; then
+      warn "No reverse link. Check Exit target, keys and TCP port. Only direct can currently work."
+    fi
+  done
+  [ "$seen" = 1 ] || warn "No role configured. Use Setup Wizard or run the local test."
+}
+
+method_test(){
+  local runner
+  runner="$(dirname "$BIN")/peyvand-methods"
+  if [ ! -f "$runner" ]; then runner="$(dirname "${BASH_SOURCE[0]}")/../tests/methods.py"; fi
+  [ -f "$runner" ] || { err "Missing peyvand-methods. Reinstall the release archive."; return 1; }
+  command -v python3 >/dev/null && command -v timeout >/dev/null || { err "Need Python 3 and coreutils."; return 1; }
+  echo "Testing local Entry and Exit on temporary loopback ports. No service changes."
+  timeout 180 python3 -I "$runner" "$BIN" --mib 4 --rounds 3 --summary || {
+    err "Local test failed or timed out. Check the binary version and loopback availability."; return 1; }
+}
+
+menu_methods(){ while true; do header "TCP & Gaming | TIZPAR + YOOZ"
+  section "SETUP ON EXISTING ROLES"
+  item 1 "TIZPAR / Entry" "fair TCP queues on the saved pool"
+  item 2 "YOOZ / Entry" "one direct route + reverse listener"
+  item 3 "YOOZ / Exit" "connect back to the same Entry"
+  item 4 "Download port" "TCP forward with lane=bulk"
+  section "TEST & ROLLBACK"
+  item 5 "Local comparison" "Classic, TIZPAR, YOOZ, YOOZ+bulk"
+  item 6 "Live link status" "ready links and actual method counters"
+  item 7 "Classic / Entry" "use original routes and listener"
+  item 8 "Restore Exit" "remove YOOZ reverse override"
+  item 9 "New role" "create Exit or Entry first"
+  item 0 "Back" ""
+  footer
+  case $(choice "[0-9]") in
+    1) method_entry tizpar;; 2) method_entry yooz;; 3) method_exit;;
+    4) forwards methods;; 5) method_test;; 6) method_status;;
+    7) method_entry classic;;
+    8) method_role exit && method_apply exit YOOZ_ENTRY "" YOOZ_POOL "";;
+    9) case $(lc "$(ask "New role [entry/exit] or 0")") in
+      entry) if has_role entry; then warn "Entry already exists"; else setup_entry; fi;;
+      exit) if has_role exit; then warn "Exit already exists"; else setup_exit; fi;;
+      *) continue;; esac;;
+    0|b|"") return;; *) warn "unknown choice";;
+  esac; pause; done; }
 
 menu_optimize(){ while true; do header "Optimize, Backup & Update"
   section "SYSTEM TUNING"
@@ -2451,7 +2603,7 @@ menu_optimize(){ while true; do header "Optimize, Backup & Update"
   item 0 "Back"                   ""
   footer
   case $(choice "[0-11]") in
-    11) menu_method;;
+    11) menu_methods; continue;;
     1) tune;; 2) tune_revert;; 3) fix_clock;; 4) timers;;
     5) backup;; 6) restore;; 7) cleanup;; 8) update;; 9) uninstall;; 10) clock_report;;
     0|b|"") return;; *) warn "unknown choice";;
@@ -3202,7 +3354,7 @@ menu_role_config(){
       ALLOW CAMO FALLBACK CAMO_SNI CAMO_PAD REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE \
       FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD \
       AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_SPARE MORPH_MODE PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT \
-      BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE TUNNEL_METHOD MUX MUX_CARRIERS \
+      BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE TUNNEL_METHOD YOOZ_ENTRY YOOZ_POOL YOOZ_MEMBER YOOZ_LISTEN MUX MUX_CARRIERS \
       SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR \
       AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN \
       NLP_MODE PATH_INTEL ENTRY ENTRY_PUB PUB INTEL_CYCLE_MIN SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK GOST_TOKEN; \
@@ -3658,7 +3810,8 @@ EOF
 menu(){
   while true; do
     render_main_menu
-    case $(choice "[0-13]") in
+    case $(choice "[0-14]") in
+      14|m|methods) menu_methods; continue;;
       1) menu_setup; continue;;
       2|t) if command -v peyvand-tui >/dev/null; then peyvand-tui; continue; else warn "peyvand-tui not installed"; fi;;
       3|ct) menu_conntest; continue;;
@@ -3687,6 +3840,9 @@ need_root
 [ -x "$BIN" ] || { err "peyvand binary not found at $BIN"; exit 1; }
 case "$(lc "${1:-menu}")" in
   menu) menu;;
+  methods) menu_methods;;
+  method-test) method_test;;
+  method-status) method_status;;
   peyvand-gost-relay) shift; "$BIN" peyvand-gost-relay "$@";;
   frp-advanced) shift; "$BIN" frp-render "$@";;
   frp-render) shift; "$BIN" frp-render "$@";;
@@ -3713,5 +3869,5 @@ case "$(lc "${1:-menu}")" in
   ltm|tunnels) menu_ltm;;
   intel) menu_intel;;
   cleanup) cleanup;; version) echo "peyvand-manager $VERSION_MGR";;
-  *) echo "usage: peyvand-manager [menu|smart-setup|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|diag|readiness|tune|backup|update]"; exit 2;;
+  *) echo "usage: peyvand-manager [menu|methods|method-test|method-status|smart-setup|setup-exit|join CODE|status|doctor|catalog|censor|sbsx|intel|suite|g6|diag|readiness|tune|backup|update]"; exit 2;;
 esac

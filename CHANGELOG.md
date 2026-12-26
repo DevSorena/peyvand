@@ -1,13 +1,5 @@
 ## Unreleased
 
-- **TIZPAR** adds opt-in per-stream FIFO scheduling, bounded write coalescing
-  and multiplexed userspace TCP forwards with the existing accounting path.
-- **YOOZ** adds hybrid UDP setup for a single authenticated direct/reverse pair.
-  Existing UDP sessions stay on one link. A second setup attempt carries no game data.
-- The UDP relay now looks up validated addresses by their wire prefix. The reverse
-  link gauge follows the reader lifetime. Existing configurations default to classic.
-- [Manager, CLI, metrics, loopback A/B and rollback](docs/TIZPAR-YOOZ.md).
-
 - **SARAB-ASYM separate mode (implemented, live test pending):** asymmetric
   spoofed-downlink carrier `sarab-asym://EXIT:PORT?spoof=IRAN_IP[&down=IP:PORT]`
   — requests/ACK/control via the Iran Entry, bulk download Exit -> receiver
@@ -20,6 +12,23 @@
   path is unusable or dies mid-session. Opt-in only, never auto-generated.
   Unit + in-process/loopback data-plane tests pass; NOT live-verified yet —
   a real Exit probe and Iran <-> Exit test are still pending.
+
+## v0.54.0 (2026-12-26) — TIZPAR and YOOZ
+
+- **TIZPAR** adds opt-in per-stream FIFO scheduling, bounded write coalescing
+  and multiplexed userspace TCP forwards with the existing accounting path.
+- **YOOZ** adds hybrid UDP setup for a single authenticated direct/reverse pair.
+  Existing UDP sessions stay on one link. A second setup attempt carries no game data.
+- The UDP relay now looks up validated addresses by their wire prefix. The reverse
+  link gauge follows the reader lifetime. Existing configurations default to classic.
+- [Manager, CLI, metrics, loopback A/B and rollback](docs/TIZPAR-YOOZ.md).
+- Menu 14 sets up both sides of YOOZ, keeps original routes for rollback
+  and reports live counters. The dashboard and text menu list transports
+  from the installed registry. Small terminals have a compact view.
+- The release includes the local comparison tool and setup guide. The
+  installer also follows stable tags when falling back to a source build.
+- The optional `lane=bulk` isolates large TCP transfers. The native reverse
+  Noise connection now also works with a wrapped direct Exit listener.
 
 ## v0.53.0 (2026-12-24) — quality/CI hardening + carrier fail-loud
 

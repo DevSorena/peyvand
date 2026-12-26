@@ -144,6 +144,13 @@ OKS=""; for i in $(seq 1 10); do timeout 20 curl -s --socks5-hostname 127.0.0.1:
 check "traffic keeps flowing after one exit dies (${#OKS}/10)" "$([ ${#OKS} -ge 9 ] && echo yes || echo no)"
 
 echo "== 6. TCP scheduling and hybrid UDP (loopback)"
+if "$B" transports --catalog >catalog.txt &&
+    grep -q '^tcp dialable$' catalog.txt && grep -q ' registry$' catalog.txt &&
+    [ "$(wc -l < catalog.txt)" = "$("$B" transports | wc -l)" ]; then
+  ok "method catalog covers the installed registry"
+else
+  bad "invalid transport catalog"
+fi
 if timeout 150 python3 "$HERE/methods.py" "$B" --mib 4 --rounds 3; then
   ok "Classic, TIZPAR and YOOZ TCP/UDP forwards, PROXY v2 and path fallback"
 else

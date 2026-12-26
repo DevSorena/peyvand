@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Loopback A/B smoke test. Real Entry and Exit, no root or external target.
 
     python3 tests/methods.py target/release/peyvand
@@ -16,6 +17,7 @@ import os
 import pathlib
 import socket
 import socketserver
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -138,7 +140,15 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True, bu
     if mode == "yooz":
         entry_args.extend(["--listen-exit", endpoint(reverse)])
         if path != "direct":
-            exit_args.extend(["--reverse-entry", endpoint(reverse), "--reverse-pool", "5"])
+            rev = endpoint(reverse)
+            if path == "reverse":
+                # Manager installs a Camo listener on Exit even when Entry
+                # accepts a native reverse Noise connection on another port.
+                secret = os.urandom(32).hex()
+                exit_args.extend(["--camo-secret", secret])
+                entry_args.extend(["--camo-secret", secret, "--camo-sni", "test.invalid"])
+                rev = "noise://" + rev
+            exit_args.extend(["--reverse-entry", rev, "--reverse-pool", "5"])
     with tempfile.TemporaryDirectory() as folder, \
             process(binary, entry_key, entry_args, folder) as en, \
             process(binary, exit_key, exit_args, folder) as ex:
@@ -178,13 +188,13 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True, bu
             if sum(counts.values()) != 1 or (path != "both" and counts[path] != 1):
                 raise AssertionError(f"unexpected UDP session path {counts}")
 
-        print(json.dumps(dict(method=mode, path=path if mode == "yooz" else "direct",
+        return dict(method=mode, path=path if mode == "yooz" else "direct",
                               resume=resume, bulk=bulk, MiB=size,
                               roundtrip_MiB_s=round(size / elapsed, 2),
                               short_tcp_max_ms=round(max(small), 3),
                               udp_open_echo_ms=round(latency[0], 3),
                               udp_p95_ms=round(sorted(latency[1:])[math.ceil(.95 * 32) - 1], 3),
-                              udp_echoes=len(latency))), flush=True)
+                              udp_echoes=len(latency))
 
 
 def main():
@@ -192,8 +202,25 @@ def main():
     parser.add_argument("binary", type=pathlib.Path)
     parser.add_argument("--mib", default=1, type=int, metavar="1..64", choices=range(1, 65))
     parser.add_argument("--rounds", default=1, type=int, metavar="1..10", choices=range(1, 11))
+    parser.add_argument("--summary", action="store_true", help="print a human-readable report")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
+    comparisons = {}
+    total = 0
+
+    def check(method, size, path="both", resume=True, bulk=False):
+        nonlocal total
+        row = run(binary, method, tcp.server_address[1], udp.server_address[1],
+                  size, path=path, resume=resume, bulk=bulk)
+        total += row["udp_echoes"]
+        if not args.summary:
+            print(json.dumps(row), flush=True)
+            return
+        label = method.upper() + ("+bulk" if bulk else "")
+        if path == "both" and resume:
+            comparisons.setdefault(label, []).append(row)
+        print(f"PASS  {label:12} {row['path']:7}  resume={resume}  UDP {row['udp_echoes']}/33",
+              flush=True)
     with socketserver.ThreadingTCPServer((HOST, 0), EchoTCP) as tcp, \
             socketserver.UDPServer((HOST, 0), EchoUDP) as udp:
         tcp.daemon_threads = True
@@ -204,14 +231,21 @@ def main():
                 modes = [("classic", False), ("tizpar", False), ("yooz", False), ("yooz", True)]
                 k = i % len(modes)
                 for method, bulk in modes[k:] + modes[:k]:
-                    run(binary, method, tcp.server_address[1], udp.server_address[1],
-                        args.mib, bulk=bulk)
-            run(binary, "tizpar", tcp.server_address[1], udp.server_address[1], 1, resume=False)
+                    check(method, args.mib, bulk=bulk)
+            check("tizpar", 1, resume=False)
             for path in ["direct", "reverse"]:
-                run(binary, "yooz", tcp.server_address[1], udp.server_address[1], 1, path=path)
+                check("yooz", 1, path=path)
         finally:
             tcp.shutdown()
             udp.shutdown()
+    if args.summary:
+        print(f"\nLoopback only | {args.rounds} round(s) | {args.mib} MiB per transfer")
+        print("Method          UDP p95 ms   First UDP ms   TCP echo MiB/s")
+        for label, rows in comparisons.items():
+            med = [statistics.median(r[k] for r in rows) for k in
+                   ("udp_p95_ms", "udp_open_echo_ms", "roundtrip_MiB_s")]
+            print(f"{label:14} {med[0]:10.3f} {med[1]:14.3f} {med[2]:16.2f}")
+        print(f"All {total} UDP echoes verified. Measure WAN performance separately.")
 
 
 if __name__ == "__main__":

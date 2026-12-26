@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+import textwrap
 import urllib.request
 
 DEFAULT_SOCKS = [
@@ -94,7 +95,7 @@ CATALOG_DIRECT = [
     ]),
     ("LINUX TUNNEL MANAGER (LTM L3 + L2)", [
         "peyvand_light:2096", "gre", "ipip", "sit (6in4)", "gretap (L2)",
-        "vxlan:4789", "geneve:6081", "l2tpv3:5000", "wireguard", "tun-l3",
+        "vxlan:4789", "geneve:6081", "l2tpv3:5000", "wireguard", "tun-l3", "6to4", "4in6",
     ]),
 ]
 
@@ -115,6 +116,43 @@ CATALOG_REVERSE = [
         "ed25519-kb2", "predict-prewarm", "flight-recorder", "tg-bot-proxy",
     ]),
 ]
+
+
+def catalog_groups(demo=False):
+    """Match the installed registry without assuming a fixed build or item count."""
+    groups = [("TCP & GAMING", ["Classic", "TIZPAR", "YOOZ", "lane=bulk"])]
+    if not demo:
+        binary = (os.environ.get("PEYVAND_BINPATH") or shutil.which("peyvand")
+                  or "/usr/local/bin/peyvand")
+        try:
+            data = subprocess.run([binary, "transports", "--catalog"], check=True,
+                                  capture_output=True, text=True, timeout=4).stdout
+            rows = [line.split() for line in data.splitlines()]
+            for state, title in (("dialable", "DIRECT CARRIERS"), ("registry", "REGISTRY ONLY"),
+                                 ("disabled", "DISABLED")):
+                names = sorted({row[0] for row in rows if len(row) == 2 and row[1] == state})
+                if names:
+                    groups.append((title, names))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if len(groups) == 1:
+        if not demo:
+            groups.append(("REGISTRY UNAVAILABLE", ["Check the binary version.", "Examples follow."]))
+        groups.extend(CATALOG_DIRECT)
+    else:
+        groups.append(CATALOG_DIRECT[-1])
+    groups.extend(CATALOG_REVERSE)
+    return groups
+
+
+def catalog_lines(groups, width):
+    lines = []
+    for title, items in groups:
+        lines.append((True, f"{title} ({len(items)})"))
+        for line in textwrap.wrap("   ".join(items), max(1, width), break_on_hyphens=False):
+            lines.append((False, line))
+        lines.append((False, ""))
+    return lines
 
 
 def fmt_bytes(b: float) -> str:
@@ -709,6 +747,8 @@ def run_tui(stdscr, store: DataStore, start_tab: int = 2):
     tab_idx = max(0, min(start_tab, len(TABS) - 1))
     sel_tunnel = 1 if store.demo else 0
     sel_fwd = 0
+    catalog = None
+    catalog_offset = 0
     toast = ""
     toast_until = 0.0
 
@@ -1050,43 +1090,16 @@ def run_tui(stdscr, store: DataStore, start_tab: int = 2):
                     )
 
         elif tab_idx == 5:
-            # ================= TAB: CATALOG (C-Tunnel Style Categorized Grid) =================
-            y = 6
-            safe_add(stdscr, y, mx, "one Iran server → many kharej servers", c_dim, mw)
-            y += 1
-            safe_add(stdscr, y, mx, "DIRECT", c_bold)
-            safe_add(stdscr, y, mx + 7, "· iran dials kharej · 25 carriers", c_dim, mw - 7)
-            y += 2
-
-            def draw_catalog_group(start_y, groups):
-                cy = start_y
-                col_w = 18
-                cols_per_row = max(2, min(5, mw // col_w))
-                for title_g, items in groups:
-                    if cy >= h - 5:
-                        break
-                    safe_add(stdscr, cy, mx, f"{title_g} · {len(items)}", c_red, mw)
-                    cy += 1
-                    for idx, it in enumerate(items):
-                        r_off = idx // cols_per_row
-                        c_off = idx % cols_per_row
-                        if cy + r_off >= h - 5:
-                            break
-                        attr = c_bold if it.startswith(("simorgh://", "baran://", "fnt://", "kavir://", "sarab://", "badsaba://", "sbsx", "fhss://", "chirp://", "ark://", "beacon://", "wave://")) or it == "auto://smart" else c_norm
-                        safe_add(stdscr, cy + r_off, mx + c_off * col_w, f"{it:<17}", attr, col_w - 1)
-                    cy += (len(items) + cols_per_row - 1) // cols_per_row + 1
-                return cy
-
-            y = draw_catalog_group(y, CATALOG_DIRECT)
-            if y < h - 7:
-                safe_add(stdscr, y, mx, "REVERSE & RESILIENCE", c_bold)
-                safe_add(stdscr, y, mx + 21, "· kharej dials iran · anti-blackout", c_dim, mw - 21)
-                y += 2
-                y = draw_catalog_group(y, CATALOG_REVERSE)
-
-            if h - 5 > y:
-                draw_box_hline(stdscr, h - 5, mx, mw, c_dim)
-                safe_add(stdscr, h - 4, mx, f"Telegram: {TG_CHANNEL}  ·  github.com/DevSorena/peyvand  ·  LTM + SBS-X", c_dim, mw)
+            if catalog is None:
+                catalog = catalog_groups(store.demo)
+            rows = catalog_lines(catalog, mw - 1)
+            visible = max(1, h - 12)
+            catalog_offset = max(0, min(catalog_offset, len(rows) - visible))
+            hint = "Demo" if store.demo else "[g] Setup & test"
+            safe_add(stdscr, 6, mx, f"{hint}  |  Up/Down  PgUp/PgDn  |  {catalog_offset + 1}"
+                     f"-{min(len(rows), catalog_offset + visible)} / {len(rows)}", c_dim, mw)
+            for y, (heading, label) in enumerate(rows[catalog_offset:catalog_offset + visible], 7):
+                safe_add(stdscr, y, mx, label, c_red if heading else c_norm, mw)
 
         elif tab_idx == 0:
             # ================= TAB: NODES & INTELLIGENCE =================
@@ -1188,7 +1201,7 @@ def run_tui(stdscr, store: DataStore, start_tab: int = 2):
         keys = [
             ("tab", "tabs"), ("1-7", "jump"), ("↑↓", "choose"),
             ("space", "start/stop"), ("R", "restart"), ("t", "test"),
-            ("m", "cli menu"), ("esc", "sidebar"), ("q", "quit"),
+            ("g", "methods"), ("m", "cli menu"), ("esc", "sidebar"), ("q", "quit"),
         ]
         kx = 2
         for kcap, kdesc in keys:
@@ -1231,6 +1244,8 @@ def run_tui(stdscr, store: DataStore, start_tab: int = 2):
         elif ch in (curses.KEY_UP, ord("k")):
             if focus == "sidebar":
                 sidebar_idx = (sidebar_idx - 1) % len(SIDEBAR_ITEMS)
+            elif tab_idx == 5:
+                catalog_offset -= 1
             elif tab_idx == 2 and store.tunnels:
                 sel_tunnel = (sel_tunnel - 1) % len(store.tunnels)
             elif tab_idx == 3 and store.forwards:
@@ -1238,10 +1253,17 @@ def run_tui(stdscr, store: DataStore, start_tab: int = 2):
         elif ch in (curses.KEY_DOWN, ord("j")):
             if focus == "sidebar":
                 sidebar_idx = (sidebar_idx + 1) % len(SIDEBAR_ITEMS)
+            elif tab_idx == 5:
+                catalog_offset += 1
             elif tab_idx == 2 and store.tunnels:
                 sel_tunnel = (sel_tunnel + 1) % len(store.tunnels)
             elif tab_idx == 3 and store.forwards:
                 sel_fwd = (sel_fwd + 1) % len(store.forwards)
+        elif focus == "main" and tab_idx == 5 and ch in (curses.KEY_PPAGE, curses.KEY_NPAGE):
+            catalog_offset += max(1, h - 12) * (1 if ch == curses.KEY_NPAGE else -1)
+        elif ch in (ord("g"), ord("G")) and not store.demo:
+            manager(stdscr, "methods")
+            catalog = None
         elif ch == ord(" ") and focus == "main" and not store.demo:
             role = current_role(store)
             act = "stop" if subprocess.run(["systemctl", "is-active", "-q", f"peyvand-{role}"]).returncode == 0 else "start"
@@ -1260,6 +1282,7 @@ def run_tui(stdscr, store: DataStore, start_tab: int = 2):
         elif ch in (ord("f"), ord("F")) and not store.demo:
             manager(stdscr, "forwards")
         elif ch == ord("r"):
+            catalog = None
             store.poll()
             toast = "Refreshed live control socket, forensics & metrics."
             toast_until = time.monotonic() + 2.5

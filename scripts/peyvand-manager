@@ -191,8 +191,28 @@ enable_single_exit_method_switch(){
 # spec: PORT | PORT/udp | LOCAL=REMOTE | A-B   optionally @name=X,target=HOST:PORT
 fwd_local_ports(){ local p=${1%%@*}; p=${p%%/*}; p=${p%%=*}
   if [[ "$p" =~ ^([0-9]+)-([0-9]+)$ ]]; then seq "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else echo "$p"; fi; }
+validate_forward_lane(){
+  local spec=$1 opt lane=auto userspace=1
+  local -a opts
+  IFS=, read -ra opts <<<"${spec#*@}"
+  for opt in "${opts[@]}"; do
+    case "$opt" in
+      lane=auto|lane=bulk) lane=${opt#*=} ;;
+      lane=*) return 1 ;;
+      mode=*|transparent=*)
+        case "${opt,,}" in
+          mode=kernel|mode=transparent|mode=dnat|transparent=true|transparent=1|transparent=on|transparent=yes) userspace=0 ;;
+          mode=userspace|mode=proxy|mode=default|transparent=false|transparent=0|transparent=off|transparent=no) userspace=1 ;;
+          *) return 1 ;;
+        esac ;;
+    esac
+  done
+  [[ "$lane" = auto || ( "$userspace" = 1 && "${spec%%@*}" != */udp ) ]]
+}
+
 validate_forward(){
   local s="$1"; [[ "$s" =~ ^[0-9]+(-[0-9]+)?(=[0-9]+)?(/(tcp|udp))?(@[A-Za-z0-9_.,:=-]+)?$ ]] || return 1
+  if [[ "$s" == *@lane=* || "$s" == *,lane=* ]]; then validate_forward_lane "$s" || return 1; fi
   local sp=${SOCKS:-}; sp=${sp##*:}; local bp=${BRIDGE_LISTEN:-}; bp=${bp##*:}; local mp=${METRICS:-}; mp=${mp##*:} p
   for p in $(fwd_local_ports "$s"); do [ "$p" = "$sp" ] || [ "$p" = "$bp" ] || [ "$p" = "$mp" ] && return 1; done
   local tgt; tgt=$(sed -n 's/.*target=\([^,]*\).*/\1/p' <<<"$s")
@@ -249,7 +269,7 @@ ensure_clock(){ # called by every setup
 write_unit(){ (
   local role=$1 args="" mp se_env="" ms_env="" cm_env="" ai_env="" wl_env=""
   conf_valid "$ETC/$role.conf" || { err "$ETC/$role.conf has invalid lines"; return 1; }
-  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK ADAPT_STATE GOST_TOKEN
+  unset LISTEN LISTEN6 SBSX_LISTEN ZALZAL_LISTEN SHABNAM_LISTEN SARAB_LISTEN BADSABA_LISTEN BADSABA_ZONE BADSABA_TARGET SANGAR_LISTEN SADAF_LISTEN NAFAS_LISTEN TUFAN_LISTEN PEYGHAM_LISTEN UDP_LISTEN WS_LISTEN WSS_LISTEN KTUNNEL_LISTEN ALLOW ALLOW_PRIVATE CAMO CAMO_SNI CAMO_PAD FALLBACK REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK ALERT_EVENTS ALERT_MAX_PER_HOUR ALERT_SUMMARY_HOURS INTEL_CYCLE_MIN SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_NO_PATH_TEST AUTOPILOT_MONITOR_ONLY MORPH_MODE AUTOPILOT_SPARE AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE TUNNEL_METHOD MUX MUX_CARRIERS SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR ENTRY ENTRY_PUB NLP_MODE PATH_INTEL SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK ADAPT_STATE GOST_TOKEN
   # shellcheck disable=SC1090
   set -f; set -a; . "$ETC/$role.conf"; set +a
   mp=$(metrics_port "$role"); [ -n "${METRICS:-}" ] && mp=${METRICS##*:}
@@ -294,6 +314,10 @@ write_unit(){ (
       args+=" --socks ${SOCKS:-127.0.0.1:1080} --pool ${POOL:-$POOL_DEFAULT} --pool-max ${POOL_MAX:-256}"
       args+=" --max-age ${MAX_AGE:-120} --mux-carriers ${MUX_CARRIERS:-4}"
       [ "$(lc "${MUX:-on}")" = off ] && args+=" --no-mux"
+      local method
+      method=$(lc "${TUNNEL_METHOD:-classic}")
+      validate_method "$method" "${MUX:-on}" "${LISTEN_EXIT:-}" "${EXIT:-${EXITS:-}}" "${MODE:-direct}" || return 1
+      [ "$method" = classic ] || args+=" --method $method"
       [ "$(lc "${SESSION_RESUME:-on}")" = off ] && args+=" --no-session-resume"
       [ "$(lc "${ADAPT:-on}")" = off ] && args+=" --no-adapt"
       [ "$(lc "${REQUIRE_CHANNEL_BINDING:-off}")" = on ] && args+=" --require-channel-binding"
@@ -1022,7 +1046,12 @@ forwards(){
   has_role entry || { warn "forwards live on the Entry server"; return; }
   echo "Current: $(conf_get entry FORWARDS)"
   echo "Format: 443 | 2053/udp | 8080=80 | 2000-2010 | 443@name=VLESS,target=127.0.0.1:443   (separate with ;)"
+  echo "TIZPAR / YOOZ: add lane=bulk to isolate a download port, e.g. 8443=443@lane=bulk"
   local f s; f=$(ask "Forwards" "$(conf_get entry FORWARDS)")
+  if [[ "$f" == *@lane=* || "$f" == *,lane=* ]] && ! supports_tunnel_methods; then
+    err "Update the Peyvand binary before using lane=. No settings changed."
+    return 1
+  fi
   SOCKS=$(conf_get entry SOCKS); BRIDGE_LISTEN=$(conf_get entry BRIDGE_LISTEN); METRICS=127.0.0.1:9109; EXIT=$(conf_get entry EXIT); EXITS=$EXIT
   for s in ${f//;/ }; do validate_forward "$s" || { err "invalid or looping forward: $s"; return; }; done
   conf_set entry FORWARDS "$f"; apply_role entry
@@ -2354,6 +2383,57 @@ menu_sbsx(){ while true; do header "SBS-X & Vanguard Carriers (ZALZAL / SHABNAM 
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
+supports_tunnel_methods(){
+  "$BIN" --help 2>&1 | grep -F -- '--method classic|tizpar|yooz' >/dev/null
+}
+
+validate_method(){
+  local method=$1 mux=$2 listen=$3 exits=$4 mode=$5
+  case "$method" in
+    classic) return 0 ;;
+    tizpar|yooz) ;;
+    *) err "TUNNEL_METHOD must be classic, tizpar or yooz"; return 1 ;;
+  esac
+  [ "$(lc "$mux")" != off ] || { err "Enable MUX before selecting $method"; return 1; }
+  if [ "$method" = yooz ]; then
+    # write_unit expands both whitespace- and comma-separated lists.
+    [[ "$(lc "$mode")" != bridge && -n "$listen" && "$listen" != *[[:space:]]* &&
+       -n "$exits" && "$exits" != *[[:space:],]* ]] || {
+      err "YOOZ requires one direct EXIT and LISTEN_EXIT. Set REVERSE_ENTRY on the same Exit."
+      return 1
+    }
+  fi
+  return 0
+}
+
+menu_method(){
+  has_role entry || { warn "Set up Entry first"; return 1; }
+  local old method exits
+  old=$(conf_get entry TUNNEL_METHOD)
+  header "TCP and game traffic (Entry)"
+  echo "  Configured method: ${old:-classic}"
+  item 1 "Classic" "original queues and dedicated TCP forwards"
+  item 2 "TIZPAR"  "fair TCP queues for mixed traffic"
+  item 3 "YOOZ"    "hybrid UDP for games + TIZPAR TCP"
+  item 0 "Back" ""
+  case $(choice "[0-3]") in
+    1) method=classic;; 2) method=tizpar;; 3) method=yooz;;
+    *) return 0;;
+  esac
+  exits=$(conf_get entry EXIT); [ -n "$exits" ] || exits=$(conf_get entry EXITS)
+  validate_method "$method" "$(conf_get entry MUX)" "$(conf_get entry LISTEN_EXIT)" "$exits" "$(conf_get entry MODE)" || return 1
+  if [ "$method" != classic ] && ! supports_tunnel_methods; then
+    err "Update the Peyvand binary first. No settings changed."
+    return 1
+  fi
+  ask "Save $method and restart Entry now? Active connections may close [y/N]" n | grep -qiE '^(y|yes)$' || return 0
+  conf_set entry TUNNEL_METHOD "$method" || return 1
+  if ! apply_role entry; then
+    if [ -n "$old" ]; then conf_set entry TUNNEL_METHOD "$old"; else conf_unset entry TUNNEL_METHOD; fi
+    return 1
+  fi
+}
+
 menu_optimize(){ while true; do header "Optimize, Backup & Update"
   section "SYSTEM TUNING"
   item 1 "Kernel Tuning (BBR/fq)" "fq, bbr, big buffers, port range"
@@ -2367,9 +2447,11 @@ menu_optimize(){ while true; do header "Optimize, Backup & Update"
   item 8 "Update Peyvand"        "latest GitHub release + re-apply"
   item 9 "Uninstall"              "remove services (backup kept)"
   item 10 "Clock Status"           "show current skew / time source"
+  item 11 "TCP & Gaming Method"    "Classic / TIZPAR / YOOZ hybrid UDP"
   item 0 "Back"                   ""
   footer
-  case $(choice "[0-10]") in
+  case $(choice "[0-11]") in
+    11) menu_method;;
     1) tune;; 2) tune_revert;; 3) fix_clock;; 4) timers;;
     5) backup;; 6) restore;; 7) cleanup;; 8) update;; 9) uninstall;; 10) clock_report;;
     0|b|"") return;; *) warn "unknown choice";;
@@ -3120,7 +3202,7 @@ menu_role_config(){
       ALLOW CAMO FALLBACK CAMO_SNI CAMO_PAD REVERSE_ENTRY REVERSE_POOL EXIT EXITS EXIT_PUB SOCKS SNI MODE BRIDGE_LISTEN ALLOW_BRIDGE \
       FORWARDS AUTOPILOT ALERT_TELEGRAM ALERT_PROXY ALERT_WEBHOOK SBSX_PROFILE SBSX_POLICY SBSX_CLOAK ZALZAL_CLOAK AUTO_VANGUARD \
       AUTOPILOT_BROWNOUT AUTOPILOT_ROTATE AUTOPILOT_SPARE MORPH_MODE PADDING STEALTH_IDLE STEALTH_IDLE_TIMEOUT_SECS PREDICT \
-      BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE MUX MUX_CARRIERS \
+      BOOTSTRAP_PUBKEY BOOTSTRAP_CHANNELS CENSOR_COOLDOWN METRICS POOL POOL_MAX POOL_MODE FAILBACK MAX_AGE TUNNEL_METHOD MUX MUX_CARRIERS \
       SESSION_RESUME ADAPT REQUIRE_CHANNEL_BINDING LISTEN_EXIT TUN_IF TUN_CIDR EGRESS_BRIDGE DIAL_MODE DIAL_GRE_ADDR DIAL_PUBLIC_ADDR \
       AUTOPILOT_DOWN AUTOPILOT_COOLDOWN AUTOPILOT_PER_DAY AUTOPILOT_QUIET AUTOPILOT_CARRIERS AUTOPILOT_TZ_OFFSET_MIN \
       NLP_MODE PATH_INTEL ENTRY ENTRY_PUB PUB INTEL_CYCLE_MIN SINGLE_EXIT_MODE METHOD_SWITCH CANDIDATE_METHODS ADAPTIVE_IDLE WEAK_LINK GOST_TOKEN; \

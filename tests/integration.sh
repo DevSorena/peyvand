@@ -2,6 +2,7 @@
 # End-to-end test on loopback. Needs: cargo-built binary, python3, curl, openssl.
 # Usage: tests/integration.sh [path/to/peyvand]
 set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
 B=${1:-$(dirname "$0")/../target/release/peyvand}
 B=$(readlink -f "$B")
 T=$(mktemp -d)
@@ -141,6 +142,13 @@ sleep 2
 kill "$P2" 2>/dev/null; sleep 7
 OKS=""; for i in $(seq 1 10); do timeout 20 curl -s --socks5-hostname 127.0.0.1:1083 http://127.0.0.1:8000/index.html | grep -q DECOY-SITE && OKS="$OKS."; done
 check "traffic keeps flowing after one exit dies (${#OKS}/10)" "$([ ${#OKS} -ge 9 ] && echo yes || echo no)"
+
+echo "== 6. TCP scheduling and hybrid UDP (loopback)"
+if timeout 150 python3 "$HERE/methods.py" "$B" --mib 4 --rounds 3; then
+  ok "Classic, TIZPAR and YOOZ TCP/UDP forwards, PROXY v2 and path fallback"
+else
+  bad "TCP/UDP method comparison"
+fi
 
 echo; echo "RESULT: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

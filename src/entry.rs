@@ -14,6 +14,7 @@ use crate::mux::{MuxCarrier, MuxOpenResult, ResumableOpenResult};
 use crate::recovery::{AdaptiveRuntime, TransportEvent};
 use crate::session_resume::{SessionRegistry, DEFAULT_SESSION_DETACH_TTL};
 use crate::stats;
+use crate::tizpar::TunnelMethod;
 use crate::transport::{self, AutoTransport, CamoTransport, TcpTransport, Transport};
 use crate::udp;
 use crate::util::{ip_prefix_key, PrefixKey};
@@ -183,12 +184,22 @@ impl BridgeHandshakeLimiter {
 /// Bounded Link Pool with race-free `LINKS_READY` accounting, zero async-mutex contention
 /// across `.await`, and idle keepalive inspection support.
 struct LinkPool {
+    hybrid: bool,
     cap: usize,
     q: StdMutex<VecDeque<Link>>,
     has_item: Notify,
     has_space: Notify,
     /// Dialers currently holding a reservation (dialing or waiting to push).
     dialing: std::sync::atomic::AtomicUsize,
+}
+
+// Tied to the LinkReader even after split. A disconnect, cancelled open or
+// losing UDP race must also decrement the live reverse-connection gauge.
+struct ReverseGuard;
+impl Drop for ReverseGuard {
+    fn drop(&mut self) {
+        stats::REVERSE_EXITS_CONNECTED.fetch_sub(1, Relaxed);
+    }
 }
 
 /// RAII dial reservation: released when the dialer finishes (link pushed,
@@ -205,9 +216,15 @@ impl Drop for DialReservation {
 }
 
 impl LinkPool {
+    #[cfg(test)]
     fn new(cap: usize) -> Arc<Self> {
+        Self::with_hybrid(cap, false)
+    }
+
+    fn with_hybrid(cap: usize, hybrid: bool) -> Arc<Self> {
         stats::LINKS_READY.store(0, Relaxed);
         Arc::new(Self {
+            hybrid,
             cap: cap.max(1),
             q: StdMutex::new(VecDeque::with_capacity(cap.max(1))),
             has_item: Notify::new(),
@@ -231,7 +248,21 @@ impl LinkPool {
         use std::sync::atomic::Ordering::Relaxed;
         loop {
             let dialing = self.dialing.load(Relaxed);
-            if self.ready_len() + dialing >= target.max(1) {
+            // In YOOZ one reverse slot is independent of the direct target.
+            let ready = if self.hybrid {
+                let q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+                let used = q.len() - usize::from(q.iter().any(|l| l.addr().is_none()));
+                if q.iter().any(|l| l.addr().is_some()) {
+                    used
+                } else {
+                    // Reverse workers may fill the target before the first
+                    // outbound handshake. Always leave one direct reservation.
+                    used.min(target.saturating_sub(1))
+                }
+            } else {
+                self.ready_len()
+            };
+            if ready + dialing >= target.max(1) {
                 return None;
             }
             if self
@@ -246,7 +277,14 @@ impl LinkPool {
 
     fn try_push(&self, lk: Link) -> Result<(), Link> {
         let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
-        if q.len() >= self.cap {
+        // Preserve room for both directions even when one side filled first.
+        // Hybrid mode has exactly one extra slot. A bridge is not allowed in it,
+        // so an unlabelled link is always a reverse connection.
+        if q.len() >= self.cap
+            && (!self.hybrid
+                || q.len() > self.cap
+                || q.iter().all(|l| l.addr().is_some() == lk.addr().is_some()))
+        {
             return Err(lk);
         }
         q.push_back(lk);
@@ -275,14 +313,40 @@ impl LinkPool {
         }
     }
 
+    fn try_game_link(&self, reverse: Option<bool>, max_age: Duration) -> Option<Link> {
+        let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
+        let index = q
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.age() <= max_age
+                    && reverse.is_none_or(|rev| rev == l.addr().is_none())
+                    && !l.addr().is_some_and(crate::health::addr_is_degraded)
+            })
+            .min_by_key(|(_, l)| l.timing.map(|t| t.score()).unwrap_or(u64::MAX))
+            .map(|(i, _)| i)?;
+        let link = q.remove(index);
+        stats::LINKS_READY.store(q.len() as i64, Relaxed);
+        drop(q);
+        self.has_space.notify_one();
+        link
+    }
+
     fn try_pop(&self) -> Option<Link> {
         let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
         // Steering: never hand a new stream a pooled link on a quarantined
         // (degraded) Exit while a healthy pooled link exists. Degraded
         // links stay queued (age-out / last resort), they are not dropped.
-        let pos = q
-            .iter()
-            .position(|l| !l.addr().is_some_and(crate::health::addr_is_degraded));
+        // Prefer a healthy direct link for bulk TCP, preserving reverse
+        // capacity for new games. If direct is down, reverse still serves TCP.
+        let healthy = |l: &Link| !l.addr().is_some_and(crate::health::addr_is_degraded);
+        let pos = if self.hybrid {
+            q.iter()
+                .position(|l| l.addr().is_some() && healthy(l))
+                .or_else(|| q.iter().position(healthy))
+        } else {
+            q.iter().position(healthy)
+        };
         let l = match pos {
             Some(p) => q.remove(p),
             None => q.pop_front(),
@@ -325,8 +389,28 @@ impl LinkPool {
     fn drain_excess(&self, keep: usize) -> usize {
         let mut q = self.q.lock().unwrap_or_else(|e| e.into_inner());
         let before = q.len();
-        while q.len() > keep {
-            q.pop_back();
+        if self.hybrid {
+            // Keep one of each direction through adaptive idle when available.
+            let mut seen = [false; 2];
+            let sides = usize::from(q.iter().any(|l| l.addr().is_some()))
+                + usize::from(q.iter().any(|l| l.addr().is_none()));
+            let mut extra = keep.saturating_sub(sides);
+            q.retain(|l| {
+                let side = usize::from(l.addr().is_some());
+                if !seen[side] {
+                    seen[side] = true;
+                    true
+                } else if extra > 0 {
+                    extra -= 1;
+                    true
+                } else {
+                    false
+                }
+            });
+        } else {
+            while q.len() > keep {
+                q.pop_back();
+            }
         }
         let n = before - q.len();
         if n > 0 {
@@ -385,6 +469,7 @@ pub struct EntryCfg {
     pub control: Option<String>,
     pub require_channel_binding: bool,
     pub mux: bool,
+    pub method: TunnelMethod,
     pub mux_carriers: usize,
     pub session_resume: bool,
     pub forwards: Vec<ForwardSpec>,
@@ -525,8 +610,10 @@ impl MuxPool {
             }
         }
         if let Ok(_gate) = self.open_gate.try_acquire() {
-            if let Acquired::Link(lk) = acquire(pool, cfg, direct, adaptive, &[3]).await {
-                let c = MuxCarrier::spawn(lk, cfg.max_age);
+            if let Acquired::Link(lk) =
+                acquire(pool, cfg, direct, adaptive, cfg.method.request()).await
+            {
+                let c = MuxCarrier::spawn_with_method(lk, cfg.max_age, cfg.method);
                 self.insert(c.clone());
                 return Some(c);
             }
@@ -572,9 +659,39 @@ impl MuxPool {
             return; // at target and not overloaded
         }
         if let Ok(_gate) = self.open_gate.try_acquire() {
-            if let Acquired::Link(lk) = acquire(pool, cfg, direct, adaptive, &[3]).await {
-                let c = MuxCarrier::spawn(lk, cfg.max_age);
+            if let Acquired::Link(lk) =
+                acquire(pool, cfg, direct, adaptive, cfg.method.request()).await
+            {
+                let c = MuxCarrier::spawn_with_method(lk, cfg.max_age, cfg.method);
                 self.insert(c);
+            }
+        }
+    }
+
+    /// Reuse a warm carrier for a TCP forward. A peer refusal is terminal.
+    /// Only carrier failure permits the existing dedicated-link fallback.
+    async fn open_forward(
+        self: &Arc<Self>,
+        pool: &LinkPool,
+        cfg: &EntryCfg,
+        direct: Option<&DirectDialer>,
+        adaptive: &AdaptiveRuntime,
+        target: &[u8],
+    ) -> Result<Option<forward::TcpPath>> {
+        if cfg.session_resume {
+            match self
+                .open_resumable_tcp(pool, cfg, direct, adaptive, target)
+                .await
+            {
+                ResumableOpenResult::Opened(st) => Ok(Some(forward::TcpPath::Resume(st))),
+                ResumableOpenResult::Refused => bail!("forward refused by exit"),
+                ResumableOpenResult::CarrierDead => Ok(None),
+            }
+        } else {
+            match self.open_tcp(pool, cfg, direct, adaptive, target).await {
+                MuxOpenResult::Opened(st) => Ok(Some(forward::TcpPath::Plain(st))),
+                MuxOpenResult::Refused => bail!("forward refused by exit"),
+                MuxOpenResult::CarrierDead => Ok(None),
             }
         }
     }
@@ -649,6 +766,21 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
     if cfg.bridge_listen.is_some() && cfg.allowed_bridges.is_empty() {
         bail!("--bridge-listen requires at least one --allow-bridge <bridge public key>");
     }
+    if cfg.method != TunnelMethod::Classic && !cfg.mux {
+        bail!("--method tizpar/yooz conflicts with --no-mux");
+    }
+    if cfg.method == TunnelMethod::Yooz {
+        if cfg.listen_exit.is_none()
+            || cfg.exits.len() != 1
+            || cfg.bridge_listen.is_some()
+            || cfg.exit_pub_for(&cfg.exits[0]) != cfg.exit_pub.as_slice()
+        {
+            bail!("--method yooz requires one --exit, --listen-exit and the same Exit key, without --bridge-listen");
+        }
+        eprintln!("[entry] YOOZ hybrid UDP + TIZPAR TCP enabled");
+    } else if cfg.method == TunnelMethod::Tizpar {
+        eprintln!("[entry] TIZPAR enabled for multiplexed SOCKS CONNECT and TCP forwards");
+    }
     let cfg = Arc::new(cfg);
     // Startup counts as demand: warm the full pool first; adaptive idle
     // only engages after 120 s of healthy quiet.
@@ -669,7 +801,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
     } else {
         base_pool
     };
-    let pool = LinkPool::new(dialers);
+    let pool = LinkPool::with_hybrid(dialers, cfg.method == TunnelMethod::Yooz);
     let exits = Exits::new(cfg.exits.clone());
     exits.set_policy(cfg.pool_policy.clone());
     let fwd_reg = ForwardRegistry::new();
@@ -877,14 +1009,15 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                         let (cfg_c, pool_c, ctl_c) = (cfg_le.clone(), pool_le.clone(), ctl_le.clone());
                         tokio::spawn(async move {
                             link::tune(&s);
+                            let started = Instant::now();
                             match timeout(Duration::from_secs(10), link::initiate(Box::new(s), &cfg_c.key, &cfg_c.exit_pub)).await {
                                 Ok(Ok(lk)) => {
-                                    let lk = lk.with_permit(permit);
-                                    stats::REVERSE_EXITS_CONNECTED.fetch_add(1, Relaxed);
-                                    let pushed = pool_c.push_wait(lk, &ctl_c).await;
-                                    if !pushed {
-                                        stats::REVERSE_EXITS_CONNECTED.fetch_sub(1, Relaxed);
+                                    let mut lk = lk.with_permit(permit);
+                                    if pool_c.hybrid {
+                                        lk.timing = Some(crate::yooz::Timing::new(started.elapsed()));
                                     }
+                                    stats::REVERSE_EXITS_CONNECTED.fetch_add(1, Relaxed);
+                                    pool_c.push_wait(lk.with_guard(ReverseGuard), &ctl_c).await;
                                 }
                                 _ => {
                                     stats::LINK_FAIL.fetch_add(1, Relaxed);
@@ -1256,6 +1389,9 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                     spec.name,
                     spec.proxy_v2
                 );
+                let shared = mux_pool
+                    .clone()
+                    .filter(|_| cfg.method != TunnelMethod::Classic && !spec.bulk);
                 let (pool, cfg, direct, adaptive, ctl, fstate, sem) = (
                     pool.clone(),
                     cfg.clone(),
@@ -1280,6 +1416,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                     continue;
                                 };
                                 let was_idle_fwd = crate::stealth::note_activity();
+                                let shared = shared.clone();
                                 let (pool, cfg, direct, adaptive, fstate, th) = (
                                     pool.clone(),
                                     cfg.clone(),
@@ -1296,11 +1433,33 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                     link::tune(&c);
                                     let Ok(req) = forward::encode_target_req(&th, target_port) else { return };
                                     crate::pool::note_demand();
-                                    if let Acquired::Link(lk) = acquire(&pool, &cfg, direct.as_deref(), &adaptive, &req).await {
-                                        let user = fstate.register_user(peer);
-                                        if let Err(e) = forward::pipe_forwarded_tcp_adaptive(lk, c, fstate, user, Some(adaptive)).await {
-                                            stats::log_err_rl(&format!("[entry] forward tcp {peer}: {e}"));
+                                    let path = if let Some(mp) = shared {
+                                        // req[0] is the dedicated-link command, not part of the target.
+                                        match mp.open_forward(&pool, &cfg, direct.as_deref(), &adaptive, &req[1..]).await {
+                                            Ok(path) => path,
+                                            Err(_) => return,
                                         }
+                                    } else {
+                                        None
+                                    };
+                                    let path = match path {
+                                        Some(path) => {
+                                            stats::TIZPAR_FORWARDS.fetch_add(1, Relaxed);
+                                            path
+                                        }
+                                        None => match acquire(&pool, &cfg, direct.as_deref(), &adaptive, &req).await {
+                                            Acquired::Link(lk) => {
+                                                if fstate.spec.bulk {
+                                                    stats::BULK_FORWARDS.fetch_add(1, Relaxed);
+                                                }
+                                                forward::TcpPath::Direct(lk)
+                                            }
+                                            _ => return,
+                                        }
+                                    };
+                                    let user = fstate.register_user(peer);
+                                    if let Err(e) = forward::pipe_forwarded_path(path, c, fstate, user, Some(adaptive)).await {
+                                        stats::log_err_rl(&format!("[entry] forward tcp {peer}: {e}"));
                                     }
                                 });
                             }
@@ -1362,7 +1521,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                 tokio::spawn(async move {
                                     let _permit = permit;
                                     crate::pool::note_demand();
-                                    if let Acquired::Link(lk) = acquire(&pool, &cfg, direct.as_deref(), &adaptive, &[2]).await {
+                                    if let Acquired::Link(lk) = acquire_udp(&pool, &cfg, direct.as_deref(), &adaptive).await {
                                         let user = fstate.register_user(peer);
                                         if let Err(e) = forward::relay_forwarded_udp(
                                             lk,
@@ -1486,13 +1645,21 @@ async fn dial_once(
             Ok(Err(e)) => return Err((e, Stage::Connect)),
             Err(el) => return Err((anyhow::Error::from(el), Stage::Connect)),
         };
+        // Compare only the authenticated exchange, excluding TCP connect
+        // time (reverse connections have already finished TCP accept).
+        let started = Instant::now();
         match timeout(
             ht,
             link::initiate(stream, &cfg.key, cfg.exit_pub_for(&addr)),
         )
         .await
         {
-            Ok(Ok(l)) => Ok(l),
+            Ok(Ok(mut l)) => {
+                if cfg.method == TunnelMethod::Yooz {
+                    l.timing = Some(crate::yooz::Timing::new(started.elapsed()));
+                }
+                Ok(l)
+            }
             Ok(Err(e)) => Err((e, Stage::Handshake)),
             Err(el) => Err((anyhow::Error::from(el), Stage::Handshake)),
         }
@@ -1674,6 +1841,90 @@ enum Acquired {
     Link(Link),
     Refused,
     Unavailable,
+}
+
+// UDP open allocates a socket on the Exit but carries no destination or
+// application bytes. Only the winning authenticated link receives data.
+async fn start_udp(mut link: Link) -> Acquired {
+    if link.send(&[2]).await.is_err() {
+        return Acquired::Unavailable;
+    }
+    match link.recv().await {
+        Ok(r) if r == [0] => Acquired::Link(link),
+        Ok(r) if r == [1] => Acquired::Refused,
+        _ => Acquired::Unavailable,
+    }
+}
+
+async fn game_open(pool: &LinkPool, first: Link, max_age: Duration) -> Acquired {
+    let second_is_reverse = first.addr().is_some();
+    let delay = first
+        .timing
+        .map(|t| t.head_start())
+        .unwrap_or(Duration::from_millis(60));
+    let attempt = start_udp(first);
+    tokio::pin!(attempt);
+    tokio::select! {
+        biased;
+        result = &mut attempt => return match result {
+            Acquired::Unavailable => match pool.try_game_link(Some(second_is_reverse), max_age) {
+                Some(other) => start_udp(other).await,
+                None => Acquired::Unavailable,
+            },
+            other => other,
+        },
+        _ = sleep(delay) => {}
+    }
+    let Some(other) = pool.try_game_link(Some(second_is_reverse), max_age) else {
+        return attempt.await;
+    };
+    stats::YOOZ_HEDGES.fetch_add(1, Relaxed);
+    let backup = start_udp(other);
+    tokio::pin!(backup);
+    tokio::select! {
+        result = &mut attempt => match result {
+            Acquired::Unavailable => backup.await,
+            ready => ready,
+        },
+        result = &mut backup => match result {
+            Acquired::Unavailable => attempt.await,
+            ready => ready,
+        },
+    }
+}
+
+async fn acquire_udp(
+    pool: &LinkPool,
+    cfg: &EntryCfg,
+    direct: Option<&DirectDialer>,
+    adaptive: &AdaptiveRuntime,
+) -> Acquired {
+    if !pool.hybrid {
+        return acquire(pool, cfg, direct, adaptive, &[2]).await;
+    }
+    let tuning = dial_tuning(cfg);
+    let begin = Instant::now();
+    let max_age = tuning.max_age * 10;
+    let mut result = Acquired::Unavailable;
+    if let Some(first) = pool.try_game_link(None, max_age) {
+        let wait = tuning.acquire_deadline.min(Duration::from_secs(2));
+        if let Ok(opened) = timeout(wait, game_open(pool, first, max_age)).await {
+            result = opened;
+        }
+    }
+    if matches!(result, Acquired::Unavailable) {
+        stats::YOOZ_FALLBACKS.fetch_add(1, Relaxed);
+        let left = tuning.acquire_deadline.saturating_sub(begin.elapsed());
+        result = acquire_within(pool, cfg, direct, adaptive, &[2], Some(left)).await;
+    }
+    if let Acquired::Link(ref link) = result {
+        if link.addr().is_some() {
+            stats::YOOZ_DIRECT.fetch_add(1, Relaxed);
+        } else {
+            stats::YOOZ_REVERSE.fetch_add(1, Relaxed);
+        }
+    }
+    result
 }
 
 async fn acquire(
@@ -1913,7 +2164,7 @@ async fn handle_socks(
             let sock = UdpSocket::bind((local.ip(), 0)).await?;
             let bnd = sock.local_addr()?;
             let client_ip = c.peer_addr()?.ip();
-            match acquire(pool, cfg, direct, &adaptive, &[2]).await {
+            match acquire_udp(pool, cfg, direct, &adaptive).await {
                 Acquired::Link(lk) => {
                     reply(&mut c, 0, Some(bnd)).await;
                     udp::entry_relay(sock, lk, c, client_ip).await
@@ -2008,6 +2259,104 @@ pub async fn socks_handshake(c: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn game_pair(direct: bool, ms: u64) -> (Link, Link) {
+        let (sk, pk) = link::keygen().unwrap();
+        let (xsk, xpk) = link::keygen().unwrap();
+        let (a, b) = tokio::io::duplex(8192);
+        let allowed = [pk];
+        let (near, far) = tokio::join!(
+            link::initiate(Box::new(a), &sk, &xpk),
+            link::respond(Box::new(b), &xsk, &allowed),
+        );
+        let mut near = near.unwrap();
+        near.timing = Some(crate::yooz::Timing::new(Duration::from_millis(ms)));
+        if direct {
+            near = near.with_addr("127.0.0.1:4141".to_string());
+        }
+        (near, far.unwrap())
+    }
+
+    #[tokio::test]
+    async fn yooz_reserves_both_directions_and_picks_the_faster_link() {
+        let pool = LinkPool::with_hybrid(1, true);
+        let (reverse, _r) = game_pair(false, 20).await;
+        let (direct, _d) = game_pair(true, 60).await;
+        assert!(pool.try_push(reverse).is_ok());
+        assert!(pool.try_reserve_dial(1).is_some());
+        assert!(pool.try_push(direct).is_ok());
+        assert_eq!(pool.drain_excess(1), 0);
+        let first = pool.try_game_link(None, Duration::from_secs(30)).unwrap();
+        assert!(first.addr().is_none());
+        assert!(pool.try_push(first).is_ok());
+        assert!(pool.try_pop().unwrap().addr().is_some());
+        assert_eq!(pool.ready_len(), 1);
+    }
+
+    #[tokio::test]
+    async fn yooz_reverse_workers_cannot_crowd_out_direct_recovery() {
+        let pool = LinkPool::with_hybrid(4, true);
+        for _ in 0..4 {
+            let (lk, _far) = game_pair(false, 10).await;
+            assert!(pool.try_push(lk).is_ok());
+        }
+        let reservation = pool.try_reserve_dial(2);
+        assert!(reservation.is_some());
+        assert!(pool.try_reserve_dial(2).is_none());
+        let (direct, _far) = game_pair(true, 4).await;
+        assert!(pool.try_push(direct).is_ok());
+        drop(reservation);
+        assert_eq!(pool.drain_excess(1), 3);
+        assert!(pool
+            .try_game_link(None, Duration::from_secs(30))
+            .unwrap()
+            .addr()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn yooz_stalled_direct_opens_reverse_and_sends_payload_once() {
+        let pool = LinkPool::with_hybrid(2, true);
+        let (first, mut stalled) = game_pair(true, 1).await;
+        let (other, mut responder) = game_pair(false, 80).await;
+        assert!(pool.try_push(other).is_ok());
+        let reply = tokio::spawn(async move {
+            assert_eq!(responder.recv().await.unwrap(), [2]);
+            responder.send(&[0]).await.unwrap();
+            responder.recv().await.unwrap()
+        });
+        let result = timeout(
+            Duration::from_secs(2),
+            game_open(&pool, first, Duration::from_secs(30)),
+        )
+        .await
+        .unwrap();
+        let Acquired::Link(mut winner) = result else {
+            panic!("no winner")
+        };
+        assert!(winner.addr().is_none());
+        winner.send(b"game packet").await.unwrap();
+        assert_eq!(reply.await.unwrap(), b"game packet");
+        assert_eq!(stalled.recv().await.unwrap(), [2]);
+        assert!(stalled.recv().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn yooz_refusal_keeps_backup_unused() {
+        let pool = LinkPool::with_hybrid(2, true);
+        let (first, mut responder) = game_pair(false, 150).await;
+        let (other, _guard) = game_pair(true, 180).await;
+        assert!(pool.try_push(other).is_ok());
+        tokio::spawn(async move {
+            assert_eq!(responder.recv().await.unwrap(), [2]);
+            responder.send(&[1]).await.unwrap();
+        });
+        assert!(matches!(
+            game_open(&pool, first, Duration::from_secs(30)).await,
+            Acquired::Refused
+        ));
+        assert_eq!(pool.ready_len(), 1);
+    }
 
     #[test]
     fn dial_reservations_bound_live_links_to_target() {

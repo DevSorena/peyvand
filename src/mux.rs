@@ -22,6 +22,7 @@ use crate::session_resume::{
     DEFAULT_SESSION_DETACH_TTL,
 };
 use crate::stats;
+use crate::tizpar::{Flow, Scheduler, TunnelMethod, MAX_BATCH};
 use crate::util::{parse_addr, resolve_validated};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
@@ -73,6 +74,97 @@ fn decode_header(buf: &[u8]) -> Option<(u8, u32, &[u8])> {
     let cmd = buf[0];
     let sid = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]);
     Some((cmd, sid, &buf[MUX_HDR_LEN..]))
+}
+
+// All resume frames have outer stream id zero. Match the complete inner
+// session id across attach/data/ACK/FIN and epochs, without decoding payloads.
+fn frame_flow(frame: &[u8]) -> Flow {
+    match decode_header(frame) {
+        Some((CMD_RESUME, _, body)) => body
+            .get(1..=crate::session_resume::SESSION_ID_LEN)
+            .and_then(|id| id.try_into().ok())
+            .map(Flow::Resume)
+            .unwrap_or(Flow::Stream(0)),
+        Some((_, sid, _)) => Flow::Stream(sid),
+        None => Flow::Stream(0),
+    }
+}
+
+// Split the original 512-frame budget between admission and scheduling.
+// The writer never waits for a second frame, even on an idle carrier.
+const LOOKAHEAD: usize = CARRIER_TX_CAP / 2;
+struct Outbox {
+    input: mpsc::Receiver<Vec<u8>>,
+    scheduler: Option<Box<Scheduler>>,
+    batch: Vec<Vec<u8>>,
+}
+
+impl Outbox {
+    fn channel(method: TunnelMethod) -> (mpsc::Sender<Vec<u8>>, Self) {
+        let enabled = method != TunnelMethod::Classic;
+        let capacity = if enabled {
+            CARRIER_TX_CAP - LOOKAHEAD
+        } else {
+            CARRIER_TX_CAP
+        };
+        let (tx, input) = mpsc::channel(capacity);
+        (
+            tx,
+            Self {
+                input,
+                scheduler: enabled.then(Box::default),
+                batch: Vec::new(),
+            },
+        )
+    }
+
+    // Cancellation-safe in select!/timeout: the sole await happens before
+    // removing or reordering any ready item.
+    async fn recv(&mut self) -> Option<Vec<u8>> {
+        let Some(q) = &mut self.scheduler else {
+            return self.input.recv().await;
+        };
+        if q.len() == 0 {
+            let frame = self.input.recv().await?;
+            if self.input.is_empty() {
+                return Some(frame);
+            }
+            q.push(frame_flow(&frame), frame);
+        }
+        while q.len() < LOOKAHEAD {
+            let Ok(frame) = self.input.try_recv() else {
+                break;
+            };
+            q.push(frame_flow(&frame), frame);
+        }
+        q.pop_fitting(usize::MAX)
+    }
+
+    async fn write(&mut self, writer: &mut link::LinkWriter, first: Vec<u8>) -> Result<u64> {
+        let mut bytes = first.len();
+        let Some(q) = &mut self.scheduler else {
+            writer.send(&first).await?;
+            return Ok(bytes as u64);
+        };
+        if q.len() == 0 || bytes + 2 * link::FRAME_OVERHEAD >= CHUNK {
+            writer.send(&first).await?;
+        } else {
+            self.batch.push(first);
+            while self.batch.len() < MAX_BATCH {
+                let wire = bytes + (self.batch.len() + 1) * link::FRAME_OVERHEAD;
+                let Some(next) = q.pop_fitting(CHUNK.saturating_sub(wire)) else {
+                    break;
+                };
+                bytes += next.len();
+                self.batch.push(next);
+            }
+            writer.send_batch(&self.batch).await?;
+            stats::TIZPAR_COALESCED.fetch_add((self.batch.len() - 1) as u64, Relaxed);
+            self.batch.clear();
+        }
+        stats::TIZPAR_WRITES.fetch_add(1, Relaxed);
+        Ok(bytes as u64)
+    }
 }
 
 /// After one direction of a resumable stream has finished (EOF), the other direction gets this
@@ -243,7 +335,43 @@ impl Drop for MuxStream {
     }
 }
 
+/// Independent sender for the forwarder. The receive half keeps the stream's
+/// registration alive until both local socket directions have finished.
+pub(crate) enum ForwardWriter {
+    Plain(u32, mpsc::Sender<Vec<u8>>),
+    Resume(Arc<SessionOwner>),
+}
+
+impl ForwardWriter {
+    pub(crate) async fn send(&self, data: &[u8]) -> Result<()> {
+        match self {
+            Self::Plain(sid, tx) => {
+                let cmd = if data.is_empty() { CMD_FIN } else { CMD_DATA };
+                tx.send(encode_frame(cmd, *sid, data))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("mux carrier closed"))
+            }
+            Self::Resume(owner) if data.is_empty() => {
+                owner.send_fin(DEFAULT_SESSION_DETACH_TTL).await
+            }
+            Self::Resume(owner) => {
+                owner
+                    .send_from_socket(data.to_vec(), DEFAULT_SESSION_DETACH_TTL)
+                    .await
+            }
+        }
+    }
+}
+
 impl MuxStream {
+    pub(crate) fn forward_writer(&self) -> ForwardWriter {
+        ForwardWriter::Plain(self.id, self.tx.clone())
+    }
+
+    pub(crate) fn abort_forward(&self) {
+        let _ = self.tx.try_send(encode_frame(CMD_RST, self.id, &[]));
+    }
+
     pub async fn send_data(&self, data: &[u8]) -> Result<()> {
         for chunk in data.chunks(MUX_MAX_PAYLOAD) {
             self.tx
@@ -401,10 +529,18 @@ pub struct MuxCarrier {
 
 impl MuxCarrier {
     pub fn spawn(link: Link, max_age: Duration) -> Arc<Self> {
+        Self::spawn_with_method(link, max_age, TunnelMethod::Classic)
+    }
+
+    pub(crate) fn spawn_with_method(
+        link: Link,
+        max_age: Duration,
+        method: TunnelMethod,
+    ) -> Arc<Self> {
         let peer_pub = link.peer_pub().unwrap_or_default().to_vec();
         let addr = link.addr().map(|a| a.to_string());
         let (mut lr, mut lw) = link.split();
-        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(CARRIER_TX_CAP);
+        let (tx, mut rx) = Outbox::channel(method);
         let effective_max_age = max_age
             .min(crate::mayfly::rotate_age(REKEY_MAX_AGE))
             .max(Duration::from_secs(5));
@@ -472,13 +608,10 @@ impl MuxCarrier {
                         }
                     }
                 };
-                let flen = frame.len() as u64;
-                if !matches!(
-                    timeout(CARRIER_WRITE_TIMEOUT, lw.send(&frame)).await,
-                    Ok(Ok(()))
-                ) {
+                let Ok(Ok(flen)) = timeout(CARRIER_WRITE_TIMEOUT, rx.write(&mut lw, frame)).await
+                else {
                     break;
-                }
+                };
                 let tot = c_wr.bytes_total.fetch_add(flen, Relaxed) + flen;
                 if !sent_rekey
                     && (tot >= crate::mayfly::rotate_bytes()
@@ -1057,9 +1190,26 @@ pub async fn serve_exit_with_registry(
     session_reg: Arc<SessionRegistry>,
     local_static_pub: Vec<u8>,
 ) -> Result<()> {
+    serve_exit_method(
+        link,
+        allow_private,
+        session_reg,
+        local_static_pub,
+        TunnelMethod::Classic,
+    )
+    .await
+}
+
+pub(crate) async fn serve_exit_method(
+    link: Link,
+    allow_private: bool,
+    session_reg: Arc<SessionRegistry>,
+    local_static_pub: Vec<u8>,
+    method: TunnelMethod,
+) -> Result<()> {
     let peer_pub = link.peer_pub().unwrap_or_default().to_vec();
     let (mut lr, mut lw) = link.split();
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(CARRIER_TX_CAP);
+    let (tx, mut rx) = Outbox::channel(method);
     let streams: Arc<StdMutex<HashMap<u32, mpsc::Sender<StreamRx>>>> =
         Arc::new(StdMutex::new(HashMap::new()));
     let bytes_total = Arc::new(AtomicU64::new(0));
@@ -1071,13 +1221,10 @@ pub async fn serve_exit_with_registry(
     let writer = tokio::spawn(async move {
         let mut sent_rekey = false;
         while let Some(frame) = rx.recv().await {
-            let flen = frame.len() as u64;
-            if !matches!(
-                timeout(CARRIER_WRITE_TIMEOUT, lw.send(&frame)).await,
-                Ok(Ok(()))
-            ) {
+            let Ok(Ok(flen)) = timeout(CARRIER_WRITE_TIMEOUT, rx.write(&mut lw, frame)).await
+            else {
                 break;
-            }
+            };
             let tot = b_wr.fetch_add(flen, Relaxed) + flen;
             if !sent_rekey
                 && (tot >= crate::mayfly::rotate_bytes() || started.elapsed() >= exit_max_age)
@@ -1638,6 +1785,92 @@ mod tests {
     use crate::util::encode_sockaddr;
     use tokio::io::duplex;
     use tokio::net::TcpListener;
+
+    #[test]
+    fn tizpar_recognizes_the_whole_resume_id_in_data_and_fin() {
+        let id = [42; 16];
+        let data = ResumeFrame::SeqData {
+            session_id: id,
+            epoch: 1,
+            seq: 1,
+            ack: 0,
+            payload: vec![0; 4000],
+        };
+        let fin = ResumeFrame::SeqFin {
+            session_id: id,
+            epoch: 2,
+            seq: 2,
+        };
+        for frame in [data, fin] {
+            assert_eq!(
+                frame_flow(&encode_frame(CMD_RESUME, 0, &frame.encode())),
+                Flow::Resume(id)
+            );
+        }
+        assert_eq!(
+            frame_flow(&encode_frame(CMD_RESUME, 0, &[1; 16])),
+            Flow::Stream(0)
+        );
+    }
+
+    // Same 80 frames through both real writers and a stock LinkReader.
+    // Count calls into write_all, not guessed syscalls or Internet RTT.
+    async fn burst(method: TunnelMethod) -> (usize, usize) {
+        let (sk, pk) = link::keygen().unwrap();
+        let (xsk, xpk) = link::keygen().unwrap();
+        let (a, b) = duplex(1 << 20);
+        let allowed = [pk];
+        let (client, server) = tokio::join!(
+            link::initiate(Box::new(a), &sk, &xpk),
+            link::respond(Box::new(b), &xsk, &allowed)
+        );
+        let (_rd, mut wr) = client.unwrap().split();
+        let mut reader = server.unwrap();
+        let (tx, mut out) = Outbox::channel(method);
+        for i in 0..64 {
+            tx.try_send(encode_frame(CMD_DATA, 1, &[i; 4096])).unwrap();
+        }
+        for i in 0..16 {
+            tx.try_send(encode_frame(CMD_DATA, 2, &[i; 80])).unwrap();
+        }
+        drop(tx);
+        let (mut calls, mut sent) = (0, 0);
+        while let Some(first) = out.recv().await {
+            sent += out.write(&mut wr, first).await.unwrap();
+            calls += 1;
+        }
+        drop(wr);
+        let (mut large, mut short, mut ahead) = (0, 0, None);
+        for i in 0..80 {
+            let frame = reader.recv().await.unwrap();
+            let (cmd, sid, payload) = decode_header(&frame).unwrap();
+            assert_eq!(cmd, CMD_DATA);
+            match sid {
+                1 => {
+                    assert_eq!(payload, &[large; 4096]);
+                    large += 1;
+                }
+                2 => {
+                    ahead.get_or_insert(i);
+                    assert_eq!(payload, &[short; 80]);
+                    short += 1;
+                }
+                _ => panic!("unexpected stream"),
+            }
+        }
+        assert_eq!((large, short), (64, 16));
+        assert_eq!(sent, 64 * 4101 + 16 * 85);
+        (calls, ahead.unwrap())
+    }
+
+    #[tokio::test]
+    async fn tizpar_writes_fewer_batches_and_serves_the_short_flow_first() {
+        let classic = burst(TunnelMethod::Classic).await;
+        let fast = burst(TunnelMethod::Tizpar).await;
+        eprintln!("(writes, frames before first short) classic={classic:?} tizpar={fast:?}");
+        assert_eq!(classic, (80, 64));
+        assert_eq!(fast, (23, 0));
+    }
 
     #[tokio::test]
     async fn mux_multiple_concurrent_streams_over_single_noise_link() {

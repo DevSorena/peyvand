@@ -1,12 +1,19 @@
 use super::{tls, Config, Event};
 use anyhow::{ensure, Result};
-use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use quinn::rustls::pki_types::CertificateDer;
-use std::{net::SocketAddr, sync::{Arc, atomic::{AtomicUsize, AtomicU64, Ordering}}, time::Duration};
+use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use std::{
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::io::{copy_bidirectional, join};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc::Sender, Semaphore};
-use tokio::time::{timeout, sleep};
+use tokio::time::{sleep, timeout};
 
 const OPEN: Duration = Duration::from_secs(6);
 
@@ -25,7 +32,8 @@ pub(super) async fn client(c: Connection, mut socket: TcpStream) -> Result<()> {
         recv.read_exact(&mut ready).await?;
         ensure!(ready == [1], "target unavailable");
         Ok::<_, anyhow::Error>((send, recv))
-    }).await??;
+    })
+    .await??;
     pipe(&mut socket, send, recv).await
 }
 
@@ -37,7 +45,8 @@ async fn server(target: SocketAddr, mut send: SendStream, mut recv: RecvStream) 
         let socket = TcpStream::connect(target).await?;
         send.write_all(&[1]).await?;
         Ok::<_, anyhow::Error>(socket)
-    }).await??;
+    })
+    .await??;
     pipe(&mut socket, send, recv).await
 }
 
@@ -55,10 +64,22 @@ impl Network {
     async fn serve(&self, conn: Connection, dial: bool) -> Result<()> {
         static NEXT: AtomicUsize = AtomicUsize::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let epoch = timeout(OPEN, tls::hello(&conn, &self.peer, dial, self.cfg.entry, self.epoch)).await??;
+        let epoch = timeout(
+            OPEN,
+            tls::hello(&conn, &self.peer, dial, self.cfg.entry, self.epoch),
+        )
+        .await??;
         let reverse = self.cfg.entry != dial;
         let (permit, ready) = tokio::sync::oneshot::channel();
-        self.events.send(Event::Ready { id, reverse, epoch, conn: conn.clone(), permit }).await?;
+        self.events
+            .send(Event::Ready {
+                id,
+                reverse,
+                epoch,
+                conn: conn.clone(),
+                permit,
+            })
+            .await?;
         ready.await?;
         loop {
             tokio::select! {
@@ -94,11 +115,15 @@ impl Network {
                         let conn = timeout(OPEN, net.ep.connect(addr, tls::NAME)?).await??;
                         backoff_ms = 250;
                         net.serve(conn, true).await
-                    }.await;
+                    }
+                    .await;
                     if let Err(e) = result {
                         eprintln!("[rakhsh] dial: {e}");
                     }
-                    sleep(Duration::from_millis(backoff_ms + crate::util::rand_range(0, 120) as u64)).await;
+                    sleep(Duration::from_millis(
+                        backoff_ms + crate::util::rand_range(0, 120) as u64,
+                    ))
+                    .await;
                     backoff_ms = (backoff_ms * 2).min(8000);
                 }
             });

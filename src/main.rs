@@ -395,7 +395,9 @@ async fn main() -> Result<()> {
                     bail!("{}", rakhsh::HELP);
                 }
                 let dir = a.req("identity")?;
-                if dir == "true" { bail!("missing identity directory"); }
+                if dir == "true" {
+                    bail!("missing identity directory");
+                }
                 return rakhsh::keygen(std::path::Path::new(&dir));
             }
             let entry = match op {
@@ -405,9 +407,17 @@ async fn main() -> Result<()> {
             };
             for (key, vals) in &a.0 {
                 let flag = matches!(key.as_str(), "allow-private" | "tcp" | "report");
-                if !(flag || matches!(key.as_str(), "connect" | "listen" | "identity" | "peer-cert" | "profile" | "fec")
-                    || entry && key == "bind" || !entry && key == "target")
-                    || vals.len() != 1 || flag != (vals[0] == "true") || (entry && key == "allow-private") {
+                if !(flag
+                    || matches!(
+                        key.as_str(),
+                        "connect" | "listen" | "identity" | "peer-cert" | "profile" | "fec"
+                    )
+                    || entry && key == "bind"
+                    || !entry && key == "target")
+                    || vals.len() != 1
+                    || flag != (vals[0] == "true")
+                    || (entry && key == "allow-private")
+                {
                     bail!("invalid or duplicate --{key}");
                 }
             }
@@ -424,7 +434,9 @@ async fn main() -> Result<()> {
                 _ => bail!("expected --fec auto|on|off"),
             };
             rakhsh::run(rakhsh::Config {
-                entry, profile, fec,
+                entry,
+                profile,
+                fec,
                 identity: a.req("identity")?.into(),
                 peer_cert: a.req("peer-cert")?.into(),
                 listen: a.get("listen").map(|s| s.parse()).transpose()?,
@@ -433,7 +445,8 @@ async fn main() -> Result<()> {
                 allow_private: a.flag("allow-private"),
                 tcp: a.flag("tcp"),
                 report: a.flag("report"),
-            }).await?;
+            })
+            .await?;
         }
         "keygen" => {
             let (sk, pk) = link::keygen()?;

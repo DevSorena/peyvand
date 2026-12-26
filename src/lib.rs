@@ -1,4 +1,4 @@
-//! Peyvand Tunnel v0.54.0 — library root.
+//! Peyvand Tunnel v0.60.0-alpha.1 — library root.
 //!
 //! High-performance pure-Rust censorship-circumvention tunnel.
 //! Architecture: Entry ↔ Bridge ↔ Exit with Noise_IK end-to-end encryption.

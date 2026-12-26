@@ -67,7 +67,8 @@ pub(super) struct Path {
 impl Path {
     fn sample(&mut self) {
         let s = self.conn.stats().path;
-        self.health.sample(s.rtt, s.sent_packets, s.lost_packets, s.cwnd);
+        self.health
+            .sample(s.rtt, s.sent_packets, s.lost_packets, s.cwnd);
     }
 
     pub fn fec(&self, mode: Fec) -> bool {
@@ -89,7 +90,14 @@ impl Paths {
 
     pub fn add(&mut self, id: usize, reverse: bool, conn: Connection) {
         let slot = usize::from(reverse);
-        let mut p = Path { conn, id, last_ack: Instant::now(), ack: 0, ping: 0, health: Health::default() };
+        let mut p = Path {
+            conn,
+            id,
+            last_ack: Instant::now(),
+            ack: 0,
+            ping: 0,
+            health: Health::default(),
+        };
         p.sample();
         if let Some(old) = self.slots[slot].replace(p) {
             old.conn.close(0u32.into(), b"replaced");
@@ -141,7 +149,9 @@ impl Paths {
     pub fn tick(&mut self, profile: Profile, report: bool) {
         let mut costs = Vec::with_capacity(2);
         for (slot, cell) in self.slots.iter_mut().enumerate() {
-            let Some(p) = cell else { continue; };
+            let Some(p) = cell else {
+                continue;
+            };
             if p.conn.close_reason().is_some() || p.last_ack.elapsed() > p.health.timeout() {
                 p.conn.close(0u32.into(), b"path unavailable");
                 eprintln!("[rakhsh] path_down slot={slot}");
@@ -156,8 +166,13 @@ impl Paths {
             let cost = p.health.cost(profile);
             costs.push((slot, cost));
             if report {
-                eprintln!("[rakhsh] slot={slot} rtt_us={} jitter_us={} loss_pm={} mtu={} cost_us={cost}",
-                    p.health.rtt, p.health.variation, p.health.lost_pm, p.conn.max_datagram_size().unwrap_or(0));
+                eprintln!(
+                    "[rakhsh] slot={slot} rtt_us={} jitter_us={} loss_pm={} mtu={} cost_us={cost}",
+                    p.health.rtt,
+                    p.health.variation,
+                    p.health.lost_pm,
+                    p.conn.max_datagram_size().unwrap_or(0)
+                );
             }
         }
         let before = self.selector.active;
@@ -190,8 +205,17 @@ mod tests {
 
     #[test]
     fn gaming_avoids_jitter_and_bulk_prefers_a_larger_window() {
-        let a = Health { rtt: 20000, cwnd: 6000, ..Default::default() };
-        let b = Health { rtt: 17000, variation: 7000, cwnd: 200000, ..Default::default() };
+        let a = Health {
+            rtt: 20000,
+            cwnd: 6000,
+            ..Default::default()
+        };
+        let b = Health {
+            rtt: 17000,
+            variation: 7000,
+            cwnd: 200000,
+            ..Default::default()
+        };
         assert!(a.cost(Profile::Gaming) < b.cost(Profile::Gaming));
         assert!(b.cost(Profile::Throughput) < a.cost(Profile::Throughput));
     }

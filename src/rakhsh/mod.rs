@@ -6,17 +6,26 @@ mod paths;
 mod tls;
 mod wire;
 
-pub use tls::keygen;
 use anyhow::{ensure, Context, Result};
 use bytes::Bytes;
 use quinn::Connection;
 use std::{
-    collections::HashMap, future::pending, net::SocketAddr, path::PathBuf,
-    sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}}, time::{Duration, Instant},
+    collections::HashMap,
+    future::pending,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
+pub use tls::keygen;
 use tokio::{
-    net::{TcpListener, TcpStream, UdpSocket}, sync::{mpsc, oneshot, Semaphore},
-    task::JoinHandle, time::{interval, MissedTickBehavior},
+    net::{TcpListener, TcpStream, UdpSocket},
+    sync::{mpsc, oneshot, Semaphore},
+    task::JoinHandle,
+    time::{interval, MissedTickBehavior},
 };
 
 pub const HELP: &str = "peyvand rakhsh keygen --identity NEW_DIR
@@ -29,10 +38,18 @@ peyvand rakhsh exit  --identity DIR --peer-cert FILE --target IP:PORT [--allow-p
   --report prints per-path measurements and counters to stderr every 5s.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Profile { Gaming, Adaptive, Throughput }
+pub enum Profile {
+    Gaming,
+    Adaptive,
+    Throughput,
+}
 
 #[derive(Clone, Copy)]
-pub enum Fec { Off, Auto, On }
+pub enum Fec {
+    Off,
+    Auto,
+    On,
+}
 
 pub struct Config {
     pub entry: bool,
@@ -50,12 +67,24 @@ pub struct Config {
 
 impl Config {
     fn check(&self) -> Result<()> {
-        ensure!(self.listen.is_some() || self.connect.is_some(), "set --listen or --connect");
+        ensure!(
+            self.listen.is_some() || self.connect.is_some(),
+            "set --listen or --connect"
+        );
         if let (Some(a), Some(b)) = (self.listen, self.connect) {
-            ensure!(a != b && a.is_ipv4() == b.is_ipv4(), "use distinct paths of one address family");
+            ensure!(
+                a != b && a.is_ipv4() == b.is_ipv4(),
+                "use distinct paths of one address family"
+            );
         }
-        for addr in [self.listen, self.connect, Some(self.service)].into_iter().flatten() {
-            ensure!(addr.port() != 0 && !addr.ip().is_multicast(), "invalid endpoint");
+        for addr in [self.listen, self.connect, Some(self.service)]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(
+                addr.port() != 0 && !addr.ip().is_multicast(),
+                "invalid endpoint"
+            );
         }
         if let Some(peer) = self.connect {
             ensure!(!peer.ip().is_unspecified(), "missing peer IP");
@@ -77,7 +106,13 @@ fn wildcard(peer: SocketAddr) -> SocketAddr {
 }
 
 enum Event {
-    Ready { id: usize, reverse: bool, epoch: u64, conn: Connection, permit: oneshot::Sender<()> },
+    Ready {
+        id: usize,
+        reverse: bool,
+        epoch: u64,
+        conn: Connection,
+        permit: oneshot::Sender<()>,
+    },
     Frame(usize, Bytes),
     Reply(u64, u64, Bytes),
 }
@@ -149,7 +184,11 @@ impl Router {
             }
             path.conn.send_datagram(frame).is_ok()
         });
-        if ok { self.sent += 1; } else { self.net.drops.fetch_add(1, Relaxed); }
+        if ok {
+            self.sent += 1;
+        } else {
+            self.net.drops.fetch_add(1, Relaxed);
+        }
     }
 
     fn from_client(&mut self, addr: SocketAddr, data: &[u8]) {
@@ -193,7 +232,11 @@ impl Router {
                         match s.recv(&mut buf).await {
                             Ok(n) => {
                                 if let Ok(slot) = net.events.try_reserve() {
-                                    slot.send(Event::Reply(epoch, flow, Bytes::copy_from_slice(&buf[..n])));
+                                    slot.send(Event::Reply(
+                                        epoch,
+                                        flow,
+                                        Bytes::copy_from_slice(&buf[..n]),
+                                    ));
                                 } else {
                                     net.drops.fetch_add(1, Relaxed);
                                 }
@@ -202,7 +245,14 @@ impl Router {
                         }
                     }
                 });
-                self.targets.insert(flow, Target { socket, reader, touched: Instant::now() });
+                self.targets.insert(
+                    flow,
+                    Target {
+                        socket,
+                        reader,
+                        touched: Instant::now(),
+                    },
+                );
             }
             let target = self.targets.get_mut(&flow).context("expired target")?;
             target.socket.send(&packet.bytes).await?;
@@ -215,7 +265,13 @@ impl Router {
 
     async fn event(&mut self, event: Event) {
         match event {
-            Event::Ready { id, reverse, epoch, conn, permit } => {
+            Event::Ready {
+                id,
+                reverse,
+                epoch,
+                conn,
+                permit,
+            } => {
                 if self.ready(id, reverse, epoch, conn) {
                     let _ = permit.send(());
                 }
@@ -246,20 +302,33 @@ impl Router {
         self.rx.expire(now);
         self.clients.retain(|_, (addr, last)| {
             let keep = now.duration_since(*last) < IDLE;
-            if !keep { self.by_addr.remove(addr); }
+            if !keep {
+                self.by_addr.remove(addr);
+            }
             keep
         });
-        self.targets.retain(|_, t| now.duration_since(t.touched) < IDLE);
+        self.targets
+            .retain(|_, t| now.duration_since(t.touched) < IDLE);
         if report {
-            eprintln!("[rakhsh] udp_sent={} udp_delivered={} recovered={} drops={} flows={} switches={}",
-                self.sent, self.received, self.repairs, self.net.drops.load(Relaxed),
-                self.clients.len() + self.targets.len(), self.paths.switches);
+            eprintln!(
+                "[rakhsh] udp_sent={} udp_delivered={} recovered={} drops={} flows={} switches={}",
+                self.sent,
+                self.received,
+                self.repairs,
+                self.net.drops.load(Relaxed),
+                self.clients.len() + self.targets.len(),
+                self.paths.switches
+            );
         }
     }
 
     fn tcp(&self, stream: TcpStream, n: u64) {
-        let Some(p) = self.paths.get(n, self.net.cfg.profile) else { return; };
-        let Ok(permit) = self.net.streams.clone().try_acquire_owned() else { return; };
+        let Some(p) = self.paths.get(n, self.net.cfg.profile) else {
+            return;
+        };
+        let Ok(permit) = self.net.streams.clone().try_acquire_owned() else {
+            return;
+        };
         let conn = p.conn.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -268,7 +337,10 @@ impl Router {
     }
 }
 
-async fn datagram(sock: &Option<UdpSocket>, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+async fn datagram(
+    sock: &Option<UdpSocket>,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
     match sock {
         Some(s) => s.recv_from(buf).await,
         None => pending().await,
@@ -285,20 +357,45 @@ async fn accept(tcp: &Option<TcpListener>) -> std::io::Result<(TcpStream, Socket
 pub async fn run(cfg: Config) -> Result<()> {
     cfg.check()?;
     let (ep, peer) = tls::endpoint(&cfg)?;
-    let local = if cfg.entry { Some(UdpSocket::bind(cfg.service).await?) } else { None };
-    let tcp = if cfg.entry && cfg.tcp { Some(TcpListener::bind(cfg.service).await?) } else { None };
-    let batch = match cfg.profile { Profile::Gaming => 4, Profile::Adaptive => 12, Profile::Throughput => 32 };
+    let local = if cfg.entry {
+        Some(UdpSocket::bind(cfg.service).await?)
+    } else {
+        None
+    };
+    let tcp = if cfg.entry && cfg.tcp {
+        Some(TcpListener::bind(cfg.service).await?)
+    } else {
+        None
+    };
+    let batch = match cfg.profile {
+        Profile::Gaming => 4,
+        Profile::Adaptive => 12,
+        Profile::Throughput => 32,
+    };
     let (events, mut rx) = mpsc::channel(512);
     let net = Arc::new(network::Network {
-        cfg, ep, peer, events, epoch: u64::from_be_bytes(crate::util::rand_bytes()),
-        streams: Arc::new(Semaphore::new(256)), drops: AtomicU64::new(0),
+        cfg,
+        ep,
+        peer,
+        events,
+        epoch: u64::from_be_bytes(crate::util::rand_bytes()),
+        streams: Arc::new(Semaphore::new(256)),
+        drops: AtomicU64::new(0),
     });
     let mut router = Router {
-        net: net.clone(), local, paths: Default::default(), peer: None,
-        by_addr: HashMap::new(), clients: HashMap::new(), targets: HashMap::new(),
-        tx: Default::default(), rx: Default::default(),
+        net: net.clone(),
+        local,
+        paths: Default::default(),
+        peer: None,
+        by_addr: HashMap::new(),
+        clients: HashMap::new(),
+        targets: HashMap::new(),
+        tx: Default::default(),
+        rx: Default::default(),
         next_flow: u64::from_be_bytes(crate::util::rand_bytes()),
-        sent: 0, received: 0, repairs: 0,
+        sent: 0,
+        received: 0,
+        repairs: 0,
     };
     net.clone().start();
     let mut clock = interval(Duration::from_millis(250));

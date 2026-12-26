@@ -79,6 +79,9 @@ jobs:
             exit "$INT_RC"
           fi
 
+      - name: RAKHSH authenticated UDP, concurrent TCP and live failover
+        run: timeout 90 python3 -I tests/rakhsh.py target/release/peyvand
+
       - name: Adaptive engine chaos test
         run: bash tests/chaos.sh target/release/peyvand
 

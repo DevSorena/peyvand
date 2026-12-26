@@ -91,7 +91,8 @@ impl Encoder {
         frame.put_u64(flow);
         frame.extend_from_slice(packet);
         if fec {
-            self.parity.mix(1 << offset, (packet.len() + 8) as u16, &frame[9..]);
+            self.parity
+                .mix(1 << offset, (packet.len() + 8) as u16, &frame[9..]);
         }
         let ok = emit(frame.freeze());
         if self.parity.bits == 15 {
@@ -138,7 +139,8 @@ impl Default for Decoder {
 impl Decoder {
     pub fn expire(&mut self, now: Instant) {
         self.parts.retain(|_, a| now.duration_since(a.start) < TTL);
-        self.repairs.retain(|_, (t, _)| now.duration_since(*t) < TTL);
+        self.repairs
+            .retain(|_, (t, _)| now.duration_since(*t) < TTL);
     }
 
     fn duplicate(&self, seq: u64) -> bool {
@@ -152,7 +154,11 @@ impl Decoder {
         }
         self.high = self.high.max(seq);
         self.seen[seq as usize % WINDOW] = Some(seq);
-        Some(Packet { flow, bytes, recovered })
+        Some(Packet {
+            flow,
+            bytes,
+            recovered,
+        })
     }
 
     fn collect_part(&mut self, seq: u64, body: &[u8], now: Instant) -> Option<Packet> {
@@ -168,7 +174,10 @@ impl Decoder {
             return None;
         }
         let a = self.parts.entry(seq).or_insert_with(|| Assembly {
-            start: now, flow, mask: 0, buf: vec![0; total],
+            start: now,
+            flow,
+            mask: 0,
+            buf: vec![0; total],
         });
         if a.flow != flow || a.buf.len() != total || now.duration_since(a.start) >= TTL {
             return None;
@@ -189,7 +198,7 @@ impl Decoder {
     fn repair(&mut self, seq: u64, parity: bool, body: &[u8], now: Instant) -> Option<Packet> {
         let base = seq - seq % GROUP;
         let (bit, size, data) = if parity {
-            if base != seq || body.len() < 10 {
+            if base != seq || body.len() < 10 || (0..GROUP).all(|i| self.duplicate(base + i)) {
                 return None;
             }
             (16, u16::from_be_bytes([body[0], body[1]]), &body[2..])
@@ -201,7 +210,10 @@ impl Decoder {
         {
             return None;
         }
-        let (start, p) = self.repairs.entry(base).or_insert_with(|| (now, Parity::default()));
+        let (start, p) = self
+            .repairs
+            .entry(base)
+            .or_insert_with(|| (now, Parity::default()));
         if now.duration_since(*start) >= TTL {
             return None;
         }
@@ -220,12 +232,19 @@ impl Decoder {
         }
         p.body.truncate(p.size as usize);
         let flow = number(&p.body)?;
-        self.deliver(base + missing.trailing_zeros() as u64, flow, Bytes::from(p.body).slice(8..), true)
+        self.deliver(
+            base + missing.trailing_zeros() as u64,
+            flow,
+            Bytes::from(p.body).slice(8..),
+            true,
+        )
     }
 
     pub fn receive(&mut self, frame: Bytes, now: Instant) -> [Option<Packet>; 2] {
         let empty = [None, None];
-        let Some(seq) = frame.get(1..).and_then(number) else { return empty; };
+        let Some(seq) = frame.get(1..).and_then(number) else {
+            return empty;
+        };
         let body = frame.slice(9..);
         if frame[0] == REPAIR {
             return [self.repair(seq, true, &body, now), None];
@@ -239,7 +258,9 @@ impl Decoder {
         if !matches!(frame[0], DATA | PROTECTED) || body.len() > MAX + 8 {
             return empty;
         }
-        let Some(flow) = number(&body) else { return empty; };
+        let Some(flow) = number(&body) else {
+            return empty;
+        };
         let pkt = self.deliver(seq, flow, body.slice(8..), false);
         let repair = if frame[0] == PROTECTED {
             self.repair(seq, false, &body, now)
@@ -259,18 +280,26 @@ mod tests {
         let mut tx = Encoder::default();
         let mut frames = Vec::new();
         for n in 0..4u64 {
-            assert!(tx.send(30 + n, &vec![n as u8; n as usize * 320], 1150, true, |f| {
-                frames.push(f);
-                true
-            }));
+            assert!(
+                tx.send(30 + n, &vec![n as u8; n as usize * 320], 1150, true, |f| {
+                    frames.push(f);
+                    true
+                })
+            );
         }
         assert_eq!(frames.len(), 5);
         for lost in 0..4 {
             let mut rx = Decoder::default();
             let mut got = Vec::new();
             for i in [4, 2, 2, 0, 1, 3, 4, 3, 1, 0] {
-                if i == lost { continue; }
-                got.extend(rx.receive(frames[i].clone(), Instant::now()).into_iter().flatten());
+                if i == lost {
+                    continue;
+                }
+                got.extend(
+                    rx.receive(frames[i].clone(), Instant::now())
+                        .into_iter()
+                        .flatten(),
+                );
             }
             assert_eq!(got.len(), 4);
             got.sort_by_key(|p| p.flow);

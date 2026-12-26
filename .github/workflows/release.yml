@@ -72,6 +72,7 @@ jobs:
           "$B" keygen | grep -q public
           "$B" transports | grep -q wss
           "$B" transports | grep -q zalzal
+          timeout 150 python3 tests/methods.py "$B" --mib 4 --rounds 1
 
       - name: Cross-build notice (arm64 not runtime smoke-tested on amd64 runner)
         if: matrix.name != 'linux-amd64'
@@ -91,6 +92,8 @@ jobs:
           cp -r deploy/* "$STAGE/deploy/"
           # helpers ship INSIDE the archive so install.sh never has to pull unverified code from main
           cp scripts/peyvand-tui scripts/peyvand-manager "$STAGE/"
+          mkdir -p "$STAGE/docs"
+          cp docs/TIZPAR-YOOZ.md "$STAGE/docs/"
           cp scripts/peyvand-gost-install.sh "$STAGE/scripts/"
           cp install.sh "$STAGE/scripts/"
           cp scripts/server_verify.sh scripts/netns_veth_check.sh scripts/real_path_check.sh "$STAGE/scripts/"

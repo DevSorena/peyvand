@@ -50,6 +50,13 @@ impl Health {
         }
     }
 
+    // Stop assigning new work before tearing down an established TCP stream.
+    // Leave two probe intervals plus a margin for the path's measured RTT.
+    fn stalled(&self, age: Duration, profile: Profile) -> bool {
+        let margin = Duration::from_micros(2 * self.rtt + 4 * self.variation);
+        age > Duration::from_millis(2 * profile.interval_ms()) + margin
+    }
+
     fn timeout(&self) -> Duration {
         Duration::from_micros((4 * self.rtt + 6 * self.variation).clamp(900_000, 5_000_000))
     }
@@ -62,6 +69,7 @@ pub(super) struct Path {
     ack: u64,
     ping: u64,
     health: Health,
+    stalled: bool,
 }
 
 impl Path {
@@ -97,6 +105,7 @@ impl Paths {
             ack: 0,
             ping: 0,
             health: Health::default(),
+            stalled: false,
         };
         p.sample();
         if let Some(old) = self.slots[slot].replace(p) {
@@ -111,7 +120,7 @@ impl Paths {
         // Striping is per flow to avoid reordering one game's packets.
         if profile == Profile::Throughput && flow & 1 == 1 {
             if let Some(alt) = &self.slots[1 - best] {
-                if alt.health.cost(profile) <= primary.health.cost(profile) * 2 {
+                if !alt.stalled && alt.health.cost(profile) <= primary.health.cost(profile) * 2 {
                     return Some(alt);
                 }
             }
@@ -159,6 +168,7 @@ impl Paths {
                 continue;
             }
             p.sample();
+            p.stalled = p.health.stalled(p.last_ack.elapsed(), profile);
             p.ping += 1;
             let mut ping = [0; 9];
             ping[1..].copy_from_slice(&p.ping.to_be_bytes());
@@ -174,6 +184,11 @@ impl Paths {
                     p.conn.max_datagram_size().unwrap_or(0)
                 );
             }
+        }
+        // If both directions are late, keep the best live connection until
+        // the hard timeout. A local CPU stall should not discard both paths.
+        if self.slots.iter().flatten().any(|p| !p.stalled && p.ack > 0) {
+            costs.retain(|(slot, _)| self.slots[*slot].as_ref().is_some_and(|p| !p.stalled));
         }
         let before = self.selector.active;
         let after = self.selector.update(&costs);
@@ -201,6 +216,18 @@ mod tests {
             h.sample(Duration::from_millis(42), 1_000_000 + i * 100, 8, 120_000);
         }
         assert!(!h.protect(Fec::Auto));
+    }
+
+    #[test]
+    fn soft_stall_margin_scales_with_rtt_and_profile() {
+        let mut h = Health::default();
+        h.sample(Duration::from_millis(10), 40, 0, 100000);
+        let pause = Duration::from_millis(260);
+        assert!(h.stalled(pause, Profile::Gaming));
+        assert!(!h.stalled(pause, Profile::Adaptive));
+        assert!(pause < h.timeout());
+        h.sample(Duration::from_millis(140), 80, 0, 100000);
+        assert!(!h.stalled(pause, Profile::Gaming));
     }
 
     #[test]

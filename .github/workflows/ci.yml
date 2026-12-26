@@ -128,4 +128,6 @@ jobs:
         run: |
           cargo test --locked --lib --quiet
           cargo build --locked
-          if [[ -f tests/rakhsh.py ]]; then python3 tests/rakhsh.py target/debug/peyvand; fi
+          for mode in gaming adaptive throughput; do
+            timeout 90 python3 -I tests/rakhsh.py target/debug/peyvand --profile "$mode"
+          done

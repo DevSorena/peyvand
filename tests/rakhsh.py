@@ -186,6 +186,7 @@ def test(binary, folder, size, profile):
         private = folder / "a" / "key.der"
         key = private.read_bytes()
         require(private.stat().st_mode & 0o077 == 0, "identity is readable by others")
+
         def rejected(args):
             result = subprocess.run(base + args, cwd=folder, capture_output=True, timeout=4)
             require(result.returncode != 0, f"accepted invalid config {args}")
@@ -196,6 +197,7 @@ def test(binary, folder, size, profile):
                  "--bind", addr(local), "--listen", addr(a), "--connect", addr(direct.port)] + opts
         exit_args = ["exit", "--identity", "b", "--peer-cert", "a/cert.der",
                      "--target", addr(target), "--listen", addr(b), "--connect", addr(reverse.port)] + opts
+
         rejected(exit_args)
         rejected(entry + ["--profile", "gaming"])
         rejected(entry + ["--allow-private"])
@@ -243,7 +245,11 @@ def test(binary, folder, size, profile):
             start = threading.Event()
             future = workers.submit(transfer, local, size, start)
             require(start.wait(3), "load did not start")
-            samples = [exchange(s, i.to_bytes(4, "big") + bytes(92)) for i in range(120)]
+            samples = []
+            concurrent_count = 0
+            for i in range(120):
+                concurrent_count += int(not future.done())
+                samples.append(exchange(s, i.to_bytes(4, "big") + bytes(92)))
             rate = future.result()
         # Cut each wire in turn. Do not restart either process or UDP client.
         direct.enabled = False
@@ -263,7 +269,8 @@ def test(binary, folder, size, profile):
         direct_ms = wait_echo(s, b"direct")
         require(game.received[-1][1] == first_port, "reverse to direct changed the game port")
         require(all(p.poll() is None for p, _ in endpoints), "unexpected process exit")
-        return dict(profile=profile, scope="loopback with two user-space relays", loaded_echoes=len(samples),
+        return dict(profile=profile, scope="loopback with two user-space relays", udp_echoes=len(samples),
+                    overlapping_tcp=concurrent_count,
                     tcp_echo_MiB_s=round(rate, 2), udp_p50_ms=round(statistics.median(samples), 3),
                     udp_p95_ms=round(sorted(samples)[113], 3), udp_p99_ms=round(sorted(samples)[118], 3),
                     one_loss_recovered=True, game_port_preserved=True,

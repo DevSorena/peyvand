@@ -44,6 +44,16 @@ pub enum Profile {
     Throughput,
 }
 
+impl Profile {
+    fn interval_ms(self) -> u64 {
+        match self {
+            Self::Gaming => 100,
+            Self::Adaptive => 200,
+            Self::Throughput => 250,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Fec {
     Off,
@@ -398,7 +408,8 @@ pub async fn run(cfg: Config) -> Result<()> {
         repairs: 0,
     };
     net.clone().start();
-    let mut clock = interval(Duration::from_millis(250));
+    let cadence = net.cfg.profile.interval_ms();
+    let mut clock = interval(Duration::from_millis(cadence));
     clock.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut buf = vec![0; 65536];
     let mut ticks = 0u64;
@@ -407,7 +418,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         tokio::select! {
             _ = clock.tick() => {
                 ticks += 1;
-                router.tick(net.cfg.report && ticks % 20 == 0);
+                router.tick(net.cfg.report && ticks % (5000 / cadence) == 0);
             }
             Some(event) = rx.recv() => {
                 router.event(event).await;

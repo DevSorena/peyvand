@@ -2981,8 +2981,11 @@ pub async fn run<F, Fut>(
                     all_addrs.clone()
                 };
                 let mut seen = std::collections::HashSet::new();
-                let cycle_addrs: Vec<_> = cycle_addrs.into_iter()
-                    .filter(|a| l.allowed.is_empty() || l.allowed.iter().any(|c| c == carrier_of(a)))
+                let cycle_addrs: Vec<_> = cycle_addrs
+                    .into_iter()
+                    .filter(|a| {
+                        l.allowed.is_empty() || l.allowed.iter().any(|c| c == carrier_of(a))
+                    })
                     .filter(|a| seen.insert(a.clone()))
                     .collect();
                 let mut hs = Vec::new();
@@ -3034,9 +3037,16 @@ pub async fn run<F, Fut>(
                 // Use measured latency from this cycle alongside learned
                 // quality. A failed probe can never receive a warm preference.
                 let mut ranked_addrs = rank_path_test_learned(
-                    verified.iter().map(|(a, d)| (a.clone(), Some(*d))).collect(),
+                    verified
+                        .iter()
+                        .map(|(a, d)| (a.clone(), Some(*d)))
+                        .collect(),
                     |a| candidate_quality(&l, &st, tick_now, a, &health_snaps),
-                    |a| st.failed.get(a).is_some_and(|t| tick_now.saturating_sub(*t) < PENALTY_SECS),
+                    |a| {
+                        st.failed
+                            .get(a)
+                            .is_some_and(|t| tick_now.saturating_sub(*t) < PENALTY_SECS)
+                    },
                 );
                 ranked_addrs.retain(|a| !exits.is_degraded(a));
                 let ranked_carriers: Vec<String> = ranked_addrs

@@ -99,6 +99,7 @@ pub mod porthop;
 pub mod predict;
 pub mod probe_guard;
 pub mod radio_wave;
+pub mod rakhsh;
 pub mod recovery;
 pub mod regime_fsm;
 pub mod replay_guard;

@@ -1660,13 +1660,20 @@ impl NetworkIntelligence {
             }
         }
         // Reclaim expired paths together with their predictor/controller state.
-        if self.paths.paths.get(path_id).and_then(|p| p.last_seen)
+        if self
+            .paths
+            .paths
+            .get(path_id)
+            .and_then(|p| p.last_seen)
             .is_some_and(|t| now.saturating_duration_since(t) > PATH_STALE_AFTER)
         {
             self.remove_path(path_id);
         }
         if !self.predictors.contains_key(path_id) && self.predictors.len() >= MAX_PATHS {
-            let expired = self.paths.paths.iter()
+            let expired = self
+                .paths
+                .paths
+                .iter()
                 .filter_map(|(id, p)| Some((p.last_seen?, id)))
                 .filter(|(t, _)| now.saturating_duration_since(*t) > PATH_STALE_AFTER)
                 .min()

@@ -51,6 +51,7 @@ pub static MUX_STREAMS_OPENED: AtomicU64 = AtomicU64::new(0);
 pub static TIZPAR_WRITES: AtomicU64 = AtomicU64::new(0);
 pub static TIZPAR_COALESCED: AtomicU64 = AtomicU64::new(0);
 pub static TIZPAR_FORWARDS: AtomicU64 = AtomicU64::new(0);
+pub static BULK_FORWARDS: AtomicU64 = AtomicU64::new(0);
 pub static YOOZ_DIRECT: AtomicU64 = AtomicU64::new(0);
 pub static YOOZ_REVERSE: AtomicU64 = AtomicU64::new(0);
 pub static YOOZ_HEDGES: AtomicU64 = AtomicU64::new(0);
@@ -431,6 +432,10 @@ pub fn render(exits: Option<&Exits>) -> String {
         UDP_LOSS_PER_MILLE.load(Relaxed) as i64,
     );
     line("mux_carriers_active", MUX_CARRIERS_ACTIVE.load(Relaxed));
+    line(
+        "tcp_bulk_forwards_total",
+        BULK_FORWARDS.load(Relaxed) as i64,
+    );
     line("yooz_udp_direct_total", YOOZ_DIRECT.load(Relaxed) as i64);
     line("yooz_udp_reverse_total", YOOZ_REVERSE.load(Relaxed) as i64);
     line("yooz_hedges_total", YOOZ_HEDGES.load(Relaxed) as i64);

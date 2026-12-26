@@ -111,16 +111,16 @@ def udp_exchanges(port):
     return times
 
 
-def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True):
+def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True, bulk=False):
     # Reserve distinct ephemeral ports together, then hand them to the child processes.
     with contextlib.ExitStack() as reservations:
         ports = []
-        for i in range(9):
+        for i in range(10):
             kind = socket.SOCK_DGRAM if i == 8 else socket.SOCK_STREAM
             s = reservations.enter_context(socket.socket(socket.AF_INET, kind))
             s.bind((HOST, 0))
             ports.append(s.getsockname()[1])
-    direct, unused, reverse, socks, tcp, proxy, met, xmet, udp = ports
+    direct, unused, reverse, socks, tcp, proxy, met, xmet, udp, dedicated = ports
     exit_pub, exit_key = keys(binary)
     entry_pub, entry_key = keys(binary)
     exit_args = ["exit", "--listen", endpoint(direct), "--allow", entry_pub,
@@ -130,6 +130,7 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True):
                   "--pool", "6", "--mux-carriers", "1", "--method", mode,
                   "--no-adapt", "--metrics", endpoint(met), "--adapt-state", "off",
                   "--forward", f"{tcp}={tcp_target}@bind={HOST}",
+                  "--forward", f"{dedicated}={tcp_target}@bind={HOST},lane=bulk",
                   "--forward", f"{proxy}={tcp_target}@bind={HOST},proxy=v2,quota=4M,rate=20M",
                   "--forward", f"{udp}={udp_target}/udp@bind={HOST}"]
     if not resume:
@@ -146,8 +147,11 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True):
                 raise RuntimeError("Entry or Exit stopped early")
             try:
                 counters = metrics(met)
-                if counters.get("peyvand_links_ready", 0) >= 2 and \
-                        counters.get("peyvand_mux_carriers_active", 0) >= 1:
+                ready = (counters.get("peyvand_links_ready", 0) >= 2 and
+                         counters.get("peyvand_mux_carriers_active", 0) >= 1)
+                if mode == "yooz" and path != "direct":
+                    ready = ready and counters.get("peyvand_reverse_exits_connected", 0) > 0
+                if ready:
                     break
             except OSError:
                 pass
@@ -157,13 +161,15 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True):
         # Warm connection outside the timed section and validate the PROXY preamble.
         tcp_exchange(proxy, b"forward-check", True)
         with concurrent.futures.ThreadPoolExecutor(2) as workers:
-            transfer = workers.submit(tcp_exchange, tcp, bytes(range(256)) * (size * 4096))
+            transfer = workers.submit(tcp_exchange, dedicated if bulk else tcp, bytes(range(256)) * (size * 4096))
             pending = workers.submit(udp_exchanges, udp)
             small = [1000 * tcp_exchange(tcp, bytes([i]) * 64) for i in range(8)]
             elapsed, latency = transfer.result(), pending.result()
         counters = metrics(met)
         if mode != "classic":
-            if counters["peyvand_tizpar_tcp_forwards_total"] < 10:
+            if counters["peyvand_tcp_bulk_forwards_total"] != int(bulk):
+                raise AssertionError("incorrect dedicated lane count")
+            if counters["peyvand_tizpar_tcp_forwards_total"] != 10 - int(bulk):
                 raise AssertionError("TCP forwarded outside the selected mux method")
             if not metrics(xmet)["peyvand_tizpar_writes_total"]:
                 raise AssertionError("Exit did not enable TIZPAR")
@@ -172,7 +178,8 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True):
             if sum(counts.values()) != 1 or (path != "both" and counts[path] != 1):
                 raise AssertionError(f"unexpected UDP session path {counts}")
 
-        print(json.dumps(dict(method=mode, path=path, resume=resume, MiB=size,
+        print(json.dumps(dict(method=mode, path=path if mode == "yooz" else "direct",
+                              resume=resume, bulk=bulk, MiB=size,
                               roundtrip_MiB_s=round(size / elapsed, 2),
                               short_tcp_max_ms=round(max(small), 3),
                               udp_open_echo_ms=round(latency[0], 3),
@@ -183,8 +190,8 @@ def run(binary, mode, tcp_target, udp_target, size, path="both", resume=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=pathlib.Path)
-    parser.add_argument("--mib", default=1, type=int, choices=range(1, 65))
-    parser.add_argument("--rounds", default=1, type=int, choices=range(1, 11))
+    parser.add_argument("--mib", default=1, type=int, metavar="1..64", choices=range(1, 65))
+    parser.add_argument("--rounds", default=1, type=int, metavar="1..10", choices=range(1, 11))
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     with socketserver.ThreadingTCPServer((HOST, 0), EchoTCP) as tcp, \
@@ -194,9 +201,11 @@ def main():
             threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             for i in range(args.rounds):
-                modes = ["classic", "tizpar", "yooz"]
-                for method in modes[i % 3:] + modes[:i % 3]:
-                    run(binary, method, tcp.server_address[1], udp.server_address[1], args.mib)
+                modes = [("classic", False), ("tizpar", False), ("yooz", False), ("yooz", True)]
+                k = i % len(modes)
+                for method, bulk in modes[k:] + modes[:k]:
+                    run(binary, method, tcp.server_address[1], udp.server_address[1],
+                        args.mib, bulk=bulk)
             run(binary, "tizpar", tcp.server_address[1], udp.server_address[1], 1, resume=False)
             for path in ["direct", "reverse"]:
                 run(binary, "yooz", tcp.server_address[1], udp.server_address[1], 1, path=path)

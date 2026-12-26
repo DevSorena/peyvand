@@ -1391,7 +1391,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                 );
                 let shared = mux_pool
                     .clone()
-                    .filter(|_| cfg.method != TunnelMethod::Classic);
+                    .filter(|_| cfg.method != TunnelMethod::Classic && !spec.bulk);
                 let (pool, cfg, direct, adaptive, ctl, fstate, sem) = (
                     pool.clone(),
                     cfg.clone(),
@@ -1448,7 +1448,12 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                             path
                                         }
                                         None => match acquire(&pool, &cfg, direct.as_deref(), &adaptive, &req).await {
-                                            Acquired::Link(lk) => forward::TcpPath::Direct(lk),
+                                            Acquired::Link(lk) => {
+                                                if fstate.spec.bulk {
+                                                    stats::BULK_FORWARDS.fetch_add(1, Relaxed);
+                                                }
+                                                forward::TcpPath::Direct(lk)
+                                            }
                                             _ => return,
                                         }
                                     };

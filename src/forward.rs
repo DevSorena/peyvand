@@ -4,6 +4,7 @@
 //!
 //! Spec grammar (`--forward SPEC`, repeatable):
 //!   "443"                                         -> 0.0.0.0:443/tcp -> 127.0.0.1:443
+//!   "8443=443@lane=bulk"                          -> dedicated TCP link, even on TIZPAR/YOOZ
 //!   "8080=80"                                     -> 0.0.0.0:8080/tcp -> 127.0.0.1:80
 //!   "2053/udp"                                    -> 0.0.0.0:2053/udp -> 127.0.0.1:2053
 //!   "2000-2010"                                   -> 0.0.0.0:2000..=2010/tcp -> 127.0.0.1:p
@@ -182,6 +183,8 @@ pub struct ForwardSpec {
     pub rate_bps: Option<u64>,
     pub proxy_v2: bool,
     pub mode: ForwardMode,
+    /// Keep a bulk-transfer port off the shared interactive carrier.
+    pub bulk: bool,
 }
 
 impl ForwardSpec {
@@ -268,6 +271,7 @@ impl ForwardSpec {
             rate_bps: None,
             proxy_v2: false,
             mode: ForwardMode::Userspace,
+            bulk: false,
         };
 
         if let Some(opt_str) = opts {
@@ -278,6 +282,13 @@ impl ForwardSpec {
                 let (k, v) = (k.trim(), v.trim());
                 match k {
                     "name" => spec.name = v.to_string(),
+                    "lane" => {
+                        spec.bulk = match v {
+                            "bulk" => true,
+                            "auto" => false,
+                            _ => bail!("forward lane must be auto or bulk"),
+                        }
+                    }
                     "bind" => spec.bind_ip = v.to_string(),
                     "tunnel" => spec.tunnel_label = v.to_string(),
                     "failover" => spec.failover_label = v.to_string(),
@@ -315,6 +326,9 @@ impl ForwardSpec {
                     _ => bail!("unknown forward option '{k}'"),
                 }
             }
+        }
+        if spec.bulk && (spec.proto != ForwardProto::Tcp || spec.mode != ForwardMode::Userspace) {
+            bail!("lane=bulk requires a userspace TCP forward");
         }
         Ok(spec)
     }
@@ -948,6 +962,22 @@ async fn relay_forwarded_udp_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dedicated_bulk_is_explicit_and_tcp_only() {
+        assert!(!ForwardSpec::parse("3000").unwrap().bulk);
+        assert!(ForwardSpec::parse_many("3001,3002=9000@lane=bulk,rate=20M")
+            .unwrap()
+            .iter()
+            .all(|s| s.bulk && s.rate_bps.is_some()));
+        for invalid in [
+            "4000/udp@lane=bulk",
+            "4000@lane=bulk,mode=kernel",
+            "4000@lane=bogus",
+        ] {
+            assert!(ForwardSpec::parse(invalid).is_err());
+        }
+    }
 
     #[test]
     fn forward_spec_parsing_and_bounds() {

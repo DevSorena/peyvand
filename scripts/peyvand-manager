@@ -1026,6 +1026,7 @@ forwards(){
   has_role entry || { warn "forwards live on the Entry server"; return; }
   echo "Current: $(conf_get entry FORWARDS)"
   echo "Format: 443 | 2053/udp | 8080=80 | 2000-2010 | 443@name=VLESS,target=127.0.0.1:443   (separate with ;)"
+  echo "TIZPAR / YOOZ: add lane=bulk to isolate a download port, e.g. 8443=443@lane=bulk"
   local f s; f=$(ask "Forwards" "$(conf_get entry FORWARDS)")
   SOCKS=$(conf_get entry SOCKS); BRIDGE_LISTEN=$(conf_get entry BRIDGE_LISTEN); METRICS=127.0.0.1:9109; EXIT=$(conf_get entry EXIT); EXITS=$EXIT
   for s in ${f//;/ }; do validate_forward "$s" || { err "invalid or looping forward: $s"; return; }; done

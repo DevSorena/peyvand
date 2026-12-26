@@ -34,6 +34,11 @@ tn "fwd loop to exit port" validate_forward "9000@target=198.51.100.9:443"
 tn "fwd loop loopback"     validate_forward "9000@target=127.0.0.1:443"
 tn "fwd bad spec"          validate_forward "abc"
 tn "fwd spaces"            validate_forward "80 @x"
+t  "dedicated TCP lane"    validate_forward "8443=443@bind=127.0.0.1,lane=bulk"
+tn "unknown lane"          validate_forward "8443@lane=game"
+tn "no dedicated UDP"      validate_forward "8443/udp@lane=bulk"
+tn "no dedicated kernel"   validate_forward "8443@mode=kernel,lane=bulk"
+tn "no transparent bulk"   validate_forward "8443@lane=bulk,transparent=on"
 [ "$(fwd_local_ports 2000-2003@target=1.1.1.1 | wc -l)" = 4 ] && ok || bad "fwd range expand"
 
 # config validation (the file is sourced by root => strict format only)
@@ -74,6 +79,8 @@ conf_set entry LISTEN_EXIT 127.0.0.1:7451
 t "yooz unit" write_unit entry
 t "yooz argument" grep -q -- '--method yooz' "$U"
 tn "yooz one peer" validate_method yooz on a:3 "a:1,b:2" direct
+tn "yooz space-separated peers" validate_method yooz on a:3 "a:1 b:2" direct
+tn "yooz blank listener" validate_method yooz on " " a:1 direct
 tn "yooz no bridge" validate_method yooz on a:3 a:1 bridge
 conf_set entry TUNNEL_METHOD "bad --extra"
 tn "reject invalid method" write_unit entry
@@ -81,6 +88,33 @@ conf_unset entry TUNNEL_METHOD
 conf_unset entry LISTEN_EXIT
 t "restore classic" write_unit entry
 tn "classic rollback removes method" grep -q -- '--method' "$U"
+
+# Exercise the menu with a temporary configuration and no live service actions.
+check_method_menu(){ (
+  ETC="$T/method-menu"
+  header(){ return 0; }
+  item(){ return 0; }
+  apply_role(){ echo "$1" >>"$T/applied"; return "$outcome"; }
+  method_binary(){ echo '--method classic|tizpar|yooz'; }
+  outcome=0
+  conf_set entry EXIT "198.51.100.1:7443" || return 1
+  conf_set entry LISTEN_EXIT "127.0.0.1:7444" || return 1
+  if menu_method <<< $'3\ny'; then return 1; fi  # /bin/true has no method support
+  if forwards <<< '8443=443@lane=bulk'; then return 1; fi
+  [ -z "$(conf_get entry FORWARDS)" ] || return 1
+  BIN=method_binary
+  menu_method <<< $'3\nn' || return 1
+  [ ! -f "$T/applied" ] && [ -z "$(conf_get entry TUNNEL_METHOD)" ] || return 1
+  menu_method <<< $'3\ny' || return 1
+  [ "$(cat "$T/applied")" = entry ] && [ "$(conf_get entry TUNNEL_METHOD)" = yooz ] || return 1
+  outcome=1
+  if menu_method <<< $'2\ny'; then return 1; fi
+  [ "$(conf_get entry TUNNEL_METHOD)" = yooz ] || return 1
+  outcome=0
+  menu_method <<< $'1\ny' || return 1
+  [ "$(conf_get entry TUNNEL_METHOD)" = classic ]
+); }
+t "method menu version check, cancellation, apply and rollback" check_method_menu
 
 # backup / restore safety
 backup_conf quiet; B="$(ls "$T"/bk/peyvand-conf-*.tar.gz | head -1)"

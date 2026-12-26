@@ -191,8 +191,28 @@ enable_single_exit_method_switch(){
 # spec: PORT | PORT/udp | LOCAL=REMOTE | A-B   optionally @name=X,target=HOST:PORT
 fwd_local_ports(){ local p=${1%%@*}; p=${p%%/*}; p=${p%%=*}
   if [[ "$p" =~ ^([0-9]+)-([0-9]+)$ ]]; then seq "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else echo "$p"; fi; }
+validate_forward_lane(){
+  local spec=$1 opt lane=auto userspace=1
+  local -a opts
+  IFS=, read -ra opts <<<"${spec#*@}"
+  for opt in "${opts[@]}"; do
+    case "$opt" in
+      lane=auto|lane=bulk) lane=${opt#*=} ;;
+      lane=*) return 1 ;;
+      mode=*|transparent=*)
+        case "${opt,,}" in
+          mode=kernel|mode=transparent|mode=dnat|transparent=true|transparent=1|transparent=on|transparent=yes) userspace=0 ;;
+          mode=userspace|mode=proxy|mode=default|transparent=false|transparent=0|transparent=off|transparent=no) userspace=1 ;;
+          *) return 1 ;;
+        esac ;;
+    esac
+  done
+  [[ "$lane" = auto || ( "$userspace" = 1 && "${spec%%@*}" != */udp ) ]]
+}
+
 validate_forward(){
   local s="$1"; [[ "$s" =~ ^[0-9]+(-[0-9]+)?(=[0-9]+)?(/(tcp|udp))?(@[A-Za-z0-9_.,:=-]+)?$ ]] || return 1
+  if [[ "$s" == *@lane=* || "$s" == *,lane=* ]]; then validate_forward_lane "$s" || return 1; fi
   local sp=${SOCKS:-}; sp=${sp##*:}; local bp=${BRIDGE_LISTEN:-}; bp=${bp##*:}; local mp=${METRICS:-}; mp=${mp##*:} p
   for p in $(fwd_local_ports "$s"); do [ "$p" = "$sp" ] || [ "$p" = "$bp" ] || [ "$p" = "$mp" ] && return 1; done
   local tgt; tgt=$(sed -n 's/.*target=\([^,]*\).*/\1/p' <<<"$s")
@@ -1028,6 +1048,10 @@ forwards(){
   echo "Format: 443 | 2053/udp | 8080=80 | 2000-2010 | 443@name=VLESS,target=127.0.0.1:443   (separate with ;)"
   echo "TIZPAR / YOOZ: add lane=bulk to isolate a download port, e.g. 8443=443@lane=bulk"
   local f s; f=$(ask "Forwards" "$(conf_get entry FORWARDS)")
+  if [[ "$f" == *@lane=* || "$f" == *,lane=* ]] && ! supports_tunnel_methods; then
+    err "Update the Peyvand binary before using lane=. No settings changed."
+    return 1
+  fi
   SOCKS=$(conf_get entry SOCKS); BRIDGE_LISTEN=$(conf_get entry BRIDGE_LISTEN); METRICS=127.0.0.1:9109; EXIT=$(conf_get entry EXIT); EXITS=$EXIT
   for s in ${f//;/ }; do validate_forward "$s" || { err "invalid or looping forward: $s"; return; }; done
   conf_set entry FORWARDS "$f"; apply_role entry
@@ -2359,6 +2383,10 @@ menu_sbsx(){ while true; do header "SBS-X & Vanguard Carriers (ZALZAL / SHABNAM 
     0|b|"") return;; *) warn "unknown choice";;
   esac; pause; done; }
 
+supports_tunnel_methods(){
+  "$BIN" --help 2>&1 | grep -F -- '--method classic|tizpar|yooz' >/dev/null
+}
+
 validate_method(){
   local method=$1 mux=$2 listen=$3 exits=$4 mode=$5
   case "$method" in
@@ -2368,7 +2396,9 @@ validate_method(){
   esac
   [ "$(lc "$mux")" != off ] || { err "Enable MUX before selecting $method"; return 1; }
   if [ "$method" = yooz ]; then
-    [ "$(lc "$mode")" != bridge ] && [ -n "$listen" ] && [ "$(pool_member_count "$exits")" = 1 ] || {
+    # write_unit expands both whitespace- and comma-separated lists.
+    [[ "$(lc "$mode")" != bridge && -n "$listen" && "$listen" != *[[:space:]]* &&
+       -n "$exits" && "$exits" != *[[:space:],]* ]] || {
       err "YOOZ requires one direct EXIT and LISTEN_EXIT. Set REVERSE_ENTRY on the same Exit."
       return 1
     }
@@ -2392,7 +2422,7 @@ menu_method(){
   esac
   exits=$(conf_get entry EXIT); [ -n "$exits" ] || exits=$(conf_get entry EXITS)
   validate_method "$method" "$(conf_get entry MUX)" "$(conf_get entry LISTEN_EXIT)" "$exits" "$(conf_get entry MODE)" || return 1
-  if [ "$method" != classic ] && ! "$BIN" --help 2>&1 | grep -F -- '--method classic|tizpar|yooz' >/dev/null; then
+  if [ "$method" != classic ] && ! supports_tunnel_methods; then
     err "Update the Peyvand binary first. No settings changed."
     return 1
   fi

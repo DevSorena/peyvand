@@ -547,7 +547,6 @@ pub fn carrier_kind(carrier: &str) -> Option<crate::transport_rank::Kind> {
         "zalzal" => Kind::Zalzal,
         "shabnam" => Kind::Shabnam,
         "sarab" => Kind::Sarab,
-        "sarab-asym" => Kind::SarabAsym,
         "sangar" => Kind::Sangar,
         "badsaba" => Kind::Badsaba,
         _ => return None,
@@ -631,8 +630,6 @@ pub fn carrier_of(addr: &str) -> &'static str {
         "baran"
     } else if addr.starts_with("kavir://") {
         "kavir"
-    } else if addr.starts_with("sarab-asym://") {
-        "sarab-asym"
     } else if addr.starts_with("sarab://") {
         "sarab"
     } else if addr.starts_with("badsaba://") {
@@ -665,7 +662,7 @@ pub fn transport_family(carrier: &str) -> &'static str {
         "ark" | "beacon" => "blackout-dtn",
         "ws" | "wss" => "http-ws",
         "ssh" => "ssh",
-        "spoof" | "sarab" | "sarab-asym" | "shabnam" => "asymmetric",
+        "spoof" | "sarab" | "shabnam" => "asymmetric",
         "sangar" => "baton-tls",
         "sadaf" => "srtp-media",
         "nafas" => "quic-h3",

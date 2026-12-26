@@ -7,7 +7,7 @@ use peyvand::{
     alerts, autopilot, backup, bootstrap, brain, bridge, camo, carrier_swap, cluster_lb,
     cluster_mesh, covert_pulse, dial_route, engines, entropy_guard, entry, exit, fleet, forward,
     freeze, g6, harsh_nlp, kani_nlp, l3, l3_wraps, link, ltm, mirage_edge, netdiag, node_cluster,
-    ops_suite, pathtest, pool, rescue, revpath, sarab_asym, setup_bundle, siphon, spectral_shape,
+    ops_suite, pathtest, pool, rescue, revpath, setup_bundle, siphon, spectral_shape,
     spoof_carrier, sshfwd, stats, sysrun, tgbot, transport, transport_engine, util, world_oracle,
     xray_engine,
 };
@@ -212,8 +212,6 @@ fn usage() {
   peyvand entropy-check [--hex H | --file F]
                                         lint a first flight against the fully-encrypted-traffic heuristic
   peyvand pathtest serve|run ...       end-to-end multi-carrier path test & benchmark (pt1_...)
-  peyvand sarab-asym-probe <URI> --camo-secret HEX
-                                        SARAB-ASYM spoof-capability probe (BCP38/uRPF check)
   peyvand revpath check|fix ...        6-layer Reverse-Path Doctor & safe auto-fix
   peyvand carrier wrap|mtu|pair|swap|swap-bundle|swap-foreign-serve
                                         GRE wraps (direct|wss|6to4|4in6), MTU keeper, /30 pair, live swap
@@ -953,27 +951,6 @@ sha256:     {}",
                 }
                 _ => bail!("usage: peyvand pathtest serve --host IP [--host6 IP6] [--base-port 24000] | run <pt1_CODE>"),
             }
-        }
-        "sarab-asym-probe" => {
-            // First live step for SARAB-ASYM on a new Exit: does forged-source bulk
-            // survive the Exit DC (BCP38) and the receiver ISP (strict uRPF)?
-            let uri = argv.get(1).context(
-                "usage: peyvand sarab-asym-probe \"sarab-asym://EXIT:PORT?spoof=IRAN_IP[&down=IP:PORT]\" --camo-secret HEX [--timeout-secs 6]",
-            )?;
-            let camo = a
-                .camo(false)?
-                .context("sarab-asym-probe requires --camo-secret HEX (same secret as the Exit)")?;
-            let budget = Duration::from_secs(a.num("timeout-secs", 6).clamp(1, 60) as u64);
-            let verdict = sarab_asym::probe_spoof(uri, &camo.secret, budget).await?;
-            println!("sarab-asym probe: {}", verdict.describe());
-            println!(
-                "usable: {}",
-                if verdict.usable() {
-                    "yes — bulk download can take the spoofed direct path"
-                } else {
-                    "no — sessions will fall back to the control path (or fail with fallback=off)"
-                }
-            );
         }
         "revpath" => {
             let sub = argv.get(1).map(|s| s.as_str()).unwrap_or("check");
@@ -3186,8 +3163,6 @@ action:     {}",
                 zalzal_listen: a.get("zalzal-listen"),
                 shabnam_listen: a.get("shabnam-listen"),
                 sarab_listen: a.get("sarab-listen"),
-                sarab_asym_listen: a.get("sarab-asym-listen"),
-                sarab_asym_spoof_src: a.get("sarab-asym-spoof-src"),
                 badsaba_listen: a.get("badsaba-listen"),
                 badsaba_zone: a.get("badsaba-zone"),
                 sangar_listen: a.get("sangar-listen"),

@@ -60,7 +60,6 @@ pub fn member_dial_cap(addr: &str) -> usize {
         "zalzal://",
         "shabnam://",
         "sarab://",
-        "sarab-asym://",
         "badsaba://",
         "ktunnel://",
         "fnt://",

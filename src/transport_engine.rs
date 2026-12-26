@@ -33,8 +33,6 @@ pub enum CarrierKind {
     Baran,
     Kavir,
     Sarab,
-    /// `sarab-asym://` asymmetric spoofed-downlink mode (opt-in only, never auto-generated).
-    SarabAsym,
     Simorgh,
     Fhss,
     Chirp,
@@ -105,7 +103,6 @@ impl CarrierKind {
             CarrierKind::Baran => "baran",
             CarrierKind::Kavir => "kavir",
             CarrierKind::Sarab => "sarab",
-            CarrierKind::SarabAsym => "sarab-asym",
             CarrierKind::Badsaba => "badsaba",
             CarrierKind::Simorgh => "simorgh",
             CarrierKind::Fhss => "fhss",
@@ -157,7 +154,6 @@ impl CarrierKind {
             "baran" | "rain" => Some(CarrierKind::Baran),
             "kavir" | "conv-fec" => Some(CarrierKind::Kavir),
             "sarab" | "split" => Some(CarrierKind::Sarab),
-            "sarab-asym" | "asym" => Some(CarrierKind::SarabAsym),
             "simorgh" | "swarm" => Some(CarrierKind::Simorgh),
             "fhss" | "pulse-fhss" => Some(CarrierKind::Fhss),
             "chirp" | "dsss" => Some(CarrierKind::Chirp),
@@ -213,7 +209,6 @@ impl CarrierKind {
                 | CarrierKind::Zalzal
                 | CarrierKind::Shabnam
                 | CarrierKind::Sarab
-                | CarrierKind::SarabAsym
                 | CarrierKind::Sangar
                 | CarrierKind::Badsaba
                 | CarrierKind::Sadaf
@@ -582,21 +577,6 @@ impl TransportRegistry {
                 false,
                 1180,
                 90.5,
-                0.70,
-                0.25,
-                0.95,
-            ),
-            // SARAB-ASYM: dialable when explicitly configured, but preference_base is kept
-            // deliberately low and the auto cascade never generates it: the spoofed path
-            // only exists where the Exit DC + receiver ISP allow forged sources, which the
-            // built-in probe must confirm per-deployment before it earns real traffic.
-            (
-                CarrierKind::SarabAsym,
-                true,
-                true,
-                false,
-                1024,
-                40.0,
                 0.70,
                 0.25,
                 0.95,

@@ -1,18 +1,3 @@
-## Unreleased
-
-- **SARAB-ASYM separate mode (implemented, live test pending):** asymmetric
-  spoofed-downlink carrier `sarab-asym://EXIT:PORT?spoof=IRAN_IP[&down=IP:PORT]`
-  — requests/ACK/control via the Iran Entry, bulk download Exit -> receiver
-  directly with the Iran source forged (raw socket, CAP_NET_RAW on the Exit).
-  Exit listener `--sarab-asym-listen` with recommended `--sarab-asym-spoof-src`
-  pin; spoof-capability probe (`peyvand sarab-asym-probe`) distinguishes
-  capable/partial/filtered (BCP38 egress at the Exit DC and/or strict uRPF at
-  the receiver ISP)/source-rewritten/raw-unavailable/inconclusive, with
-  automatic fallback of bulk download to the control path when the spoofed
-  path is unusable or dies mid-session. Opt-in only, never auto-generated.
-  Unit + in-process/loopback data-plane tests pass; NOT live-verified yet —
-  a real Exit probe and Iran <-> Exit test are still pending.
-
 ## v0.54.0 (2026-12-26) — TIZPAR and YOOZ
 
 - **TIZPAR** adds opt-in per-stream FIFO scheduling, bounded write coalescing

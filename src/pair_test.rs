@@ -533,7 +533,6 @@ pub fn not_tested_category(name: &str) -> &'static str {
         | "pathtest" => "helper-engine-not-a-carrier",
         "ark" | "kcp-fec" | "quic-stream" | "wave" | "phantom" | "ghost" | "masque" | "media"
         | "siphon" | "chrono" => "profile-no-dial-path",
-        "sarab-asym" => "asym-spoof-not-configured",
         _ => "other",
     }
 }
@@ -575,7 +574,6 @@ pub fn not_tested_reason(name: &str, dialable: bool) -> String {
         | "siphon" | "chrono" => format!(
             "profile {name} has no transport::dial path; its codec/parameters are profile-probed over the real path in full/quick mode, so re-run without --mode wartime to exercise it (never a winner, labelled with the underlying carrier)"
         ),
-        "sarab-asym" => "asymmetric spoofed-downlink mode is opt-in and pair-test cannot exercise it generically: it needs an Iran Entry, an Exit running --sarab-asym-listen --sarab-asym-spoof-src <IRAN_IP> (CAP_NET_RAW for the spoof path), and a passing spoof-capability probe (BCP38 at the Exit DC / strict uRPF at the receiver ISP); run peyvand sarab-asym-probe \"sarab-asym://EXIT:PORT?spoof=IRAN_IP\" --camo-secret HEX first, then dial the explicit sarab-asym:// URI".into(),
         _ if dialable => "registered dialable carrier, but this responder returned no result for it; test against a matching listener/relay (auto-probe via Auto-Setup)".into(),
         _ => "registered profile/helper carrier with no transport::dial path in this build; reported for completeness, nothing to dial".into(),
     }
@@ -4186,7 +4184,7 @@ pub async fn run_pair_client_with_opts(
     };
     let speed = opts.mode != PairTestMode::Quick;
     let wartime_only = opts.mode == PairTestMode::Wartime;
-    let total_plan = if wartime_only { 35 } else { 79 };
+    let total_plan = if wartime_only { 35 } else { 78 };
     let mut step = 0usize;
     let mut results = Vec::with_capacity(total_plan);
     let mut push_res = |r: ProtoProbeResult| {
@@ -5776,11 +5774,11 @@ mod tests {
         println!("{}", report.format_table());
         assert_eq!(
             report.results.len(),
-            79,
-            "full matrix must list exactly the 79 registered methods"
+            78,
+            "full matrix must list exactly the 78 registered methods"
         );
         // gost, every relay/FRP method and the IPv6 methods must be listed.
-        for must in ["gost", "tcp6", "udp6", "g6", "sarab-asym"] {
+        for must in ["gost", "tcp6", "udp6", "g6"] {
             assert!(
                 report.results.iter().any(|r| r.name == must),
                 "matrix must list {must}"

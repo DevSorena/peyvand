@@ -2,14 +2,23 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: ["release/v0.54.0"]
+
+concurrency:
+  group: publish-peyvand-v0.54.0
+  cancel-in-progress: false
+
+env:
+  TAG: v0.54.0
 
 # Minimal workflow-level permissions; write scopes are granted per-job only where required.
 permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build static ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -52,7 +61,7 @@ jobs:
           esac
           cd integrations/peyvand-gost
           CGO_ENABLED=0 GOOS=linux GOARCH=$GOARCH go build -trimpath \
-            -ldflags "-s -w -X main.version=${{ github.ref_name }}" \
+            -ldflags "-s -w -X main.version=$TAG" \
             -o "$GITHUB_WORKSPACE/peyvand-gost" ./cmd/peyvand-gost
           file "$GITHUB_WORKSPACE/peyvand-gost"
 
@@ -68,7 +77,7 @@ jobs:
         run: |
           B="target/${{ matrix.target }}/release/peyvand"
           file "$B" | grep -qi "statically linked\|static-pie" || { echo "binary is not static"; file "$B"; exit 1; }
-          "$B" version
+          test "$("$B" version)" = "peyvand ${TAG#v}"
           "$B" keygen | grep -q public
           "$B" transports --catalog > /tmp/peyvand-catalog
           grep -q "^tcp dialable$" /tmp/peyvand-catalog
@@ -97,6 +106,7 @@ jobs:
           mkdir -p "$STAGE/docs"
           cp docs/TIZPAR-YOOZ.md "$STAGE/docs/"
           cp tests/methods.py "$STAGE/peyvand-methods"
+
           cp scripts/peyvand-gost-install.sh "$STAGE/scripts/"
           cp install.sh "$STAGE/scripts/"
           cp scripts/server_verify.sh scripts/netns_veth_check.sh scripts/real_path_check.sh "$STAGE/scripts/"
@@ -114,6 +124,21 @@ jobs:
           (cd "$STAGE" && sha256sum -c --quiet RELEASE_MANIFEST.sha256)
           tar -czf "peyvand-${{ matrix.name }}.tar.gz" "$STAGE"
           sha256sum "peyvand-${{ matrix.name }}.tar.gz" > "peyvand-${{ matrix.name }}.tar.gz.sha256"
+
+      - name: Verify the packaged installer and method comparison
+        if: matrix.name == 'linux-amd64'
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          sha256sum -c peyvand-linux-amd64.tar.gz.sha256
+          target_dir="$RUNNER_TEMP/peyvand-test"
+          mkdir -p "$target_dir"
+          sudo env PREFIX="$target_dir" PEYVAND_WITH_HELPERS=0 PEYVAND_NO_MENU=1 PEYVAND_VERSION="$TAG" bash install.sh --mirror "file://$PWD"
+          test "$("$target_dir/peyvand" version)" = "peyvand ${TAG#v}"
+          test -x "$target_dir/peyvand-methods"
+          test -x "$target_dir/peyvand-tui"
+          sudo env PEYVAND_BINPATH="$target_dir/peyvand" "$target_dir/peyvand-manager" version
+          sudo env PEYVAND_BINPATH="$target_dir/peyvand" "$target_dir/peyvand-manager" catalog
+          sudo env PEYVAND_BINPATH="$target_dir/peyvand" "$target_dir/peyvand-manager" method-test
 
       - name: Attest build provenance (best-effort; Sigstore may be unavailable)
         uses: actions/attest-build-provenance@v2
@@ -133,22 +158,89 @@ jobs:
             peyvand-gost-${{ matrix.name }}.tar.gz.sha256
 
   publish:
-    needs: build
+    needs: [checks, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-linux-*
           path: dist
           merge-multiple: true
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          prerelease: ${{ contains(github.ref_name, '-rc') || contains(github.ref_name, '-beta') }}
-          generate_release_notes: true
-          make_latest: true
-          files: |
-            dist/*.tar.gz
-            dist/*.sha256
+      - name: Check both architectures and publish the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for arch in amd64 arm64; do
+            for pkg in peyvand peyvand-gost; do
+              sha256sum -c "$pkg-linux-$arch.tar.gz.sha256"
+            done
+          done
+          test "$(find . -maxdepth 1 -type f | wc -l)" = 8
+          cat >"$RUNNER_TEMP/notes.md" <<'NOTES'
+          ## پیوند ۰٫۵۴ | یوز و تیزپر
+
+          - **YOOZ** هنگام شروع نشست UDP، زمان پاسخ و نوسان مسیرهای مستقیم و معکوس یک جفت سرور را مقایسه می‌کند.
+          - **TIZPAR** هنگام دانلود سنگین، به درخواست‌های کوتاه TCP زودتر نوبت می‌دهد. برای جداسازی پورت دانلود از `lane=bulk` استفاده کنید.
+          - با گزینهٔ **۱۴** منیجر دو سمت را تنظیم کنید، وضعیت واقعی لینک‌ها را ببینید و به حالت قبل برگردید. گزینهٔ **۴** فهرست متدها را از خود برنامه می‌خواند.
+          - برای مقایسهٔ محلی بدون تغییر سرویس، `sudo peyvand-manager method-test` را اجرا کنید. عملکرد مسیر واقعی به شبکه بستگی دارد.
+
+          **نصب یا به‌روزرسانی روی هر دو سرور**
+
+          ```bash
+          bash <(curl -fsSL https://raw.githubusercontent.com/DevSorena/peyvand/main/install.sh)
+          ```
+
+          تنظیمات پیش‌فرض روی `classic` می‌ماند. برای ارتقای سرویس فعال از گزینهٔ **۱۱** و سپس **۸** استفاده کنید. ری‌استارت ممکن است ارتباط‌های فعال را قطع کند.
+
+          [راهنمای فارسی](https://github.com/DevSorena/peyvand/blob/v0.54.0/docs/TIZPAR-YOOZ.md) · [تغییرات از ۰٫۵۲](https://github.com/DevSorena/peyvand/blob/v0.54.0/CHANGELOG.md)
+          NOTES
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Peyvand $TAG · YOOZ & TIZPAR" --notes-file "$RUNNER_TEMP/notes.md" ./*.tar.gz ./*.sha256
+
+  verify-latest:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check latest release, public archives and default installation
+        run: |
+          set -euo pipefail
+          for i in {1..12}; do
+            if curl -fsSL "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" -o "$RUNNER_TEMP/metadata.json" &&
+               jq -e --arg t "$TAG" '.tag_name==$t and .draft==false and .prerelease==false and (.assets | length)==8' "$RUNNER_TEMP/metadata.json"; then
+              break
+            fi
+            sleep 10
+          done
+          jq -er --arg t "$TAG" 'select(.tag_name==$t and .draft==false and .prerelease==false and (.assets | length)==8) | .html_url, .assets[].name' "$RUNNER_TEMP/metadata.json"
+          mkdir "$RUNNER_TEMP/public"
+          (
+            cd "$RUNNER_TEMP/public"
+            for arch in amd64 arm64; do
+              name="peyvand-linux-$arch.tar.gz"
+              url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/$name"
+              curl -fLsS --retry 4 "$url" -o "$name"
+              curl -fLsS --retry 4 "$url.sha256" -o "$name.sha256"
+              sha256sum -c "$name.sha256"
+              tar -xzf "$name"
+              cd "peyvand-linux-$arch"
+              sha256sum -c --quiet RELEASE_MANIFEST.sha256
+              test -x peyvand-methods
+              grep -Fx 'VERSION_MGR="0.54.0"' peyvand-manager
+              cd ..
+            done
+          )
+          prefix="$RUNNER_TEMP/fresh"
+          mkdir -p "$prefix"
+          curl -fsSL --retry 4 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh" -o "$RUNNER_TEMP/installer.sh"
+          cmp install.sh "$RUNNER_TEMP/installer.sh"
+          sudo env PREFIX="$prefix" PEYVAND_NO_MENU=1 PEYVAND_WITH_HELPERS=0 bash "$RUNNER_TEMP/installer.sh"
+          cmp "$prefix/peyvand" "$RUNNER_TEMP/public/peyvand-linux-amd64/peyvand"
+          test "$("$prefix/peyvand" version)" = "peyvand ${TAG#v}"
+          sudo env PEYVAND_BINPATH="$prefix/peyvand" "$prefix/peyvand-manager" version
+          sudo env PEYVAND_BINPATH="$prefix/peyvand" "$prefix/peyvand-manager" method-test

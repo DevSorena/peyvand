@@ -13,7 +13,8 @@
 //!   * Port ranges are capped at MAX_PORTS_PER_RANGE (64) to prevent accidental FD exhaustion.
 //!   * Exit still enforces its own anti-SSRF destination policy (`is_prohibited_destination`).
 
-use crate::link::{Link, CHUNK};
+use crate::link::{Link, LinkReader, LinkWriter, CHUNK};
+use crate::mux::{ForwardWriter, MuxStream, ResumableMuxStream, MUX_MAX_PAYLOAD};
 use crate::recovery::AdaptiveRuntime;
 use crate::stats;
 use crate::util::{addr_len, encode_sockaddr, now_unix};
@@ -621,6 +622,81 @@ pub async fn pipe_forwarded_tcp_adaptive(
     user: UserSessionGuard,
     adaptive: Option<Arc<AdaptiveRuntime>>,
 ) -> Result<()> {
+    pipe_forwarded_path(TcpPath::Direct(link), tcp, fwd, user, adaptive).await
+}
+
+pub(crate) enum TcpPath {
+    Direct(Link),
+    Plain(MuxStream),
+    Resume(ResumableMuxStream),
+}
+
+enum ReadEnd {
+    Direct(LinkReader),
+    Plain(MuxStream),
+    Resume(ResumableMuxStream),
+}
+
+enum WriteEnd {
+    Direct(LinkWriter),
+    Shared(ForwardWriter),
+}
+
+impl TcpPath {
+    fn split(self) -> (ReadEnd, WriteEnd, usize) {
+        match self {
+            Self::Direct(l) => {
+                let (r, w) = l.split();
+                (ReadEnd::Direct(r), WriteEnd::Direct(w), CHUNK)
+            }
+            Self::Plain(st) => {
+                let w = st.forward_writer();
+                (ReadEnd::Plain(st), WriteEnd::Shared(w), MUX_MAX_PAYLOAD)
+            }
+            Self::Resume(st) => {
+                let w = ForwardWriter::Resume(st.owner.clone());
+                (
+                    ReadEnd::Resume(st),
+                    WriteEnd::Shared(w),
+                    MUX_MAX_PAYLOAD - 64,
+                )
+            }
+        }
+    }
+}
+
+impl ReadEnd {
+    async fn recv_into(&mut self, buf: &mut Vec<u8>) -> Result<usize> {
+        *buf = match self {
+            Self::Direct(reader) => return reader.recv_into(buf).await,
+            Self::Plain(st) => st.recv_chunk().await?.unwrap_or_default(),
+            Self::Resume(st) => st
+                .recv_chunk()
+                .await
+                .context("resumable forward closed before FIN")?,
+        };
+        Ok(buf.len())
+    }
+}
+
+impl WriteEnd {
+    async fn send(&mut self, data: &[u8]) -> Result<()> {
+        match self {
+            Self::Direct(w) => w.send(data).await,
+            Self::Shared(w) => w.send(data).await,
+        }
+    }
+}
+
+// One accounting and policy path for dedicated, plain and resumable TCP.
+// Keep quota, token bucket, user counters and optional PROXY preamble intact.
+pub(crate) async fn pipe_forwarded_path(
+    path: TcpPath,
+    tcp: TcpStream,
+    fwd: Arc<ForwardState>,
+    user: UserSessionGuard,
+    adaptive: Option<Arc<AdaptiveRuntime>>,
+) -> Result<()> {
     stats::STREAMS_TOTAL.fetch_add(1, Relaxed);
     stats::STREAMS_ACTIVE.fetch_add(1, Relaxed);
     let peer_sa = tcp
@@ -630,7 +706,7 @@ pub async fn pipe_forwarded_tcp_adaptive(
         .local_addr()
         .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], fwd.spec.listen_start)));
     let r = pipe_forwarded_inner(
-        link,
+        path,
         tcp,
         peer_sa,
         local_sa,
@@ -644,7 +720,7 @@ pub async fn pipe_forwarded_tcp_adaptive(
 }
 
 async fn pipe_forwarded_inner(
-    link: Link,
+    path: TcpPath,
     tcp: TcpStream,
     peer_sa: SocketAddr,
     local_sa: SocketAddr,
@@ -653,7 +729,7 @@ async fn pipe_forwarded_inner(
     adaptive: Option<&AdaptiveRuntime>,
 ) -> Result<()> {
     let (mut tr, mut tw) = tcp.into_split();
-    let (mut lr, mut lw) = link.split();
+    let (mut lr, mut lw, max_chunk) = path.split();
     let rate_bps = fwd.spec.rate_bps;
     let send_proxy_v2 = fwd.spec.proxy_v2;
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -667,7 +743,7 @@ async fn pipe_forwarded_inner(
             let hdr = encode_proxy_v2_header(peer_sa, local_sa, ForwardProto::Tcp);
             lw.send(&hdr).await?;
         }
-        let mut buf = vec![0u8; CHUNK];
+        let mut buf = vec![0u8; max_chunk];
         let mut pacer = crate::util::Pacer::new();
         loop {
             if fwd.quota_reached() || !fwd.enabled.load(Relaxed) {
@@ -676,8 +752,8 @@ async fn pipe_forwarded_inner(
                 return Ok::<(), anyhow::Error>(());
             }
             let lim = adaptive
-                .map(|a| a.current_chunk_size().min(CHUNK))
-                .unwrap_or(CHUNK);
+                .map(|a| a.current_chunk_size().min(max_chunk))
+                .unwrap_or(max_chunk);
             let n = tokio::select! {
                 r = stop_rx_up.wait_for(|&v| v) => {
                     drop(r);
@@ -711,8 +787,9 @@ async fn pipe_forwarded_inner(
     let stop_tx_dn = stop_tx;
     let mut stop_rx_dn = stop_rx;
     let bucket_dn = shared_bucket;
-    let down = async move {
-        let mut plain = vec![0u8; CHUNK + 16];
+    // Borrow the owner, so a remote half-close cannot drop it during an upload.
+    let down = async {
+        let mut plain = Vec::new();
         loop {
             if fwd.quota_reached() || !fwd.enabled.load(Relaxed) {
                 let _ = tw.shutdown().await;
@@ -746,8 +823,13 @@ async fn pipe_forwarded_inner(
         }
     };
 
-    tokio::try_join!(up, down)?;
-    Ok(())
+    let result = tokio::try_join!(up, down);
+    if result.is_err() {
+        if let ReadEnd::Plain(st) = &lr {
+            st.abort_forward();
+        }
+    }
+    result.map(|_| ())
 }
 
 /// Real L4 UDP forward session relay for a single client peer over a `[2]` UDP Link.

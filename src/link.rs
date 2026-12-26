@@ -33,6 +33,7 @@ pub const PROLOGUE_BRIDGE: &[u8] = b"peyvand/bridge/1";
 /// Aligned plaintext chunk: `2 + CHUNK + 16 = 14354` bytes fits in 1 Camo record (15360) and 1 Bound frame (16384).
 pub const CHUNK: usize = 14 * 1024;
 const TAG: usize = 16;
+pub(crate) const FRAME_OVERHEAD: usize = 2 + TAG;
 /// Max time to wait for the *next* frame on an established link before treating it as dead.
 /// A path that silently drops large chunks (PMTU blackhole/DPI) must not hang a carrier forever.
 const LINK_IDLE_READ_TIMEOUT: Duration = Duration::from_secs(25);
@@ -188,6 +189,7 @@ pub struct Link {
     wr: LinkWriter,
     created: Instant,
     last_checked: Instant,
+    pub(crate) timing: Option<crate::yooz::Timing>,
     peer_pub: Option<Vec<u8>>,
     /// Exit address this link was dialed to (Entry direct mode), so pooled
     /// links / mux carriers can be steered off a quarantined Exit.
@@ -195,22 +197,40 @@ pub struct Link {
 }
 
 impl LinkWriter {
-    pub async fn send(&mut self, data: &[u8]) -> Result<()> {
-        let max_ct = data.len() + TAG;
-        if max_ct > MAX_LINK_FRAME {
+    // All paths use the same record framing and nonce sequence. The caller
+    // discards this writer on any encoding, timeout or transport error.
+    fn encode_at(&mut self, offset: usize, data: &[u8]) -> Result<usize> {
+        if data.len() > MAX_LINK_FRAME - TAG {
             bail!("plaintext chunk too large for Noise frame");
         }
-        if self.wire_buf.len() < 2 + max_ct {
-            self.wire_buf.resize(2 + max_ct, 0);
+        let end = offset + FRAME_OVERHEAD + data.len();
+        if self.wire_buf.len() < end {
+            self.wire_buf.resize(end, 0);
         }
         let n = self
             .ts
-            .write_message(self.n, data, &mut self.wire_buf[2..])?;
+            .write_message(self.n, data, &mut self.wire_buf[offset + 2..end])?;
         self.n = self.n.checked_add(1).context("Noise nonce overflow")?;
-        let len_be = (n as u16).to_be_bytes();
-        self.wire_buf[0] = len_be[0];
-        self.wire_buf[1] = len_be[1];
-        self.s.write_all(&self.wire_buf[..2 + n]).await?;
+        self.wire_buf[offset..offset + 2].copy_from_slice(&(n as u16).to_be_bytes());
+        Ok(offset + 2 + n)
+    }
+
+    pub async fn send(&mut self, data: &[u8]) -> Result<()> {
+        let n = self.encode_at(0, data)?;
+        self.s.write_all(&self.wire_buf[..n]).await?;
+        Ok(())
+    }
+
+    /// Coalesce writes only. Each frame remains an independent Noise message.
+    pub(crate) async fn send_batch(&mut self, batch: &[Vec<u8>]) -> Result<()> {
+        let mut end = 0;
+        for data in batch {
+            if data.len() > CHUNK.saturating_sub(end + FRAME_OVERHEAD) {
+                bail!("mux batch exceeds wire budget");
+            }
+            end = self.encode_at(end, data)?;
+        }
+        self.s.write_all(&self.wire_buf[..end]).await?;
         Ok(())
     }
 }
@@ -277,6 +297,7 @@ impl Link {
             },
             created: now,
             last_checked: now,
+            timing: None,
             peer_pub,
             addr: None,
         }
@@ -325,6 +346,7 @@ impl Link {
     /// Application-level keepalive probe (`[0]` -> `[0]`) for pooled idle links.
     /// Catches silently dropped NAT/DPI connections before handing them to a client.
     pub async fn ping(&mut self, wait: Duration) -> bool {
+        let start = Instant::now();
         let ok = match timeout(wait, async {
             self.wr.send(&[0]).await?;
             let resp = self.rd.recv().await?;
@@ -337,6 +359,9 @@ impl Link {
         };
         if ok {
             self.last_checked = Instant::now();
+            if let Some(timing) = &mut self.timing {
+                timing.observe(start.elapsed());
+            }
         }
         ok
     }

@@ -265,7 +265,7 @@ fn usage() {
                   (multi-Exit pool: repeat --exit-pub once per --exit in the same order,
                    or pin a key per exit with --exit HOST:PORT;pk=HEX)
                   [--listen-exit ADDR] [--tun peyvand0]
-                  [--mux-carriers N] [--no-mux] [--no-session-resume] [--pool-max N] [--no-adapt] [--adapt-state FILE|off]
+                  [--method classic|tizpar|yooz] [--mux-carriers N] [--no-mux] [--no-session-resume] [--pool-max N] [--no-adapt] [--adapt-state FILE|off]
                   [--bridge-listen ADDR --allow-bridge BRIDGE_PUB [--allow-bridge ...] [--require-channel-binding]]
                   [--exit HOST:PORT|auto://|sbsx://|udp://|ktunnel://|ws://|wss://|ssh://|spoof://...[;w=N;p=N;max=N;pk=HEX;standby;drain] [--exit ...]]
                   [--pool-mode failover|balance|sticky|latency|least] [--failback auto|manual]
@@ -348,6 +348,10 @@ async fn main() -> Result<()> {
         return Ok(());
     };
     if wants_help(&argv[1..]) {
+        if cmd == "entry" {
+            usage();
+            return Ok(());
+        }
         if let Some(help) = subcommand_help(&cmd) {
             println!("{help}");
             return Ok(());
@@ -3292,6 +3296,10 @@ action:     {}",
                 control: a.get("control"),
                 require_channel_binding: a.flag("require-channel-binding"),
                 mux: !a.flag("no-mux"),
+                method: peyvand::tizpar::TunnelMethod::parse(
+                    a.get("method").as_deref().unwrap_or("classic"),
+                )
+                .map_err(anyhow::Error::msg)?,
                 mux_carriers: a.num("mux-carriers", 4),
                 session_resume: !a.flag("no-session-resume"),
                 forwards: parsed_forwards,

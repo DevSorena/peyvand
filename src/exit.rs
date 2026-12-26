@@ -1121,11 +1121,12 @@ async fn handle_stream(
                 } else {
                     Vec::new()
                 };
-                return mux::serve_exit_with_registry(
+                return mux::serve_exit_method(
                     lk,
                     cfg.allow_private,
                     session_reg.clone(),
                     exit_pub,
+                    crate::tizpar::TunnelMethod::from_request(&req),
                 )
                 .await;
             }

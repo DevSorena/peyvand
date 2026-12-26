@@ -266,6 +266,7 @@ fn usage() {
                    or pin a key per exit with --exit HOST:PORT;pk=HEX)
                   [--listen-exit ADDR] [--tun peyvand0]
                   [--method classic|tizpar|yooz] [--mux-carriers N] [--no-mux] [--no-session-resume] [--pool-max N] [--no-adapt] [--adapt-state FILE|off]
+                  (tizpar schedules TCP, yooz adds UDP path selection with one --exit and --listen-exit)
                   [--bridge-listen ADDR --allow-bridge BRIDGE_PUB [--allow-bridge ...] [--require-channel-binding]]
                   [--exit HOST:PORT|auto://|sbsx://|udp://|ktunnel://|ws://|wss://|ssh://|spoof://...[;w=N;p=N;max=N;pk=HEX;standby;drain] [--exit ...]]
                   [--pool-mode failover|balance|sticky|latency|least] [--failback auto|manual]

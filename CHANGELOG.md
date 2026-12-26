@@ -1,5 +1,13 @@
 ## Unreleased
 
+- **TIZPAR** adds opt-in per-stream FIFO scheduling, bounded write coalescing
+  and multiplexed userspace TCP forwards with the existing accounting path.
+- **YOOZ** adds hybrid UDP setup for a single authenticated direct/reverse pair.
+  Existing UDP sessions stay on one link. A second setup attempt carries no game data.
+- The UDP relay now looks up validated addresses by their wire prefix. The reverse
+  link gauge follows the reader lifetime. Existing configurations default to classic.
+- [Manager, CLI, metrics, loopback A/B and rollback](docs/TIZPAR-YOOZ.md).
+
 - **SARAB-ASYM separate mode (implemented, live test pending):** asymmetric
   spoofed-downlink carrier `sarab-asym://EXIT:PORT?spoof=IRAN_IP[&down=IP:PORT]`
   — requests/ACK/control via the Iran Entry, bulk download Exit -> receiver

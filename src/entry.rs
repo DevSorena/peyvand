@@ -193,6 +193,15 @@ struct LinkPool {
     dialing: std::sync::atomic::AtomicUsize,
 }
 
+// Tied to the LinkReader even after split. A disconnect, cancelled open or
+// losing UDP race must also decrement the live reverse-connection gauge.
+struct ReverseGuard;
+impl Drop for ReverseGuard {
+    fn drop(&mut self) {
+        stats::REVERSE_EXITS_CONNECTED.fetch_sub(1, Relaxed);
+    }
+}
+
 /// RAII dial reservation: released when the dialer finishes (link pushed,
 /// dial failed, or future cancelled).
 struct DialReservation {
@@ -242,7 +251,14 @@ impl LinkPool {
             // In YOOZ one reverse slot is independent of the direct target.
             let ready = if self.hybrid {
                 let q = self.q.lock().unwrap_or_else(|e| e.into_inner());
-                q.len() - usize::from(q.iter().any(|l| l.addr().is_none()))
+                let used = q.len() - usize::from(q.iter().any(|l| l.addr().is_none()));
+                if q.iter().any(|l| l.addr().is_some()) {
+                    used
+                } else {
+                    // Reverse workers may fill the target before the first
+                    // outbound handshake. Always leave one direct reservation.
+                    used.min(target.saturating_sub(1))
+                }
             } else {
                 self.ready_len()
             };
@@ -376,7 +392,9 @@ impl LinkPool {
         if self.hybrid {
             // Keep one of each direction through adaptive idle when available.
             let mut seen = [false; 2];
-            let mut extra = keep.saturating_sub(2);
+            let sides = usize::from(q.iter().any(|l| l.addr().is_some()))
+                + usize::from(q.iter().any(|l| l.addr().is_none()));
+            let mut extra = keep.saturating_sub(sides);
             q.retain(|l| {
                 let side = usize::from(l.addr().is_some());
                 if !seen[side] {
@@ -999,10 +1017,7 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                         lk.timing = Some(crate::yooz::Timing::new(started.elapsed()));
                                     }
                                     stats::REVERSE_EXITS_CONNECTED.fetch_add(1, Relaxed);
-                                    let pushed = pool_c.push_wait(lk, &ctl_c).await;
-                                    if !pushed {
-                                        stats::REVERSE_EXITS_CONNECTED.fetch_sub(1, Relaxed);
-                                    }
+                                    pool_c.push_wait(lk.with_guard(ReverseGuard), &ctl_c).await;
                                 }
                                 _ => {
                                     stats::LINK_FAIL.fetch_add(1, Relaxed);
@@ -2271,6 +2286,27 @@ mod tests {
         assert!(pool.try_push(first).is_ok());
         assert!(pool.try_pop().unwrap().addr().is_some());
         assert_eq!(pool.ready_len(), 1);
+    }
+
+    #[tokio::test]
+    async fn yooz_reverse_workers_cannot_crowd_out_direct_recovery() {
+        let pool = LinkPool::with_hybrid(4, true);
+        for _ in 0..4 {
+            let (lk, _far) = game_pair(false, 10).await;
+            assert!(pool.try_push(lk).is_ok());
+        }
+        let reservation = pool.try_reserve_dial(2);
+        assert!(reservation.is_some());
+        assert!(pool.try_reserve_dial(2).is_none());
+        let (direct, _far) = game_pair(true, 4).await;
+        assert!(pool.try_push(direct).is_ok());
+        drop(reservation);
+        assert_eq!(pool.drain_excess(1), 3);
+        assert!(pool
+            .try_game_link(None, Duration::from_secs(30))
+            .unwrap()
+            .addr()
+            .is_some());
     }
 
     #[tokio::test]

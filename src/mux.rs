@@ -1869,8 +1869,7 @@ mod tests {
         let fast = burst(TunnelMethod::Tizpar).await;
         eprintln!("(writes, frames before first short) classic={classic:?} tizpar={fast:?}");
         assert_eq!(classic, (80, 64));
-        assert_eq!(fast.1, 0);
-        assert!(fast.0 < classic.0 / 2);
+        assert_eq!(fast, (23, 0));
     }
 
     #[tokio::test]

@@ -175,6 +175,43 @@ pub async fn exit_relay(link: Link, sock: UdpSocket, allow_private: bool) -> Res
     exit_relay_dual(link, sock, None, allow_private).await
 }
 
+// Use the original length-delimited SOCKS address (including ATYP and port)
+// as a borrowed key. Repeated game packets avoid formatting an IP as a String
+// or allocating a domain name. Only validated destinations enter the cache.
+struct Targets {
+    validated: HashMap<Vec<u8>, (SocketAddr, Instant)>,
+    allow_private: bool,
+}
+
+impl Targets {
+    fn new(allow_private: bool) -> Self {
+        Self {
+            validated: HashMap::new(),
+            allow_private,
+        }
+    }
+    async fn lookup(&mut self, frame: &[u8], now: Instant) -> Option<(SocketAddr, usize)> {
+        let n = addr_len(frame)?;
+        let key = frame.get(..n)?;
+        if let Some((addr, ts)) = self.validated.get(key) {
+            if now.saturating_duration_since(*ts) < DNS_CACHE_TTL {
+                return Some((*addr, n));
+            }
+        }
+        let (host, port, _) = parse_addr(key).ok()?;
+        let sa = resolve_udp_target(&host, port, self.allow_private).await?;
+        if self.validated.len() >= 256 {
+            self.validated
+                .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < DNS_CACHE_TTL);
+            if self.validated.len() >= 256 {
+                self.validated.clear();
+            }
+        }
+        self.validated.insert(key.to_vec(), (sa, now));
+        Some((sa, n))
+    }
+}
+
 pub async fn exit_relay_dual(
     link: Link,
     sock_v4: UdpSocket,
@@ -190,7 +227,7 @@ pub async fn exit_relay_dual(
     let up = {
         let (sock_v4, sock_v6, act) = (sock_v4.clone(), sock_v6.clone(), act.clone());
         async move {
-            let mut cache: HashMap<(String, u16), (SocketAddr, Instant)> = HashMap::new();
+            let mut cache = Targets::new(allow_private);
             let mut plain = vec![0u8; CHUNK + 64];
             loop {
                 let mlen = lr.recv_into(&mut plain).await?;
@@ -198,33 +235,8 @@ pub async fn exit_relay_dual(
                     return Ok::<(), anyhow::Error>(());
                 }
                 let m = &plain[..mlen];
-                let Ok((host, port, n)) = parse_addr(m) else {
+                let Some((sa, n)) = cache.lookup(m, Instant::now()).await else {
                     continue;
-                };
-                let key = (host, port);
-                let now = Instant::now();
-                let cached = cache
-                    .get(&key)
-                    .filter(|(_, ts)| now.saturating_duration_since(*ts) < DNS_CACHE_TTL)
-                    .map(|(sa, _)| *sa);
-                let sa = match cached {
-                    Some(sa) => sa,
-                    None => {
-                        let Some(sa) = resolve_udp_target(&key.0, key.1, allow_private).await
-                        else {
-                            continue;
-                        };
-                        if cache.len() >= 256 {
-                            cache.retain(|_, (_, ts)| {
-                                now.saturating_duration_since(*ts) < DNS_CACHE_TTL
-                            });
-                            if cache.len() >= 256 {
-                                cache.clear();
-                            }
-                        }
-                        cache.insert(key.clone(), (sa, now));
-                        sa
-                    }
                 };
                 if !allow_private && is_private(sa.ip()) {
                     continue;
@@ -285,6 +297,28 @@ pub async fn exit_relay_dual(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn udp_borrowed_keys_skip_payload_but_distinguish_port_and_expire() {
+        let mut cache = Targets::new(true);
+        let now = Instant::now();
+        let mut frame = vec![1, 127, 0, 0, 1, 1, 2, 90, 91];
+        let (a, n) = cache.lookup(&frame, now).await.unwrap();
+        assert_eq!((a.port(), n), (258, 7));
+        frame[8] = 92;
+        assert_eq!(cache.lookup(&frame, now).await, Some((a, n)));
+        assert_eq!(cache.validated.len(), 1);
+        frame[6] = 3;
+        assert_eq!(cache.lookup(&frame, now).await.unwrap().0.port(), 259);
+        assert_eq!(cache.validated.len(), 2);
+        assert!(cache.lookup(&frame[..6], now).await.is_none());
+        let later = now + DNS_CACHE_TTL;
+        assert_eq!(cache.lookup(&frame, later).await.unwrap().0.port(), 259);
+        assert_eq!(cache.validated.get(&frame[..7]).unwrap().1, later);
+        let mut restricted = Targets::new(false);
+        assert!(restricted.lookup(&frame, now).await.is_none());
+        assert!(restricted.validated.is_empty());
+    }
 
     #[tokio::test]
     async fn neg_udp_ssrf_targets_blocked() {

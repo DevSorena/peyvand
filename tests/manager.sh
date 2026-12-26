@@ -60,6 +60,28 @@ t "unit runtime preserve" grep -q '^RuntimeDirectoryPreserve=yes' "$U"
 [ "$(stat -c %a "$U")" = 644 ] && ok || bad "unit mode 644"
 [ "$(stat -c %a "$(envf entry)")" = 600 ] && ok || bad "env mode 600"
 
+# Optional scheduling modes must not change existing units.
+tn "classic emits no method flag" grep -q -- '--method' "$U"
+conf_set entry TUNNEL_METHOD tizpar
+t "tizpar unit" write_unit entry
+t "tizpar argument" grep -q -- '--method tizpar' "$U"
+conf_set entry MUX off
+tn "tizpar requires mux" write_unit entry
+conf_unset entry MUX
+conf_set entry TUNNEL_METHOD yooz
+tn "yooz requires reverse listener" write_unit entry
+conf_set entry LISTEN_EXIT 127.0.0.1:7451
+t "yooz unit" write_unit entry
+t "yooz argument" grep -q -- '--method yooz' "$U"
+tn "yooz one peer" validate_method yooz on a:3 "a:1,b:2" direct
+tn "yooz no bridge" validate_method yooz on a:3 a:1 bridge
+conf_set entry TUNNEL_METHOD "bad --extra"
+tn "reject invalid method" write_unit entry
+conf_unset entry TUNNEL_METHOD
+conf_unset entry LISTEN_EXIT
+t "restore classic" write_unit entry
+tn "classic rollback removes method" grep -q -- '--method' "$U"
+
 # backup / restore safety
 backup_conf quiet; B="$(ls "$T"/bk/peyvand-conf-*.tar.gz | head -1)"
 t  "backup created"       test -f "$B"

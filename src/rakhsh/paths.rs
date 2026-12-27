@@ -9,6 +9,7 @@ struct Health {
     rtt: u64,
     variation: u64,
     lost_pm: u64,
+    protect_windows: u8,
     baseline: (u64, u64),
     cwnd: u64,
 }
@@ -27,6 +28,12 @@ impl Health {
             let drops = lost.saturating_sub(self.baseline.1);
             let pm = (drops.saturating_mul(1000) / n).min(1000);
             self.lost_pm = (self.lost_pm * 3 + pm) / 4;
+            // Avoid oscillating on/off within a burst of sparse loss.
+            self.protect_windows = if (7..=100).contains(&self.lost_pm) {
+                5
+            } else {
+                self.protect_windows.saturating_sub(1)
+            };
             self.baseline = (sent, lost);
         }
     }
@@ -46,7 +53,7 @@ impl Health {
         match fec {
             Fec::Off => false,
             Fec::On => true,
-            Fec::Auto => (7..=100).contains(&self.lost_pm),
+            Fec::Auto => self.protect_windows > 0 && self.lost_pm <= 100,
         }
     }
 
@@ -70,11 +77,17 @@ pub(super) struct Path {
     ping: u64,
     health: Health,
     stalled: bool,
+    streams: u64,
+    bulk: bool,
 }
 
 impl Path {
     fn sample(&mut self) {
-        let s = self.conn.stats().path;
+        let stats = self.conn.stats();
+        let streams = stats.frame_rx.stream.saturating_add(stats.frame_tx.stream);
+        self.bulk = streams.saturating_sub(self.streams) >= 32;
+        self.streams = streams;
+        let s = stats.path;
         self.health
             .sample(s.rtt, s.sent_packets, s.lost_packets, s.cwnd);
     }
@@ -106,6 +119,8 @@ impl Paths {
             ping: 0,
             health: Health::default(),
             stalled: false,
+            streams: 0,
+            bulk: false,
         };
         p.sample();
         if let Some(old) = self.slots[slot].replace(p) {
@@ -126,6 +141,22 @@ impl Paths {
             }
         }
         Some(primary)
+    }
+
+    // Keep downloads off the game connection when a usable second
+    // direction exists. The backup still takes UDP after a failure.
+    pub fn tcp(&self, n: u64, profile: Profile) -> Option<&Path> {
+        let best = self.selector.active?;
+        let primary = self.slots[best].as_ref()?;
+        if profile == Profile::Gaming {
+            if let Some(other) = &self.slots[1 - best] {
+                let budget = primary.health.cost(profile) * 2 + 50_000;
+                if !other.stalled && other.health.cost(profile) <= budget {
+                    return Some(other);
+                }
+            }
+        }
+        self.get(n, profile)
     }
 
     /// Ignore late events from removed or replaced connections. Only a
@@ -173,7 +204,8 @@ impl Paths {
             let mut ping = [0; 9];
             ping[1..].copy_from_slice(&p.ping.to_be_bytes());
             let _ = p.conn.send_datagram(Bytes::copy_from_slice(&ping));
-            let cost = p.health.cost(profile);
+            let busy = profile == Profile::Gaming && p.bulk;
+            let cost = p.health.cost(profile) + if busy { 50_000 } else { 0 };
             costs.push((slot, cost));
             if report {
                 eprintln!(
@@ -212,7 +244,7 @@ mod tests {
         assert!(!h.protect(Fec::Auto));
         h.sample(Duration::from_millis(41), 1_000_100, 8, 120_000);
         assert!(h.protect(Fec::Auto));
-        for i in 2..=10 {
+        for i in 2..=15 {
             h.sample(Duration::from_millis(42), 1_000_000 + i * 100, 8, 120_000);
         }
         assert!(!h.protect(Fec::Auto));

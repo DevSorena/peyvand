@@ -333,7 +333,7 @@ impl Router {
     }
 
     fn tcp(&self, stream: TcpStream, n: u64) {
-        let Some(p) = self.paths.get(n, self.net.cfg.profile) else {
+        let Some(p) = self.paths.tcp(n, self.net.cfg.profile) else {
             return;
         };
         let Ok(permit) = self.net.streams.clone().try_acquire_owned() else {

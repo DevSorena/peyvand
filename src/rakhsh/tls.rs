@@ -59,6 +59,7 @@ pub(super) fn endpoint(cfg: &Config) -> Result<(Endpoint, CertificateDer<'static
     transport.max_concurrent_uni_streams(0u32.into());
     transport.max_concurrent_bidi_streams(256u32.into());
     transport.max_idle_timeout(Some(Duration::from_secs(10).try_into()?));
+    transport.keep_alive_interval(Some(Duration::from_secs(3)));
     transport.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
     transport.datagram_send_buffer_size(match cfg.profile {
         Profile::Gaming => 32 * 1024,
@@ -69,7 +70,7 @@ pub(super) fn endpoint(cfg: &Config) -> Result<(Endpoint, CertificateDer<'static
     // The locked Quinn build uses its rustls-ring provider on both sides.
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut ep = if let Some(addr) = cfg.listen {
+    let (bind, server) = if let Some(addr) = cfg.listen {
         let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
             Arc::new(roots.clone()),
             provider.clone(),
@@ -82,10 +83,19 @@ pub(super) fn endpoint(cfg: &Config) -> Result<(Endpoint, CertificateDer<'static
         tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut server = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
         server.transport_config(transport.clone());
-        Endpoint::server(server, addr)?
+        (addr, Some(server))
     } else {
-        Endpoint::client(super::wildcard(cfg.connect.context("missing --connect")?))?
+        let remote = cfg.connect.context("missing --connect")?;
+        (super::wildcard(remote), None)
     };
+    // Bound burst absorption to this socket. Kernel limits still apply.
+    let socket = std::net::UdpSocket::bind(bind)?;
+    socket.set_nonblocking(true)?;
+    let sock = socket2::SockRef::from(&socket);
+    let _ = sock.set_recv_buffer_size(4 * 1024 * 1024);
+    let _ = sock.set_send_buffer_size(1024 * 1024);
+    let runtime = Arc::new(quinn::TokioRuntime);
+    let mut ep = Endpoint::new(Default::default(), server, socket, runtime)?;
     let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_root_certificates(roots)

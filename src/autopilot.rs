@@ -3067,6 +3067,10 @@ pub async fn run<F, Fut>(
                 );
                 if let Some(addr) = target {
                     exits.set_preferred(Some(addr));
+                } else if let Some(addr) = exits.preferred() {
+                    if cycle_addrs.contains(&addr) && !ranked_addrs.contains(&addr) {
+                        exits.set_preferred(None);
+                    }
                 }
                 let detail = format!(
                     "سنجش: {}/{} مسیر پاسخ دادند | رتبه کریرها: {}\n{}\n{}",

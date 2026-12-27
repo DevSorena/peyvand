@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import pathlib
+import select
 import socket
 import socketserver
 import statistics
@@ -48,6 +49,8 @@ class Switch:
 
     def __init__(self, a, b, enabled):
         self.s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+        self.s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
         self.s.bind((HOST, 0))
         self.s.settimeout(.2)
         self.ends = {a: b, b: a}
@@ -121,7 +124,7 @@ def udp_client(stack, port):
 
 def wait_echo(s, tag, limit=12):
     start = time.monotonic()
-    s.settimeout(.12)
+    s.settimeout(.025)
     i = 0
     while time.monotonic() - start < limit:
         i += 1
@@ -141,6 +144,31 @@ def exchange(s, data):
     s.send(data)
     require(s.recv(65536) == data, "corrupted or duplicated UDP")
     return 1000 * (time.monotonic() - start)
+
+
+def game_stream(sock, transfer_task):
+    # A game sends ticks independently of the preceding echo. Allow reordered
+    # repairs, but require all 120 distinct payloads with no extra responses.
+    sent, seen, samples = {}, set(), []
+    overlapping = 0
+    start = time.monotonic()
+    deadline = start + 5
+    while len(seen) < 120 and time.monotonic() < deadline:
+        now = time.monotonic()
+        if len(sent) < 120 and now >= start + len(sent) * .002:
+            payload = len(sent).to_bytes(4, "big") + bytes(92)
+            overlapping += int(not transfer_task.done())
+            sent[payload] = time.monotonic()
+            sock.send(payload)
+        due = start + len(sent) * .002 if len(sent) < 120 else deadline
+        if select.select([sock], [], [], max(0, due - time.monotonic()))[0]:
+            payload = sock.recv(65536)
+            require(payload in sent and payload not in seen, "corrupted or repeated game packet")
+            samples.append(1000 * (time.monotonic() - sent[payload]))
+            seen.add(payload)
+    require(len(seen) == 120, f"received {len(seen)}/120 game packets under load")
+    require(not select.select([sock], [], [], .025)[0], "late duplicate")
+    return samples, overlapping
 
 
 def transfer(port, size, ready):
@@ -206,7 +234,7 @@ def test(binary, folder, size, profile):
         # Correct server certificate but unauthorized client certificate.
         bad = entry.copy()
         bad[bad.index("a")] = "other"
-        with launch(base + exit_args, folder, "guard"), launch(base + bad, folder, "bad"):
+        with launch(base + exit_args, folder, "guard") as guard, launch(base + bad, folder, "bad") as rogue:
             s = udp_client(stack, local)
             for _ in range(12):
                 try:
@@ -214,6 +242,7 @@ def test(binary, folder, size, profile):
                 except ConnectionRefusedError:
                     pass
                 time.sleep(.075)
+            require(all(p.poll() is None for p, _ in (guard, rogue)), "authentication test exited early")
             require(not game.received, "unauthorized client reached target")
             require("path_ready" not in (folder / "guard.log").read_text(), "pin mismatch accepted")
         endpoints = [stack.enter_context(launch(base + args, folder, name))
@@ -245,12 +274,9 @@ def test(binary, folder, size, profile):
             start = threading.Event()
             future = workers.submit(transfer, local, size, start)
             require(start.wait(3), "load did not start")
-            samples = []
-            concurrent_count = 0
-            for i in range(120):
-                concurrent_count += int(not future.done())
-                samples.append(exchange(s, i.to_bytes(4, "big") + bytes(92)))
+            samples, concurrent_count = game_stream(s, future)
             rate = future.result()
+        require(concurrent_count > 0, "no concurrent UDP samples")
         # Cut each wire in turn. Do not restart either process or UDP client.
         direct.enabled = False
         reverse_ms = wait_echo(s, b"reverse")

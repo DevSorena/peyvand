@@ -20,7 +20,10 @@ async fn main() -> Result<()> {
     if op == "keygen" {
         return tls::keygen(std::path::Path::new("identity"));
     }
-    ensure!(matches!(op.as_str(), "entry" | "exit"), "run tests/rakhsh_lab.sh");
+    ensure!(
+        matches!(op.as_str(), "entry" | "exit"),
+        "run tests/rakhsh_lab.sh"
+    );
     let entry = op == "entry";
     let peer: SocketAddr = "10.77.0.2:29110".parse()?;
     let cfg = Config {
@@ -40,7 +43,10 @@ async fn main() -> Result<()> {
     let conn = if entry {
         ep.connect(peer, tls::NAME)?.await?
     } else {
-        ep.accept().await.ok_or_else(|| anyhow::anyhow!("closed"))?.await?
+        ep.accept()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("closed"))?
+            .await?
     };
     tls::hello(&conn, &pin, entry, entry, u64::from(entry)).await?;
     let socket = if entry {
@@ -49,7 +55,13 @@ async fn main() -> Result<()> {
         UdpSocket::bind("127.0.0.1:0").await?
     };
     // Fixed test addresses, even on the client side.
-    socket.connect(if entry { "127.0.0.1:29112" } else { "127.0.0.1:29100" }).await?;
+    socket
+        .connect(if entry {
+            "127.0.0.1:29112"
+        } else {
+            "127.0.0.1:29100"
+        })
+        .await?;
     let mut buf = [0u8; 2048];
     loop {
         tokio::select! {

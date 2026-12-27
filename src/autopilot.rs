@@ -171,7 +171,7 @@ pub fn decide_cycle(
     if best == current {
         // Even when current is best, a risky next hour wants the runner-up warm.
         if next_hour_risky {
-            if let Some(second) = ranked_verified.get(1) {
+            if let Some(second) = ranked_verified.iter().find(|a| a.as_str() != current) {
                 return CycleDecision::PrepareFailover {
                     best: second.clone(),
                     why: "ساعت آینده از نظر تاریخی پرخطر است".to_string(),
@@ -195,6 +195,69 @@ pub fn decide_cycle(
     CycleDecision::PrepareFailover {
         best: best.clone(),
         why: "مسیر بهتر در سنجش این چرخه تأیید شد".to_string(),
+    }
+}
+
+/// Keep endpoint identity until the decision has been made. Two exits can
+/// use the same carrier. Only carrier labels go into history and alerts.
+fn cycle_plan(
+    ranked: &[String],
+    current: &str,
+    degraded: bool,
+    risky: bool,
+) -> (CycleDecision, Option<String>) {
+    let mut decision = decide_cycle(ranked, current, degraded, risky);
+    let target = match &mut decision {
+        CycleDecision::Stay => None,
+        CycleDecision::PrepareFailover { best, .. }
+        | CycleDecision::SwitchRecommended { best, .. } => {
+            let label = if carrier_of(best) == carrier_of(current) {
+                format!("{} (مسیر دیگر)", carrier_of(best))
+            } else {
+                carrier_of(best).to_owned()
+            };
+            Some(std::mem::replace(best, label))
+        }
+    };
+    (decision, target)
+}
+
+/// Short-interval path elections for live datagrams. A healthy path is
+/// replaced only after three consecutive wins and a minimum residence time.
+/// A lost path has no such delay. Called once per sample, never per packet.
+#[derive(Default)]
+pub(crate) struct LiveSelector {
+    pub(crate) active: Option<usize>,
+    challenger: Option<usize>,
+    wins: u8,
+    dwell: u8,
+}
+
+impl LiveSelector {
+    pub(crate) fn update(&mut self, costs: &[(usize, u64)]) -> Option<usize> {
+        let best = costs.iter().min_by_key(|&&(id, cost)| (cost, id)).copied();
+        let current = costs.iter().find(|x| Some(x.0) == self.active).copied();
+        self.dwell = self.dwell.saturating_sub(1);
+        if let (Some((id, cost)), Some((_, old))) = (best, current) {
+            if Some(id) == self.active || cost.saturating_add((old / 8).max(1500)) >= old {
+                self.challenger = None;
+                self.wins = 0;
+                return self.active;
+            }
+            if self.challenger != Some(id) {
+                self.challenger = Some(id);
+                self.wins = 0;
+            }
+            self.wins = self.wins.saturating_add(1);
+            if self.wins < 3 || self.dwell > 0 {
+                return self.active;
+            }
+        }
+        self.active = best.map(|b| b.0);
+        self.wins = 0;
+        self.challenger = None;
+        self.dwell = 8;
+        self.active
     }
 }
 
@@ -1828,9 +1891,9 @@ where
         .filter_map(|(a, r)| {
             r.map(|d| {
                 let rtt_ms = d.as_millis().min(i64::MAX as u128) as i64;
-                let mut cost = rtt_ms - learned_credit_ms(quality(a.as_str()));
+                let mut cost = rtt_ms.saturating_sub(learned_credit_ms(quality(a.as_str())));
                 if penalised(a.as_str()) {
-                    cost += PENALISED_COST_MS;
+                    cost = cost.saturating_add(PENALISED_COST_MS);
                 }
                 (a, cost)
             })
@@ -2917,6 +2980,14 @@ pub async fn run<F, Fut>(
                 } else {
                     all_addrs.clone()
                 };
+                let mut seen = std::collections::HashSet::new();
+                let cycle_addrs: Vec<_> = cycle_addrs
+                    .into_iter()
+                    .filter(|a| {
+                        l.allowed.is_empty() || l.allowed.iter().any(|c| c == carrier_of(a))
+                    })
+                    .filter(|a| seen.insert(a.clone()))
+                    .collect();
                 let mut hs = Vec::new();
                 for a in cycle_addrs.clone() {
                     let (p, a2) = (probe.clone(), a.clone());
@@ -2948,6 +3019,7 @@ pub async fn run<F, Fut>(
                             verified.push((a, d));
                         }
                         _ => {
+                            st.spare.remove(&a);
                             crate::brain::observe_probe(&a, false);
                             crate::intelligence::record_global_carrier_outcome(
                                 c, false, 999.0, 100.0,
@@ -2962,11 +3034,21 @@ pub async fn run<F, Fut>(
                 for (a, _) in &verified {
                     exits.ensure_member(a);
                 }
-                let ranked_addrs =
-                    order_candidates_with_health(&l, &st, tick_now, &cycle_addrs, &health_snaps)
-                        .into_iter()
-                        .filter(|a| verified.iter().any(|(v, _)| v == a))
-                        .collect::<Vec<_>>();
+                // Use measured latency from this cycle alongside learned
+                // quality. A failed probe can never receive a warm preference.
+                let mut ranked_addrs = rank_path_test_learned(
+                    verified
+                        .iter()
+                        .map(|(a, d)| (a.clone(), Some(*d)))
+                        .collect(),
+                    |a| candidate_quality(&l, &st, tick_now, a, &health_snaps),
+                    |a| {
+                        st.failed
+                            .get(a)
+                            .is_some_and(|t| tick_now.saturating_sub(*t) < PENALTY_SECS)
+                    },
+                );
+                ranked_addrs.retain(|a| !exits.is_degraded(a));
                 let ranked_carriers: Vec<String> = ranked_addrs
                     .iter()
                     .map(|a| carrier_of(a).to_string())
@@ -2977,18 +3059,17 @@ pub async fn run<F, Fut>(
                     .unwrap_or("tcp")
                     .to_string();
                 let hour_now = local_hour(tick_now, l.tz_offset_min);
-                let decision = decide_cycle(
-                    &ranked_carriers,
-                    &current_carrier,
+                let (decision, target) = cycle_plan(
+                    &ranked_addrs,
+                    cur_addr.as_deref().unwrap_or(""),
                     quality_drop.is_latched(),
                     prewarm_due(&st, hour_now, false),
                 );
-                if let CycleDecision::PrepareFailover { best, .. }
-                | CycleDecision::SwitchRecommended { best, .. } = &decision
-                {
-                    if let Some(addr) = ranked_addrs.iter().find(|a| carrier_of(a) == best.as_str())
-                    {
-                        exits.set_preferred(Some(addr.clone()));
+                if let Some(addr) = target {
+                    exits.set_preferred(Some(addr));
+                } else if let Some(addr) = exits.preferred() {
+                    if cycle_addrs.contains(&addr) && !ranked_addrs.contains(&addr) {
+                        exits.set_preferred(None);
                     }
                 }
                 let detail = format!(
@@ -5197,6 +5278,34 @@ mod sentinel_tests {
         assert!(decide_cycle(&ranked, "sbsx", true, false)
             .describe_fa("sbsx")
             .contains("سوییچ"));
+    }
+
+    #[test]
+    fn cycle_plan_distinguishes_two_exits_with_the_same_carrier() {
+        let a = "udp://192.0.2.1:443".to_string();
+        let b = "udp://192.0.2.2:443".to_string();
+        let ranked = vec![a.clone(), a.clone(), b.clone()];
+        let (decision, target) = cycle_plan(&ranked, &b, true, false);
+        assert_eq!(target, Some(a.clone()));
+        assert!(matches!(decision, CycleDecision::SwitchRecommended { .. }));
+        assert!(!decision.describe_fa("udp").contains("192.0.2"));
+        assert_eq!(cycle_plan(&ranked, &a, false, true).1, Some(b));
+        assert_eq!(cycle_plan(&[], &a, true, true).1, None);
+    }
+
+    #[test]
+    fn live_selector_resists_flapping_but_never_waits_on_outage() {
+        let mut pilot = LiveSelector::default();
+        assert_eq!(pilot.update(&[(1, 30000)]), Some(1));
+        for i in 0..20 {
+            let cost = if i % 2 == 0 { 12000 } else { 28000 };
+            assert_eq!(pilot.update(&[(1, 30000), (2, cost)]), Some(1));
+        }
+        for expected in [1, 1, 2] {
+            assert_eq!(pilot.update(&[(1, 30000), (2, 12000)]), Some(expected));
+        }
+        assert_eq!(pilot.update(&[(1, 31000)]), Some(1));
+        assert_eq!(pilot.update(&[]), None);
     }
 
     #[test]

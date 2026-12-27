@@ -385,6 +385,15 @@ pub struct PathIntelligence {
 
 impl PathIntelligence {
     pub fn observe(&mut self, path_id: &str, sample: NetworkSample) -> Option<PathRanking> {
+        self.observe_at(path_id, sample, Instant::now())
+    }
+
+    fn observe_at(
+        &mut self,
+        path_id: &str,
+        sample: NetworkSample,
+        now: Instant,
+    ) -> Option<PathRanking> {
         if !sample.is_valid() || path_id.is_empty() || path_id.len() > 96 {
             return None;
         }
@@ -392,6 +401,12 @@ impl PathIntelligence {
             return None;
         }
         let p = self.paths.entry(path_id.to_string()).or_default();
+        // Measurements before a long outage do not describe the recovered link.
+        if p.last_seen
+            .is_some_and(|t| now.saturating_duration_since(t) > PATH_STALE_AFTER)
+        {
+            *p = PathProfile::default();
+        }
         // Fast early learning, then settle; spike loss/RTT gets higher alpha so bad paths demote quickly.
         let mut alpha: f64 = if p.observations == 0 {
             1.0
@@ -426,7 +441,7 @@ impl PathIntelligence {
         p.ewma_loss_pct += alpha * (sample.loss_pct - p.ewma_loss_pct);
         p.ewma_jitter_ms += alpha * (sample.jitter_ms - p.ewma_jitter_ms);
         p.observations = p.observations.saturating_add(1);
-        p.last_seen = Some(Instant::now());
+        p.last_seen = Some(now);
         Some(PathRanking {
             path_id: path_id.to_string(),
             score: path_quality_score(p),
@@ -437,6 +452,7 @@ impl PathIntelligence {
     pub fn score_for(&self, path_id: &str) -> Option<(f64, u64)> {
         self.paths
             .get(path_id)
+            .filter(|p| p.last_seen.is_some_and(|t| t.elapsed() <= PATH_STALE_AFTER))
             .map(|p| (path_quality_score(p), p.observations))
     }
 
@@ -508,7 +524,11 @@ impl PathIntelligence {
         let mut max_loss = 0.0f64;
         let mut max_rtt = 0.0f64;
         let mut max_severity = 0.0f64;
-        for p in self.paths.values() {
+        let now = Instant::now();
+        for p in self.paths.values().filter(|p| {
+            p.last_seen
+                .is_some_and(|t| now.saturating_duration_since(t) <= PATH_STALE_AFTER)
+        }) {
             max_loss = max_loss.max(p.ewma_loss_pct);
             max_rtt = max_rtt.max(p.ewma_rtt_ms);
             max_severity = max_severity.max(p.ewma_severity);
@@ -1639,6 +1659,29 @@ impl NetworkIntelligence {
                 return None;
             }
         }
+        // Reclaim expired paths together with their predictor/controller state.
+        if self
+            .paths
+            .paths
+            .get(path_id)
+            .and_then(|p| p.last_seen)
+            .is_some_and(|t| now.saturating_duration_since(t) > PATH_STALE_AFTER)
+        {
+            self.remove_path(path_id);
+        }
+        if !self.predictors.contains_key(path_id) && self.predictors.len() >= MAX_PATHS {
+            let expired = self
+                .paths
+                .paths
+                .iter()
+                .filter_map(|(id, p)| Some((p.last_seen?, id)))
+                .filter(|(t, _)| now.saturating_duration_since(*t) > PATH_STALE_AFTER)
+                .min()
+                .map(|(_, id)| id.clone());
+            if let Some(id) = expired {
+                self.remove_path(&id);
+            }
+        }
         if !self.predictors.contains_key(path_id) && self.predictors.len() >= MAX_PATHS {
             return None;
         }
@@ -1661,7 +1704,7 @@ impl NetworkIntelligence {
                 prediction.projected_severity.max(prediction.severity_now),
                 now,
             );
-        let path = self.paths.observe(path_id, sample)?;
+        let path = self.paths.observe_at(path_id, sample, now)?;
         let explanation = explain(sample, mode);
         // Lower threshold so degradation is detected earlier on harsh Iranian links
         let degraded_now = matches!(mode, NetworkMode::Degraded | NetworkMode::Critical)
@@ -1681,19 +1724,12 @@ impl NetworkIntelligence {
     /// optimization core. Aggregates the strongest signals across all known paths.
     /// Returns (loss_per_mille, max_rtt_ms, censor_pressure 0.0–1.0).
     pub fn network_context(&self) -> (u16, f64, f64) {
-        let rankings = self.paths.rank();
-        if rankings.is_empty() {
-            return (0, 0.0, 0.0);
-        }
-        let (worst_loss, worst_rtt, worst_severity) = self.paths.aggregate_stress();
-        // A stale path must not be taken as the definitive best path while fresh ones exist.
-        let best = rankings
-            .iter()
-            .find(|r| self.paths.is_fresh(&r.path_id))
-            .unwrap_or(&rankings[0]);
-        let Some(worst) = rankings.last() else {
+        let mut rankings = self.paths.rank();
+        rankings.retain(|r| self.paths.is_fresh(&r.path_id));
+        let (Some(best), Some(worst)) = (rankings.first(), rankings.last()) else {
             return (0, 0.0, 0.0);
         };
+        let (worst_loss, worst_rtt, worst_severity) = self.paths.aggregate_stress();
         // The carrier core will actually use the best path, so weight it more than the worst-case:
         // one dead standby path must not force heavy FEC/pacing onto a healthy primary path.
         let (best_loss, best_rtt, best_severity) =
@@ -2642,6 +2678,28 @@ mod tests {
             g_slow < 3_000.0,
             "measured collapse not reacted to: {g_slow}"
         );
+    }
+
+    #[test]
+    fn expired_path_cannot_pollute_context_or_keep_registry_full() {
+        let mut intel = NetworkIntelligence::new();
+        let now = Instant::now();
+        let Some(past) = now.checked_sub(PATH_STALE_AFTER + Duration::from_secs(1)) else {
+            return;
+        };
+        for n in 0..MAX_PATHS {
+            let mut sample = healthy();
+            sample.loss_pct = 80.0;
+            assert!(intel.observe(&format!("old{n}"), sample, past).is_some());
+        }
+        assert_eq!(intel.network_context(), (0, 0.0, 0.0));
+        assert!(intel.score_for_path("old1").is_none());
+        assert!(intel.observe("live", healthy(), now).is_some());
+        assert_eq!(intel.paths.len(), MAX_PATHS);
+        assert_eq!(intel.paths.aggregate_stress().0, healthy().loss_pct);
+        let fresh = intel.observe("old1", healthy(), now).unwrap();
+        assert_eq!(fresh.path.observations, 1);
+        assert_eq!(intel.paths.stress_of("old1").unwrap().0, healthy().loss_pct);
     }
 
     #[test]

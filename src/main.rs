@@ -175,6 +175,7 @@ fn usage() {
         "peyvand {ver}  (Peyvand Pure Tunneling Suite)
 
   peyvand ui | menu                    live dashboard (TUI) | setup & management menu
+  peyvand rakhsh keygen|entry|exit     game datagrams + TCP on authenticated QUIC paths
   peyvand keygen                       new static keypair + 12-char check code + SHA-256 fingerprint
   peyvand secret                       new random camouflage secret
   peyvand bootstrap-sign KEY EXITS     sign an exit list for day-zero discovery (DNS TXT / http / file)
@@ -308,6 +309,7 @@ fn adapt_state_path(a: &Args, role: &str) -> Option<String> {
 /// `alert-test --help` would have sent a real test message).
 fn subcommand_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
+        "rakhsh" => peyvand::rakhsh::HELP,
         "freeze-probe" => "usage: peyvand freeze-probe HOST:PORT [--bytes N] [--timeout-ms N]\n  Post-handshake freeze test: moves N bytes (default 64KiB) each way against a\n  freeze-serve echo peer and reports the exact byte where data froze (JSON).\n  Exit code 3 when the path is not healthy.",
         "freeze-serve" => "usage: peyvand freeze-serve [ADDR]\n  Echo server for freeze-probe (default 0.0.0.0:29450; use [::]:29450 for dual-stack).",
         "ech-check" => "usage: peyvand ech-check DOMAIN [--resolver 1.1.1.1:53]\n  Reports whether DOMAIN publishes an ECH config in its HTTPS DNS record (SNI hiding).",
@@ -364,7 +366,7 @@ async fn main() -> Result<()> {
     // connection caps assume thousands. Raise soft toward hard before any
     // listener/dialer starts; entry::run/exit::run repeat this (idempotent)
     // so library embedders get the same protection.
-    if matches!(cmd.as_str(), "entry" | "exit" | "bridge") {
+    if matches!(cmd.as_str(), "entry" | "exit" | "bridge" | "rakhsh") {
         util::raise_fd_soft_limit();
     }
     match cmd.as_str() {
@@ -384,6 +386,67 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => bail!("{tool} not found ({e}); run `peyvand menu` for built-in v0.38 Control Center or reinstall with install.sh"),
             }
+        }
+        "rakhsh" => {
+            use peyvand::rakhsh::{self, Fec, Profile};
+            let op = argv.get(1).map(String::as_str);
+            if op == Some("keygen") {
+                if a.0.len() != 1 || a.all("identity").len() != 1 {
+                    bail!("{}", rakhsh::HELP);
+                }
+                let dir = a.req("identity")?;
+                if dir == "true" {
+                    bail!("missing identity directory");
+                }
+                return rakhsh::keygen(std::path::Path::new(&dir));
+            }
+            let entry = match op {
+                Some("entry") => true,
+                Some("exit") => false,
+                _ => bail!("{}", rakhsh::HELP),
+            };
+            for (key, vals) in &a.0 {
+                let flag = matches!(key.as_str(), "allow-private" | "tcp" | "report");
+                if !(flag
+                    || matches!(
+                        key.as_str(),
+                        "connect" | "listen" | "identity" | "peer-cert" | "profile" | "fec"
+                    )
+                    || entry && key == "bind"
+                    || !entry && key == "target")
+                    || vals.len() != 1
+                    || flag != (vals[0] == "true")
+                    || (entry && key == "allow-private")
+                {
+                    bail!("invalid or duplicate --{key}");
+                }
+            }
+            let profile = match a.get("profile").as_deref().unwrap_or("adaptive") {
+                "gaming" => Profile::Gaming,
+                "adaptive" => Profile::Adaptive,
+                "throughput" => Profile::Throughput,
+                _ => bail!("expected --profile gaming|adaptive|throughput"),
+            };
+            let fec = match a.get("fec").as_deref().unwrap_or("auto") {
+                "auto" => Fec::Auto,
+                "on" => Fec::On,
+                "off" => Fec::Off,
+                _ => bail!("expected --fec auto|on|off"),
+            };
+            rakhsh::run(rakhsh::Config {
+                entry,
+                profile,
+                fec,
+                identity: a.req("identity")?.into(),
+                peer_cert: a.req("peer-cert")?.into(),
+                listen: a.get("listen").map(|s| s.parse()).transpose()?,
+                connect: a.get("connect").map(|s| s.parse()).transpose()?,
+                service: a.req(if entry { "bind" } else { "target" })?.parse()?,
+                allow_private: a.flag("allow-private"),
+                tcp: a.flag("tcp"),
+                report: a.flag("report"),
+            })
+            .await?;
         }
         "keygen" => {
             let (sk, pk) = link::keygen()?;

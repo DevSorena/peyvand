@@ -1,8 +1,8 @@
 [package]
 name = "peyvand"
-version = "0.54.0"
+version = "0.60.0-alpha.1"
 edition = "2021"
-description = "Peyvand Tunnel v0.54.0 with TIZPAR TCP scheduling, YOOZ hybrid UDP, service management and local transport tests"
+description = "Peyvand Tunnel v0.60.0-alpha.1 with RAKHSH game datagrams, adaptive paths, TIZPAR and YOOZ"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/DevSorena/peyvand"

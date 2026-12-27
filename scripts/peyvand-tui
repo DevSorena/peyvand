@@ -120,7 +120,7 @@ CATALOG_REVERSE = [
 
 def catalog_groups(demo=False):
     """Match the installed registry without assuming a fixed build or item count."""
-    groups = [("TCP & GAMING", ["Classic", "TIZPAR", "YOOZ", "lane=bulk"])]
+    groups = [("TCP & GAMING", ["Classic", "TIZPAR", "YOOZ", "RAKHSH", "lane=bulk"])]
     if not demo:
         binary = (os.environ.get("PEYVAND_BINPATH") or shutil.which("peyvand")
                   or "/usr/local/bin/peyvand")

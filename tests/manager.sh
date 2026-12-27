@@ -215,6 +215,17 @@ MAIN_SMALL="$(COLUMNS=42 render_main_menu)"
 t "gaming wide" grep -q 'TIZPAR + YOOZ' <<<"$MAIN_W"
 t "gaming narrow" grep -q 'TIZPAR + YOOZ' <<<"$MAIN_N"
 t "gaming mobile" grep -q 'TIZPAR + YOOZ' <<<"$MAIN_SMALL"
+t "RAKHSH wide" grep -q "RAKHSH" <<<"$MAIN_W"
+t "RAKHSH mobile" grep -q "RAKHSH" <<<"$MAIN_SMALL"
+t "RAKHSH catalog" grep -q "RAKHSH" <<<"$CAT_OUT"
+RU="$(rakhsh_unit entry 127.0.0.1:9000 0.0.0.0:9001 192.0.2.2:3000 gaming auto y n)"
+t "RAKHSH hybrid" grep -q -- '--listen 0.0.0.0:9001 --connect 192.0.2.2:3000 --tcp' <<<"$RU"
+tn "RAKHSH no raw capability" grep -q 'NET_RAW' <<<"$RU"
+tn "RAKHSH entry rejects private flag" rakhsh_unit entry 127.0.0.1:2000 "" 192.0.2.2:3000 gaming auto y y
+tn "RAKHSH rejects injected profile" rakhsh_unit entry 127.0.0.1:2000 "" 192.0.2.2:3000 "gaming --report" auto y n
+tn "RAKHSH rejects injected address" rakhsh_unit exit 127.0.0.1:2000 "" "127.0.0.1:3000 --tcp" gaming auto n y
+tn "RAKHSH requires a path" rakhsh_unit exit 127.0.0.1:2000 "" "" gaming auto n y
+t "RAKHSH listen-only IPv6" rakhsh_unit exit '[::1]:2000' '[::]:9000' "" adaptive on n y
 t "mobile width" awk 'length>42 {exit 1}' <<<"$MAIN_SMALL"
 t "mobile visibility" awk 'END {exit NR>20}' <<<"$MAIN_SMALL"
 check_method_dashboard(){
@@ -226,7 +237,7 @@ with patch("subprocess.run") as cmd:
     cmd.return_value.stdout = "tcp dialable\nnew-method dialable\nlong-carrier-name registry\ndev disabled\n"
     groups = m["catalog_groups"]()
     items = [item for _, names in groups for item in names]
-    assert all(k in items for k in ("Classic", "TIZPAR", "YOOZ", "new-method", "long-carrier-name", "dev"))
+    assert all(k in items for k in ("Classic", "TIZPAR", "YOOZ", "RAKHSH", "new-method", "long-carrier-name", "dev"))
     lines = m["catalog_lines"](groups, 32)
     assert all(len(line) <= 32 for heading, line in lines if not heading)
     assert any("long-carrier-name" in line for _, line in lines)

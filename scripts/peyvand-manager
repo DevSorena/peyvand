@@ -3,7 +3,7 @@
 # v0.16.0: one-command join, automatic key exchange, clock-skew guard (ktime),
 #          de-duplicated keys, case-insensitive input, multi-bridge, larger initial pool.
 set -uo pipefail
-VERSION_MGR="0.54.0"
+VERSION_MGR="0.60.0-alpha.1"
 REPO="${PEYVAND_REPO:-DevSorena/peyvand}"
 TG_CHAN="${PEYVAND_TG_CHAN:-https://t.me/nullroutedev}"
 BIN="${PEYVAND_BINPATH:-${PEYVAND_BIN:-/usr/local/bin/peyvand}}"
@@ -1430,7 +1430,7 @@ render_main_menu(){
     printf " %sPEYVAND %s | %s%s\n" "$c_w" "$VERSION_MGR" "${method:-classic}" "$c_0"
     for label in "Setup Wizard" "Live dashboard" "Connection tests" "Protocol catalog" \
       "Radio and Wave" "Forensics and alerts" "Intel and Autopilot" "Linux tunnels" "Tunneling Suite" \
-      "Services and ports" "Optimize and update" "Feature console" "Path diagnostics" "TIZPAR + YOOZ [m]"; do
+      "Services and ports" "Optimize and update" "Feature console" "Path diagnostics" "TIZPAR + YOOZ + RAKHSH [m]"; do
       n=$((n+1)); printf " %s%2d)%s %s\n" "$c_R" "$n" "$c_0" "$label"
     done
     printf "   0) Exit\n"
@@ -1541,7 +1541,7 @@ render_main_menu(){
       "$(printf " %sdiag%s  freeze-probe + ech-check + frag-test" "${c_d}" "${c_0}")"
     box_split_row "$lw" "$rw" "" ""
     box_split_row "$lw" "$rw" \
-      "$(m_row 14 'TIZPAR + YOOZ' 'setup, test and restore')" \
+      "$(m_row 14 'TIZPAR + YOOZ + RAKHSH' 'setup, test and restore')" \
       "$(printf " %smethod%s %s  |  m = setup and testing" "${c_d}" "${c_0}" "$(conf_get entry TUNNEL_METHOD || echo classic)")"
     box_split_row "$lw" "$rw" "" ""
     box_split_row "$lw" "$rw" \
@@ -1571,7 +1571,7 @@ render_main_menu(){
     item 11 "Optimize & Backup"     "BBR/fq, clock, backup, update, wipe"
     item 12 "Complete Feature Console" "every carrier, engine, knob, CLI"
     item 13 "Path Diagnostics"       "freeze, ECH, frag, hop + all tools"
-    item 14 "TIZPAR + YOOZ"          "setup, test and restore [m]"
+    item 14 "TIZPAR + YOOZ + RAKHSH"          "setup, test and restore [m]"
     item 0 "Exit"                   ""
     box_row "$SUB_W" ""
     box_row "$SUB_W" "$(printf " %stunnel%s %s" "${c_d}" "${c_0}" "${ex_s:0:60}")"
@@ -1589,7 +1589,7 @@ show_catalog(){
   width=$(term_cols); [ "$width" -gt 108 ] && width=108
   [ "$width" -ge 28 ] || width=28
   echo "PEYVAND  |  TCP & GAMING (14)"
-  echo "Classic   TIZPAR   YOOZ   lane=bulk"
+  echo "Classic   TIZPAR   YOOZ   RAKHSH   lane=bulk"
   if raw=$("$BIN" transports --catalog 2>/dev/null) && [ -n "$raw" ]; then
     for group in dialable registry disabled; do
       case $group in
@@ -1616,7 +1616,7 @@ show_catalog(){
   echo 'reverse-entry bridge-relay egress-bridge frp:tcp/ws/kcp frp-quic frp-wss-cdn frp-kcp-turbo frp-tcpmux-sni frp-xtcp frp-sudp frp-stealth-tls backhaul:tcpmux backhaul:wss gre-backhaul ssh-fwd xray-bridge peyvand-gost' | fold -sw "$width"
   printf '\nSBS-X profiles (5)\n'
   echo 'sbsx://wisp sbsx://stealth sbsx://rf sbsx://blackout sbsx://P1+P2' | fold -sw "$width"
-  echo "Setup: 1    Test: 3    TIZPAR / YOOZ: 14"
+  echo "Setup: 1    Test: 3    Gaming / RAKHSH: 14"
 }
 
 # ---------- 2-Server Paired Multi-Protocol Connection Test & Smart Auto-Setup ----------
@@ -1813,7 +1813,7 @@ menu_conntest(){ while true; do header "2-Server Full-Matrix Connection Test (Al
   item 8 "Status & Doctor"        "service links, clock, DNS, firewall"
   item 9 "Local Omega Core Bench" "BARAN/FNT/KAVIR/SIMORGH/MORPH/RADIO"
   item 10 "Pair-Test Readiness"   "LTM, FRP, GOST, IPv6 and single Exit"
-  item 11 "TIZPAR + YOOZ"        "local TCP and UDP comparison"
+  item 11 "TIZPAR + YOOZ + RAKHSH"        "local TCP and UDP comparison"
   item 12 "Live link status"     "real links and method counters"
   item 0 "Back"                   ""
   footer
@@ -1984,7 +1984,7 @@ menu_setup(){ while true; do header "Setup Wizard"
   item 6 "Push to Iran (SSH)"  "copy binary + scripts over SSH"
   item 7 "Smart Auto-Setup"    "1 question, IPv6 detect, single-exit method switching"
   item 8 "Path Diagnostics"    "freeze / ECH / frag / hop + all tools"
-  item 9 "TIZPAR + YOOZ"       "Entry and Exit setup, test and rollback"
+  item 9 "TIZPAR + YOOZ + RAKHSH"       "Entry and Exit setup, test and rollback"
   item 0 "Back"                ""
   footer
   case $(choice "[0-9]") in
@@ -2560,7 +2560,170 @@ method_test(){
     err "Local test failed or timed out. Check the binary version and loopback availability."; return 1; }
 }
 
-menu_methods(){ while true; do header "TCP & Gaming | TIZPAR + YOOZ"
+rakhsh_identity(){
+  local dir="$ETC/rakhsh"
+  mkdir -p "$ETC" || return 1
+  if [ ! -d "$dir" ]; then
+    "$BIN" rakhsh keygen --identity "$dir" || return 1
+  fi
+  [ -s "$dir/cert.der" ] && [ -s "$dir/key.der" ] || { err "Incomplete identity in $dir. Check your backup."; return 1; }
+  echo "Send only this public certificate to the other server:"
+  base64 -w0 "$dir/cert.der"; echo
+  echo "Verify this SHA-256 with the peer before pairing:"
+  sha256sum "$dir/cert.der"
+}
+
+rakhsh_peer(){
+  local raw tmp digest other
+  command -v openssl >/dev/null || { err "OpenSSL is needed to inspect peer certificates."; return 1; }
+  [ -s "$ETC/rakhsh/cert.der" ] || { err "Generate this side's identity first."; return 1; }
+  raw=$(ask "Paste the OTHER server's public certificate (base64)")
+  [[ "$raw" =~ ^[A-Za-z0-9+/]{64,8192}={0,2}$ ]] || { err "Invalid certificate encoding"; return 1; }
+  tmp=$(mktemp "$ETC/.peer.XXXXXXXX") || return 1
+  if ! printf %s "$raw" | base64 -d >"$tmp" ||
+     ! openssl x509 -inform DER -in "$tmp" -noout -checkend 0 >/dev/null 2>&1 ||
+     cmp -s "$tmp" "$ETC/rakhsh/cert.der"; then
+    rm -f "$tmp"; err "Expected a different valid peer certificate"; return 1
+  fi
+  digest=$(sha256sum "$tmp" | cut -d' ' -f1)
+  echo "Received peer SHA-256: $digest"
+  other=$(lc "$(ask "Enter SHA-256 from the other server's identity screen")")
+  if [ "$other" != "$digest" ]; then rm -f "$tmp"; err "Fingerprint mismatch. Kept existing peer."; return 1; fi
+  mv -f "$tmp" "$ETC/rakhsh-peer.der" || return 1
+  ok "Peer pinned. Run setup to start or restart this transport."
+}
+
+# One independent service. Accept only literals in ExecStart (no shell or env expansion).
+rakhsh_unit(){
+  local role=$1 svc=$2 listen=$3 peer=$4 profile=$5 fec=$6 tcp=$7 private=$8 args
+  [[ "$BIN" =~ ^/[A-Za-z0-9_./-]+$ && "$ETC" =~ ^/[A-Za-z0-9_./-]+$ ]] || return 1
+  case "$role" in entry|exit) ;; *) return 1;; esac
+  case "$profile" in gaming|adaptive|throughput) ;; *) return 1;; esac
+  case "$fec" in on|off|auto) ;; *) return 1;; esac
+  [[ "$tcp" =~ ^[yn]$ && "$private" =~ ^[yn]$ ]] || return 1
+  [ -n "$listen$peer" ] || return 1
+  method_endpoint entry "$svc" || return 1
+  args="rakhsh $role --identity $ETC/rakhsh --peer-cert $ETC/rakhsh-peer.der"
+  if [ "$role" = entry ]; then
+    [ "$private" = n ] && [ "$svc" != "$listen" ] || return 1
+    args+=" --bind $svc"
+  else
+    method_endpoint exit "$svc" || return 1
+    args+=" --target $svc"
+    [ "$private" = y ] && args+=" --allow-private"
+  fi
+  if [ -n "$listen" ]; then method_endpoint entry "$listen" || return 1; args+=" --listen $listen"; fi
+  if [ -n "$peer" ]; then
+    [ "$peer" != "$listen" ] && method_endpoint entry "$peer" && method_endpoint exit "$peer" || return 1
+    args+=" --connect $peer"
+  fi
+  [ "$tcp" = y ] && args+=" --tcp"
+  cat <<EOF
+[Unit]
+Description=Peyvand RAKHSH $role
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=$BIN $args --profile $profile --fec $fec --report
+Restart=on-failure
+RestartSec=4
+LimitNOFILE=8192
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+rakhsh_setup(){
+  local role=$1 svc listen peer profile fec tcp private=n data file tmp backup="" active=n enabled=n
+  local name=peyvand-rakhsh
+  [ -s "$ETC/rakhsh/key.der" ] && [ -s "$ETC/rakhsh-peer.der" ] || { err "Complete identity and peer pairing first."; return 1; }
+  echo "Use numeric IP:port values. Set listen, connect, or both for hybrid."
+  if [ "$role" = entry ]; then
+    svc=$(ask "Local game listener" "127.0.0.1:27015")
+  else
+    svc=$(ask "Fixed game target IP:port")
+    private=$(lc "$(ask "Allow private or loopback target? [y/n]" n)")
+  fi
+  listen=$(ask "Local QUIC UDP listener (blank to dial only)")
+  peer=$(ask "Peer QUIC UDP address (blank to listen only)")
+  profile=$(lc "$(ask "Profile [gaming/adaptive/throughput]" adaptive)")
+  fec=$(lc "$(ask "Parity [auto/on/off]" auto)")
+  tcp=$(lc "$(ask "Also carry TCP on the service port? [y/n]" n)")
+  data=$(rakhsh_unit "$role" "$svc" "$listen" "$peer" "$profile" "$fec" "$tcp" "$private") || {
+    err "Invalid settings. Check addresses, ports and profile."; return 1; }
+  echo "$data" | grep '^ExecStart='
+  echo "This replaces only peyvand-rakhsh.service. Firewall rules are unchanged."
+  [ "$(lc "$(ask "Enable and restart this service? [y/n]" n)")" = y ] || return 0
+  mkdir -p "$UNIT" || return 1
+  file="$UNIT/$name.service"
+  systemctl is-active -q "$name" && active=y
+  systemctl is-enabled -q "$name" && enabled=y
+  if [ -f "$file" ]; then
+    backup=$(mktemp "$UNIT/.rakhsh-old.XXXXXXXX") || return 1
+    cp -p "$file" "$backup" || return 1
+  fi
+  tmp=$(mktemp "$UNIT/.rakhsh-new.XXXXXXXX") || return 1
+  printf '%s\n' "$data" >"$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$file" || return 1
+  if systemctl daemon-reload && systemctl enable "$name" && systemctl restart "$name" &&
+     sleep 2 && systemctl is-active -q "$name"; then
+    [ -z "$backup" ] || rm -f "$backup"
+    ok "RAKHSH started. Check path_ready in Status to confirm the peer."
+    return 0
+  fi
+  systemctl stop "$name"
+  [ "$enabled" = y ] || systemctl disable "$name"
+  if [ -n "$backup" ]; then mv -f "$backup" "$file"; else rm -f "$file"; fi
+  systemctl daemon-reload
+  [ "$active" = n ] || systemctl start "$name"
+  err "Startup failed. Restored the previous unit."
+  return 1
+}
+
+rakhsh_test(){
+  local runner
+  runner="$(dirname "$BIN")/peyvand-rakhsh-test"
+  if [ ! -f "$runner" ]; then runner="$(dirname "${BASH_SOURCE[0]}")/../tests/rakhsh.py"; fi
+  [ -f "$runner" ] || { err "Missing peyvand-rakhsh-test. Install matching helpers."; return 1; }
+  echo "Loopback only. Checking peer rejection, packet repair, TCP load and both path cuts."
+  timeout 90 python3 -I "$runner" "$BIN" || { err "RAKHSH test failed or timed out."; return 1; }
+}
+
+menu_rakhsh(){
+  "$BIN" rakhsh --help 2>&1 | grep -F 'peyvand rakhsh keygen' >/dev/null || {
+    err "Install a RAKHSH-capable binary on both sides first."; return 1; }
+  while true; do
+    header "RAKHSH | UDP gaming and TCP"
+    item 1 "Local identity" "create once or show public certificate"
+    item 2 "Pair peer" "verify peer SHA-256"
+    item 3 "Setup Entry" "game listener and direct/reverse paths"
+    item 4 "Setup Exit" "single fixed game server"
+    item 5 "Local test" "loss, load and failover"
+    item 6 "Status" "RTT, jitter, drops and switches"
+    item 7 "Stop and disable" "keep identity and service settings"
+    item 0 "Back" ""
+    footer
+    case $(choice "[0-7]") in
+      1) rakhsh_identity;; 2) rakhsh_peer;;
+      3) rakhsh_setup entry;; 4) rakhsh_setup exit;;
+      5) rakhsh_test;;
+      6) systemctl is-active peyvand-rakhsh; journalctl -u peyvand-rakhsh -n 18 --no-pager -o cat;;
+      7) [ "$(lc "$(ask "Stop RAKHSH? [y/n]" n)")" = y ] && systemctl disable --now peyvand-rakhsh;;
+      0|b|"") return;; *) warn "unknown choice";;
+    esac
+    pause
+  done
+}
+
+menu_methods(){ while true; do header "TCP & Gaming | TIZPAR + YOOZ + RAKHSH"
+  section "INDEPENDENT TRANSPORT"
+  item r "RAKHSH" "pair, setup, failover test and status"
   section "SETUP ON EXISTING ROLES"
   item 1 "TIZPAR / Entry" "fair TCP queues on the saved pool"
   item 2 "YOOZ / Entry" "one direct route + reverse listener"
@@ -2574,7 +2737,8 @@ menu_methods(){ while true; do header "TCP & Gaming | TIZPAR + YOOZ"
   item 9 "New role" "create Exit or Entry first"
   item 0 "Back" ""
   footer
-  case $(choice "[0-9]") in
+  case $(choice "[0-9/r]") in
+    r|rakhsh) menu_rakhsh; continue;;
     1) method_entry tizpar;; 2) method_entry yooz;; 3) method_exit;;
     4) forwards methods;; 5) method_test;; 6) method_status;;
     7) method_entry classic;;
@@ -3842,6 +4006,8 @@ case "$(lc "${1:-menu}")" in
   menu) menu;;
   methods) menu_methods;;
   method-test) method_test;;
+  rakhsh) menu_rakhsh;;
+  rakhsh-test) rakhsh_test;;
   method-status) method_status;;
   peyvand-gost-relay) shift; "$BIN" peyvand-gost-relay "$@";;
   frp-advanced) shift; "$BIN" frp-render "$@";;

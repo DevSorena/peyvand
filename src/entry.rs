@@ -1496,17 +1496,22 @@ pub async fn run(cfg: EntryCfg) -> Result<()> {
                                 if fstate.quota_reached() || !fstate.enabled.load(Relaxed) || n == 0 {
                                     continue;
                                 }
-                                let pkt = buf[..n].to_vec();
                                 let existing = sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&peer).cloned();
                                 if let Some(tx) = existing {
-                                    let _ = tx.try_send(pkt);
+                                    // Reserve before copying a packet that may be dropped under load.
+                                    match tx.try_reserve() {
+                                        Ok(slot) => slot.send(buf[..n].to_vec()),
+                                        Err(_) => {
+                                            stats::UDP_CHANNEL_DROPS.fetch_add(1, Relaxed);
+                                        }
+                                    }
                                     continue;
                                 }
                                 let Ok(permit) = sem.clone().try_acquire_owned() else {
                                     continue;
                                 };
                                 let (tx_pkt, rx_pkt) = mpsc::channel::<Vec<u8>>(64);
-                                let _ = tx_pkt.try_send(pkt);
+                                let _ = tx_pkt.try_send(buf[..n].to_vec());
                                 sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(peer, tx_pkt);
                                 let (pool, cfg, direct, adaptive, fstate, usock_c, sessions_c, prefix_c) = (
                                     pool.clone(),

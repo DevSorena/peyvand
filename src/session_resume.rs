@@ -630,21 +630,20 @@ impl ResumeDataPlane {
             seg.sends = seg.sends.saturating_add(1);
             out.push((seg.seq, seg.data.clone()));
         }
-        // 2) RTO path for anything still missing (including lost segments after recovery retx).
-        for seg in self.unacked.iter_mut() {
-            if seg.sacked {
-                continue;
+        // 2) A timeout alone is not evidence that the whole window was lost.
+        // Probe the oldest outstanding hole and respect its backoff. Replaying
+        // every overdue byte here can bury the next set of opens on a slow
+        // shared carrier, and would also bypass the selective repair cap above.
+        if out.is_empty() {
+            if let Some(seg) = self.unacked.iter_mut().find(|seg| !seg.sacked) {
+                if seg.last_sent.is_some_and(|sent| {
+                    now.saturating_duration_since(sent) >= rto_after(seg.sends.max(1), base)
+                }) {
+                    seg.last_sent = Some(now);
+                    seg.sends = seg.sends.saturating_add(1);
+                    out.push((seg.seq, seg.data.clone()));
+                }
             }
-            if out.iter().any(|(s, _)| *s == seg.seq) {
-                continue;
-            }
-            let Some(sent) = seg.last_sent else { continue };
-            if now.saturating_duration_since(sent) < rto_after(seg.sends.max(1), base) {
-                continue;
-            }
-            seg.last_sent = Some(now);
-            seg.sends = seg.sends.saturating_add(1);
-            out.push((seg.seq, seg.data.clone()));
         }
         out
     }
@@ -1082,7 +1081,7 @@ impl SessionOwner {
                 let mut dp = this.dataplane.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Instant::now();
                 // `due_retransmits` already drains IsLost pending (up to MAX_LOST_RETX_PER_TICK)
-                // and RTO-expired segments. On force, also ensure at least the oldest hole moves
+                // or probes the oldest hole on timeout. On force, ensure the oldest hole moves
                 // if the scoreboard has not marked anything yet (pure dup-ACK path).
                 let mut due = dp.due_retransmits(now);
                 if force && due.is_empty() {
@@ -1793,6 +1792,47 @@ mod tests {
         );
         let rto_n = dp.base_rto();
         assert!(rto_n >= Duration::from_millis(200) && rto_n <= Duration::from_secs(3));
+    }
+
+    #[test]
+    fn timeout_probes_one_hole_until_the_cumulative_ack_advances() {
+        let mut dp = ResumeDataPlane::new(64 * 1024);
+        let now = Instant::now();
+        for i in 1..=12 {
+            let seq = dp.stage_outbound(vec![i]).unwrap();
+            dp.mark_sent(seq, now);
+        }
+        let due = now + dp.base_rto();
+        assert_eq!(dp.due_retransmits(due), vec![(1, vec![1])]);
+        // The next timer tick must not simply work through the rest of the window.
+        assert!(dp
+            .due_retransmits(due + Duration::from_millis(80))
+            .is_empty());
+        dp.process_ack(4);
+        assert_eq!(
+            dp.due_retransmits(due + Duration::from_secs(4)),
+            vec![(5, vec![5])]
+        );
+        dp.process_ack(12);
+        assert!(dp.due_retransmits(due + Duration::from_secs(8)).is_empty());
+    }
+
+    #[test]
+    fn overdue_window_preserves_the_selective_repair_budget() {
+        let mut dp = ResumeDataPlane::new(64 * 1024);
+        let now = Instant::now();
+        for i in 1..=15 {
+            let seq = dp.stage_outbound(vec![i]).unwrap();
+            dp.mark_sent(seq, now);
+        }
+        dp.mark_sacked(&[(13, 16)]);
+        let due = now + dp.base_rto();
+        let seqs = |frames: Vec<(u64, Vec<u8>)>| {
+            frames.into_iter().map(|(seq, _)| seq).collect::<Vec<_>>()
+        };
+        assert_eq!(seqs(dp.due_retransmits(due)), (1..=8).collect::<Vec<_>>());
+        assert_eq!(seqs(dp.due_retransmits(due)), (9..=12).collect::<Vec<_>>());
+        assert!(dp.due_retransmits(due).is_empty());
     }
 
     #[test]

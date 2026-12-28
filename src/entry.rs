@@ -489,12 +489,29 @@ pub struct EntryCfg {
     pub dial_router: Option<Arc<crate::dial_route::DialRouter>>,
 }
 
-/// When every carrier already holds this many streams, the pool opens more carriers (up to
-/// `MAX_MUX_CARRIERS`). Under per-connection throttling (a common DPI response) each carrier is
-/// capped on its own, so more carriers means more total bandwidth; with 4 fixed carriers 200+
-/// simultaneous downloads queued behind a 256 KiB/s cap per carrier and timed out.
+/// Target average load across the carriers eligible for new streams.
 const GROW_AT_STREAMS_PER_CARRIER: usize = 8;
 const MAX_MUX_CARRIERS: usize = 32;
+
+/// One new, empty carrier must not stop warm-up while the original carriers
+/// are saturated. Grow gradually, one background open per sweep. Idle modes
+/// keep their smaller target, even when existing work is still draining.
+fn mux_needs_more(
+    total: usize,
+    target: usize,
+    active: bool,
+    healthy_loads: impl Iterator<Item = usize>,
+) -> bool {
+    if total >= MAX_MUX_CARRIERS {
+        return false;
+    }
+    if total < target {
+        return true;
+    }
+    let (healthy, streams) = healthy_loads.fold((0, 0), |(n, sum), load| (n + 1, sum + load));
+    // If every Exit is quarantined, still look for a usable replacement.
+    healthy == 0 || (active && streams >= healthy * GROW_AT_STREAMS_PER_CARRIER)
+}
 
 /// Pool of live multiplexed Noise carriers (each carrying up to 128 concurrent TCP streams
 /// with automatic rekey rotation and Turbo-Tunnel live `SessionOwner` reattachment).
@@ -569,22 +586,15 @@ impl MuxPool {
     fn needs_more(&self) -> bool {
         let mut list = self.carriers.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|c| c.is_usable());
-        // All carriers on a quarantined Exit: warm a healthy one even at target.
-        if !list.is_empty()
-            && list
-                .iter()
-                .all(|c| c.addr().is_some_and(crate::health::addr_is_degraded))
-        {
-            return true;
-        }
-        if list.len() < self.effective_target() {
-            return true;
-        }
-        // Load-driven growth only in Active mode: idle carriers have no
-        // streams by definition, and demand flips the mode first.
-        crate::pool::idle_mode() == crate::pool::IdleMode::Active
-            && list.len() < MAX_MUX_CARRIERS
-            && list.iter().map(|c| c.load()).min().unwrap_or(0) >= GROW_AT_STREAMS_PER_CARRIER
+        let healthy = list
+            .iter()
+            .filter(|c| !c.addr().is_some_and(crate::health::addr_is_degraded));
+        mux_needs_more(
+            list.len(),
+            self.effective_target(),
+            crate::pool::idle_mode() == crate::pool::IdleMode::Active,
+            healthy.map(|c| c.load()),
+        )
     }
 
     async fn ensure_carrier(
@@ -2361,6 +2371,20 @@ mod tests {
             Acquired::Refused
         ));
         assert_eq!(pool.ready_len(), 1);
+    }
+
+    #[test]
+    fn mux_warmup_handles_bursts_without_overshooting_the_cap() {
+        let burst = [50, 50, 50, 50, 0];
+        assert!(mux_needs_more(5, 4, true, burst.into_iter()));
+        assert!(!mux_needs_more(5, 1, false, burst.into_iter()));
+        assert!(!mux_needs_more(5, 4, true, [10, 10, 10, 9, 0].into_iter()));
+        assert!(mux_needs_more(4, 4, true, [16, 0].into_iter()));
+        assert!(mux_needs_more(4, 4, true, std::iter::empty()));
+        assert!(mux_needs_more(3, 4, true, [0; 3].into_iter()));
+        for load in [Some(100), None] {
+            assert!(!mux_needs_more(MAX_MUX_CARRIERS, 4, true, load.into_iter()));
+        }
     }
 
     #[test]

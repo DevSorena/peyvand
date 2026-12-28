@@ -1,7 +1,28 @@
 # Project memory (read this first when continuing work)
 
-Last updated: 2026-11-28, after the v0.22.1 hardening pass. Keep this file short and factual;
-update it at the end of every work round.
+Last updated 2026-12-28. Older verification notes below describe their respective versions.
+
+## Mux recovery on 0.60.0-alpha.1 (2026-12-28)
+
+- Size background warm-up from aggregate load on eligible carriers. Keep the 32-carrier limit
+  and existing idle targets. Cancelled opens release their slots and closed or replaced resume
+  channels let the per-attachment forwarder exit on both ends.
+- A timeout probes the oldest unacknowledged hole. SACK evidence still permits up to eight
+  repairs per tick. Reattaching to a new carrier still replays the outstanding data.
+- The busy monitor wakes the writer for probes. Only carriers with exclusively resumable
+  work can fail over after 12 s of silence and two unanswered probes. Plain and mixed
+  streams retain the 25 s allowance. Idle timers are unchanged.
+- Each adaptive recovery action has its own cooldown. Repeated observations neither
+  reapply the previous adjustment nor extend its deadline.
+- `tests/autopilot_e2e.sh` validates the Persian outage and recovery webhook titles, including
+  the outage duration, against a local receiver.
+- The weekly TCP stress run checks exact response bodies. Its `pmtu_retry_4k` profile simulates
+  a 1 s stall and smaller writes after an oversized transfer, independently in each direction.
+  The proxy must observe a retry. This is a userspace approximation. A real MTU test is still open.
+- Use `PROFILES=pmtu_drop_4k` for the older destructive byte-deletion control. Its historical
+  results are not comparable with the retry profile. Both keep the 80% threshold.
+- To repeat the focused loopback check, build with `cargo build --locked --release` and run
+  `PROFILES="clean throttle_256k pmtu_retry_4k" REPEATS=3 bash tests/stress_harsh.sh`.
 
 ## What it is
 Peyvand Tunnel: a Rust (single `peyvand` binary, edition 2021, toolchain pinned to 1.88.0) censorship-

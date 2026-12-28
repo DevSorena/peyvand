@@ -6,7 +6,8 @@ Supports all KANI TinyNetNlp v4 harsh-network failure modes:
   --rate BPS                   per-connection bandwidth cap (throttle)
   --rst-early F                fraction F of connections RST right after first bytes
   --freeze F --freeze-at N     fraction F stall silently after N server->client bytes
-  --pmtu-drop-gt N --pmtu-p P  drop/hang chunks > N bytes with prob P (small keepalives pass)
+  --pmtu-drop-gt N --pmtu-p P  corrupt the stream by dropping large chunks (negative control)
+  --pmtu-retry-ms MS           instead simulate a TCP retransmit after MS and a smaller path MTU
   --blackhole-every S --blackhole-for S  periodic total drop windows
   --serial-delay               old model: sleep inside the pump (caps every connection at about
                                16 KiB per delay, which also starves multiplexed carriers)
@@ -25,10 +26,13 @@ ap.add_argument("--rate", type=float, default=0)
 ap.add_argument("--rst-early", type=float, default=0)
 ap.add_argument("--freeze", type=float, default=0); ap.add_argument("--freeze-at", type=int, default=16384)
 ap.add_argument("--pmtu-drop-gt", type=int, default=0); ap.add_argument("--pmtu-p", type=float, default=0.5)
+ap.add_argument("--pmtu-retry-ms", type=int)
 ap.add_argument("--blackhole-every", type=float, default=0); ap.add_argument("--blackhole-for", type=float, default=0)
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--serial-delay", action="store_true")
 a = ap.parse_args()
+if a.pmtu_retry_ms is not None and (a.pmtu_retry_ms <= 0 or a.pmtu_drop_gt <= 0):
+    ap.error("--pmtu-retry-ms requires a positive delay and --pmtu-drop-gt > 0")
 rnd = random.Random(a.seed)
 T0 = time.monotonic()
 host, port = a.target.rsplit(":", 1)
@@ -66,6 +70,30 @@ async def impair(n):
     if d > 0:
         await asyncio.sleep(d / 1000.0)
 
+async def chunks(r):
+    """Approximate PMTU discovery per direction, above TCP, without root.
+
+    A read is not an IP packet. Deleting a range from an established TCP
+    stream corrupts all subsequent frames. In retry mode, hold later bytes
+    back, retransmit the affected range in order and clamp subsequent reads.
+    """
+    limit = 16384
+    while data := await r.read(limit):
+        if 0 < a.pmtu_drop_gt < len(data) and rnd.random() < a.pmtu_p:
+            stats["pmtu_drops"] += 1
+            if a.pmtu_retry_ms is None:
+                # Preserve the destructive case for explicit negative tests.
+                await asyncio.sleep(15)
+                continue
+            limit = a.pmtu_drop_gt
+            if stats["pmtu_drops"] == 1:
+                print(f"[harsh_proxy] PMTU retry at {limit} bytes", file=sys.stderr, flush=True)
+            await asyncio.sleep(a.pmtu_retry_ms / 1000)
+            for offset in range(0, len(data), limit):
+                yield data[offset:offset + limit]
+        else:
+            yield data
+
 async def pipe(r, w, freeze_after=None, rst_first=False, peer=None):
     if a.serial_delay:
         return await pipe_serial(r, w, freeze_after, rst_first, peer)
@@ -99,20 +127,13 @@ async def pipe(r, w, freeze_after=None, rst_first=False, peer=None):
 
     wt = asyncio.create_task(writer())
     try:
-        while True:
-            data = await r.read(16384)
-            if not data:
-                break
+        async for data in chunks(r):
             if rst_first and sent == 0:
                 stats["rst"] += 1
                 hard_rst(peer)
                 hard_rst(w)
                 wt.cancel()
                 return
-            if a.pmtu_drop_gt > 0 and len(data) > a.pmtu_drop_gt and rnd.random() < a.pmtu_p:
-                stats["pmtu_drops"] += 1
-                await asyncio.sleep(15)
-                continue
             if freeze_after is not None and sent + len(data) > freeze_after:
                 stats["frozen"] += 1
                 await asyncio.sleep(3600)
@@ -137,19 +158,12 @@ async def pipe(r, w, freeze_after=None, rst_first=False, peer=None):
 async def pipe_serial(r, w, freeze_after=None, rst_first=False, peer=None):
     sent = 0
     try:
-        while True:
-            data = await r.read(16384)
-            if not data:
-                break
+        async for data in chunks(r):
             if rst_first and sent == 0:
                 stats["rst"] += 1
                 hard_rst(peer)
                 hard_rst(w)
                 return
-            if a.pmtu_drop_gt > 0 and len(data) > a.pmtu_drop_gt and rnd.random() < a.pmtu_p:
-                stats["pmtu_drops"] += 1
-                await asyncio.sleep(15)
-                continue
             await impair(len(data))
             if freeze_after is not None and sent + len(data) > freeze_after:
                 stats["frozen"] += 1

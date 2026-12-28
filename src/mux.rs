@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{sleep, timeout};
 
 pub const MUX_HDR_LEN: usize = 5;
@@ -485,6 +485,41 @@ impl MuxStream {
     }
 }
 
+/// One forwarder per attachment on both ends. Holding a strong sender to
+/// our own receiver (or its owner) would keep every completed session alive.
+fn resume_forwarder(
+    owner: &Arc<SessionOwner>,
+    carrier: &mpsc::Sender<Vec<u8>>,
+) -> mpsc::Sender<ResumeFrame> {
+    let (tx, mut rx) = mpsc::channel::<ResumeFrame>(STREAM_CHAN_CAP);
+    let id = tx.downgrade();
+    let owner = Arc::downgrade(owner);
+    let carrier = carrier.clone();
+    tokio::spawn(async move {
+        loop {
+            let frame = tokio::select! {
+                frame = rx.recv() => match frame {
+                    Some(frame) => frame,
+                    None => return,
+                },
+                _ = carrier.closed() => break,
+            };
+            if carrier
+                .send(encode_frame(CMD_RESUME, 0, &frame.encode()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        // A late failure of an old forwarder must leave its replacement intact.
+        if let (Some(owner), Some(tx)) = (owner.upgrade(), id.upgrade()) {
+            owner.detach_if_same_sender(&tx);
+        }
+    });
+    tx
+}
+
 struct CarrierState {
     pending_syn: HashMap<u32, oneshot::Sender<bool>>,
     /// session -> (epoch of the request, waiter). An ack only completes the request of the same epoch.
@@ -500,11 +535,21 @@ struct CarrierState {
 const CARRIER_STALL: Duration = Duration::from_secs(25);
 /// With work in flight, probe a quiet carrier after this long (any reply, even a PONG, proves life).
 const CARRIER_PING_AFTER: Duration = Duration::from_secs(4);
+/// Resumable sessions can move after repeated unanswered probes. Ordinary
+/// streams cannot migrate, so retain their full stall allowance.
+const RESUME_STALL: Duration = Duration::from_secs(12);
+
+fn busy_stall_limit(resumable_only: bool, unanswered: usize) -> Duration {
+    if resumable_only && unanswered >= 2 {
+        RESUME_STALL
+    } else {
+        CARRIER_STALL
+    }
+}
+
 /// An idle carrier is pinged by its writer (15 s active; 30/45 s in
 /// adaptive idle modes, see pool::IdleMode); no frame at all for the
-/// matching idle-dead threshold means dead. Busy carriers always use
-/// the fast stall path, so failover detection under demand is unchanged.
-
+/// matching idle-dead threshold means dead.
 pub struct MuxCarrier {
     tx: mpsc::Sender<Vec<u8>>,
     next_id: AtomicU32,
@@ -517,8 +562,9 @@ pub struct MuxCarrier {
     last_rx_ms: AtomicU64,
     /// Milliseconds since `created` at which the carrier became busy (0 = idle).
     busy_since_ms: AtomicU64,
-    /// Prefer a flag over try_send so a full data queue does not drop keepalives.
-    ping_pending: AtomicBool,
+    /// Wake a writer even if it is waiting on an empty data queue.
+    probe: Notify,
+    unanswered_probes: AtomicUsize,
     max_age: Duration,
     peer_pub: Vec<u8>,
     /// Exit address the underlying link was dialed to (steering/quarantine).
@@ -556,7 +602,8 @@ impl MuxCarrier {
             created: Instant::now(),
             last_rx_ms: AtomicU64::new(0),
             busy_since_ms: AtomicU64::new(0),
-            ping_pending: AtomicBool::new(false),
+            probe: Notify::new(),
+            unanswered_probes: AtomicUsize::new(0),
             max_age: effective_max_age,
             peer_pub,
             addr,
@@ -580,33 +627,29 @@ impl MuxCarrier {
                 if !c_wr.alive.load(Relaxed) {
                     break;
                 }
-                if c_wr.ping_pending.swap(false, Relaxed)
-                    && !matches!(
+                let frame = tokio::select! {
+                    biased;
+                    _ = closed_rd_wait(&mut closed_wr_rx) => break,
+                    _ = c_wr.probe.notified() => None,
+                    res = timeout(Duration::from_secs(crate::pool::idle_mode().carrier_ping_secs()), rx.recv()) => match res {
+                        Ok(Some(f)) => Some(f),
+                        Ok(None) => break,
+                        Err(_) => None,
+                    }
+                };
+                let Some(frame) = frame else {
+                    if !matches!(
                         timeout(
                             CARRIER_WRITE_TIMEOUT,
                             lw.send(&encode_frame(CMD_PING, 0, &[]))
                         )
                         .await,
                         Ok(Ok(()))
-                    )
-                {
-                    break;
-                }
-                let frame = tokio::select! {
-                    _ = closed_rd_wait(&mut closed_wr_rx) => break,
-                    res = timeout(Duration::from_secs(crate::pool::idle_mode().carrier_ping_secs()), rx.recv()) => match res {
-                        Ok(Some(f)) => f,
-                        Ok(None) => break,
-                        Err(_) => {
-                            if !matches!(
-                                timeout(CARRIER_WRITE_TIMEOUT, lw.send(&encode_frame(CMD_PING, 0, &[]))).await,
-                                Ok(Ok(()))
-                            ) {
-                                break;
-                            }
-                            continue;
-                        }
+                    ) {
+                        break;
                     }
+                    c_wr.unanswered_probes.fetch_add(1, Relaxed);
+                    continue;
                 };
                 let Ok(Ok(flen)) = timeout(CARRIER_WRITE_TIMEOUT, rx.write(&mut lw, frame)).await
                 else {
@@ -647,6 +690,7 @@ impl MuxCarrier {
                 c_rd.bytes_total.fetch_add(n as u64, Relaxed);
                 c_rd.last_rx_ms
                     .store(c_rd.created.elapsed().as_millis() as u64, Relaxed);
+                c_rd.unanswered_probes.store(0, Relaxed);
                 let Some((cmd, sid, payload)) = decode_header(&plain[..n]) else {
                     continue;
                 };
@@ -692,26 +736,19 @@ impl MuxCarrier {
                             }
                         }
                     }
-                    CMD_FIN => {
-                        let tx_s = c_rd
-                            .state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .streams
-                            .remove(&sid);
+                    CMD_FIN | CMD_RST => {
+                        let tx_s = {
+                            let mut st = c_rd.state.lock().unwrap_or_else(|e| e.into_inner());
+                            let tx_s = st.streams.remove(&sid);
+                            c_rd.active_streams.store(st.streams.len(), Relaxed);
+                            tx_s
+                        };
                         if let Some(tx_s) = tx_s {
-                            let _ = tx_s.try_send(StreamRx::Fin);
-                        }
-                    }
-                    CMD_RST => {
-                        let tx_s = c_rd
-                            .state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .streams
-                            .remove(&sid);
-                        if let Some(tx_s) = tx_s {
-                            let _ = tx_s.try_send(StreamRx::Rst);
+                            let _ = tx_s.try_send(if cmd == CMD_FIN {
+                                StreamRx::Fin
+                            } else {
+                                StreamRx::Rst
+                            });
                         }
                     }
                     CMD_PING => {
@@ -833,12 +870,12 @@ impl MuxCarrier {
                 if !c_mon.alive.load(Relaxed) {
                     break;
                 }
-                let busy = {
-                    let st = c_mon.state.lock().unwrap_or_else(|e| e.into_inner());
-                    !st.streams.is_empty()
-                        || !st.pending_syn.is_empty()
-                        || !st.pending_attach.is_empty()
-                        || !st.resumable_owners.is_empty()
+                let (busy, resumable_only) = {
+                    let mut st = c_mon.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.resumable_owners.retain(|_, o| !o.closed.load(Relaxed));
+                    let plain = !st.streams.is_empty() || !st.pending_syn.is_empty();
+                    let resume = !st.pending_attach.is_empty() || !st.resumable_owners.is_empty();
+                    (plain || resume, resume && !plain)
                 };
                 let now_ms = c_mon.created.elapsed().as_millis() as u64;
                 let last_rx = c_mon.last_rx_ms.load(Relaxed);
@@ -855,13 +892,11 @@ impl MuxCarrier {
                     Duration::from_millis(now_ms.saturating_sub(last_rx.max(bs)))
                 } else {
                     c_mon.busy_since_ms.store(0, Relaxed);
+                    c_mon.unanswered_probes.store(0, Relaxed);
                     Duration::from_millis(now_ms.saturating_sub(last_rx))
                 };
-                if busy && quiet >= CARRIER_PING_AFTER {
-                    c_mon.ping_pending.store(true, Relaxed);
-                }
                 let limit = if busy {
-                    CARRIER_STALL
+                    busy_stall_limit(resumable_only, c_mon.unanswered_probes.load(Relaxed))
                 } else {
                     Duration::from_secs(crate::pool::idle_mode().carrier_idle_dead_secs())
                 };
@@ -874,6 +909,9 @@ impl MuxCarrier {
                     c_mon.mark_dead();
                     let _ = closed_mon.send(true);
                     break;
+                }
+                if busy && quiet >= CARRIER_PING_AFTER {
+                    c_mon.probe.notify_one();
                 }
             }
         });
@@ -920,7 +958,10 @@ impl MuxCarrier {
         if st.streams.remove(&sid).is_some() {
             self.active_streams.store(st.streams.len(), Relaxed);
         }
-        st.pending_syn.remove(&sid);
+        if st.pending_syn.remove(&sid).is_some() {
+            // Timed out or cancelled while the peer was connecting.
+            let _ = self.tx.try_send(encode_frame(CMD_RST, sid, &[]));
+        }
     }
 
     pub fn is_usable(&self) -> bool {
@@ -985,14 +1026,40 @@ impl MuxCarrier {
         if !self.is_usable() {
             bail!("mux carrier not usable");
         }
-        struct AttachingGuard<'a>(&'a SessionOwner);
+        // An outer SOCKS timeout can drop this future at any await, including
+        // after its ACK was consumed but before replay finished.
+        struct AttachingGuard<'a> {
+            carrier: &'a MuxCarrier,
+            owner: &'a SessionOwner,
+            epoch: u32,
+            attached: bool,
+        }
         impl Drop for AttachingGuard<'_> {
             fn drop(&mut self) {
-                self.0.set_attaching(false);
+                if !self.attached {
+                    let mut st = self.carrier.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let id = &self.owner.session_id;
+                    if st
+                        .pending_attach
+                        .get(id)
+                        .is_some_and(|(e, _)| *e == self.epoch)
+                    {
+                        st.pending_attach.remove(id);
+                    }
+                    if self.owner.current_epoch() == self.epoch {
+                        st.resumable_owners.remove(id);
+                    }
+                }
+                self.owner.set_attaching(false);
             }
         }
         owner.set_attaching(true);
-        let _attaching = AttachingGuard(owner);
+        let mut guard = AttachingGuard {
+            carrier: self,
+            owner,
+            epoch,
+            attached: false,
+        };
         let (ack_tx, ack_rx) = oneshot::channel();
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1033,51 +1100,19 @@ impl MuxCarrier {
             .await
             .is_err()
         {
-            {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.pending_attach.remove(&owner.session_id);
-                st.resumable_owners.remove(&owner.session_id);
-            }
             self.mark_dead();
             bail!("failed to send AttachReq");
         }
 
         match timeout(Duration::from_secs(20), ack_rx).await {
             Ok(Ok((true, peer_ack_seq))) => {
-                let (r_tx, mut r_rx) = mpsc::channel::<ResumeFrame>(STREAM_CHAN_CAP);
-                let tx_fwd = self.tx.clone();
-                let owner_fwd = owner.clone();
-                let tx_id = r_tx.clone();
-                tokio::spawn(async move {
-                    while let Some(rf) = r_rx.recv().await {
-                        if tx_fwd
-                            .send(encode_frame(CMD_RESUME, 0, &rf.encode()))
-                            .await
-                            .is_err()
-                        {
-                            // Must not remove the session from resumable_owners: this task
-                            // also exits when a newer attach replaces r_tx, and deleting
-                            // the owner then black-holed SeqData after resume (bulk = 0 bytes).
-                            owner_fwd.detach_if_same_sender(&tx_id);
-                            break;
-                        }
-                    }
-                });
+                let r_tx = resume_forwarder(owner, &self.tx);
                 owner.reattach_carrier(epoch, peer_ack_seq, r_tx).await?;
+                guard.attached = true;
                 Ok(true)
             }
-            Ok(Ok((false, _))) => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.pending_attach.remove(&owner.session_id);
-                st.resumable_owners.remove(&owner.session_id);
-                Ok(false)
-            }
-            _ => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.pending_attach.remove(&owner.session_id);
-                st.resumable_owners.remove(&owner.session_id);
-                bail!("AttachReq timeout or carrier closed")
-            }
+            Ok(Ok((false, _))) => Ok(false),
+            _ => bail!("AttachReq timeout or carrier closed"),
         }
     }
 
@@ -1096,25 +1131,19 @@ impl MuxCarrier {
         if registry.insert(owner.clone()).is_err() {
             return ResumableOpenResult::CarrierDead;
         }
-        match self.attach_session(&owner, 1, true).await {
+        // Acquire the registry cleanup guard before the first cancellable await.
+        let stream = ResumableMuxStream {
+            owner,
+            to_socket_rx: to_sock_rx,
+            registry: registry.clone(),
+        };
+        match self.attach_session(&stream.owner, 1, true).await {
             Ok(true) => {
                 stats::MUX_STREAMS_OPENED.fetch_add(1, Relaxed);
-                ResumableOpenResult::Opened(ResumableMuxStream {
-                    owner,
-                    to_socket_rx: to_sock_rx,
-                    registry: registry.clone(),
-                })
+                ResumableOpenResult::Opened(stream)
             }
-            Ok(false) => {
-                owner.close();
-                registry.remove(&owner.session_id);
-                ResumableOpenResult::Refused
-            }
-            Err(_) => {
-                owner.close();
-                registry.remove(&owner.session_id);
-                ResumableOpenResult::CarrierDead
-            }
+            Ok(false) => ResumableOpenResult::Refused,
+            Err(_) => ResumableOpenResult::CarrierDead,
         }
     }
 
@@ -1134,36 +1163,29 @@ impl MuxCarrier {
             st.streams.insert(sid, rx_tx);
             self.active_streams.store(st.streams.len(), Relaxed);
         }
+        let stream = MuxStream {
+            id: sid,
+            tx: self.tx.clone(),
+            rx: rx_rx,
+            carrier: self.clone(),
+        };
         if self
             .tx
             .send(encode_frame(CMD_SYN, sid, target_addr))
             .await
             .is_err()
         {
-            self.remove_stream(sid);
             self.mark_dead();
             return MuxOpenResult::CarrierDead;
         }
         match timeout(Duration::from_secs(10), syn_rx).await {
             Ok(Ok(true)) => {
                 stats::MUX_STREAMS_OPENED.fetch_add(1, Relaxed);
-                MuxOpenResult::Opened(MuxStream {
-                    id: sid,
-                    tx: self.tx.clone(),
-                    rx: rx_rx,
-                    carrier: self.clone(),
-                })
+                MuxOpenResult::Opened(stream)
             }
-            Ok(Ok(false)) => {
-                self.remove_stream(sid);
-                MuxOpenResult::Refused
-            }
-            _ => {
-                // One slow SYN must not kill every resumable session on this carrier.
-                self.remove_stream(sid);
-                let _ = self.tx.try_send(encode_frame(CMD_RST, sid, &[]));
-                MuxOpenResult::CarrierDead
-            }
+            Ok(Ok(false)) => MuxOpenResult::Refused,
+            // Dropping the provisional stream resets only this pending open.
+            _ => MuxOpenResult::CarrierDead,
         }
     }
 }
@@ -1398,23 +1420,7 @@ pub(crate) async fn serve_exit_method(
                                 };
                                 let tx_re = tx.clone();
                                 tokio::spawn(async move {
-                                    let (r_tx, mut r_rx) =
-                                        mpsc::channel::<ResumeFrame>(STREAM_CHAN_CAP);
-                                    let tx_fwd = tx_re.clone();
-                                    let owner_fwd = existing.clone();
-                                    let tx_id = r_tx.clone();
-                                    tokio::spawn(async move {
-                                        while let Some(rf) = r_rx.recv().await {
-                                            if tx_fwd
-                                                .send(encode_frame(CMD_RESUME, 0, &rf.encode()))
-                                                .await
-                                                .is_err()
-                                            {
-                                                owner_fwd.detach_if_same_sender(&tx_id);
-                                                break;
-                                            }
-                                        }
-                                    });
+                                    let r_tx = resume_forwarder(&existing, &tx_re);
                                     let peer_ack = existing
                                         .dataplane
                                         .lock()
@@ -1499,23 +1505,7 @@ pub(crate) async fn serve_exit_method(
                                     if reg_c.insert(owner.clone()).is_err() {
                                         return;
                                     }
-                                    let (r_tx, mut r_rx) =
-                                        mpsc::channel::<ResumeFrame>(STREAM_CHAN_CAP);
-                                    let tx_fwd = tx_init.clone();
-                                    let owner_fwd = owner.clone();
-                                    let tx_id = r_tx.clone();
-                                    tokio::spawn(async move {
-                                        while let Some(rf) = r_rx.recv().await {
-                                            if tx_fwd
-                                                .send(encode_frame(CMD_RESUME, 0, &rf.encode()))
-                                                .await
-                                                .is_err()
-                                            {
-                                                owner_fwd.detach_if_same_sender(&tx_id);
-                                                break;
-                                            }
-                                        }
-                                    });
+                                    let r_tx = resume_forwarder(&owner, &tx_init);
                                     let _ = owner.reattach_carrier(epoch, last_ack_seq, r_tx).await;
                                     let ack_msg = ResumeFrame::AttachAck {
                                         session_id,
@@ -1785,6 +1775,154 @@ mod tests {
     use crate::util::encode_sockaddr;
     use tokio::io::duplex;
     use tokio::net::TcpListener;
+
+    async fn test_carrier() -> (Arc<MuxCarrier>, Link) {
+        let (sk, pk) = link::keygen().unwrap();
+        let (xsk, xpk) = link::keygen().unwrap();
+        let (a, b) = duplex(1 << 16);
+        let allowed = [pk];
+        let (client, server) = tokio::join!(
+            link::initiate(Box::new(a), &sk, &xpk),
+            link::respond(Box::new(b), &xsk, &allowed),
+        );
+        (
+            MuxCarrier::spawn(client.unwrap(), Duration::from_secs(60)),
+            server.unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn busy_probe_wakes_a_waiting_writer_and_any_reply_resets_it() {
+        let (carrier, mut exit) = test_carrier().await;
+        tokio::task::yield_now().await;
+        for expected in 1..=2 {
+            carrier.probe.notify_one();
+            let frame = timeout(Duration::from_secs(2), exit.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame[0], CMD_PING);
+            assert_eq!(carrier.unanswered_probes.load(Relaxed), expected);
+        }
+        // The reply to this peer PING shows the reader has processed the frame.
+        exit.send(&encode_frame(CMD_PING, 0, &[])).await.unwrap();
+        let reply = timeout(Duration::from_secs(2), exit.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply[0], CMD_PONG);
+        assert_eq!(carrier.unanswered_probes.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn only_resumable_traffic_gets_early_failover_after_multiple_probes() {
+        assert_eq!(busy_stall_limit(false, 10), CARRIER_STALL);
+        assert_eq!(busy_stall_limit(true, 0), CARRIER_STALL);
+        assert_eq!(busy_stall_limit(true, 1), CARRIER_STALL);
+        assert_eq!(busy_stall_limit(true, 2), RESUME_STALL);
+    }
+
+    #[tokio::test]
+    async fn cancelled_opens_release_streams_and_pending_replies() {
+        for resume in [false, true] {
+            let (carrier, mut exit) = test_carrier().await;
+            let registry = Arc::new(SessionRegistry::new());
+            let open = async {
+                if resume {
+                    let _ = carrier.open_resumable_stream(&[], &registry).await;
+                } else {
+                    let _ = carrier.open_stream(&[]).await;
+                }
+            };
+            // Cancel after the request hit the wire but before a peer response,
+            // as happens when the outer SOCKS deadline beats the mux deadline.
+            tokio::select! {
+                _ = open => panic!("unexpected reply"),
+                msg = timeout(Duration::from_secs(2), exit.recv()) => {
+                    assert_eq!(msg.unwrap().unwrap()[0], if resume { CMD_RESUME } else { CMD_SYN });
+                }
+            }
+            assert_eq!(carrier.load(), 0, "resume={resume}");
+            assert_eq!(registry.active_count(), 0);
+            assert!(carrier.close_if_idle());
+        }
+    }
+
+    #[tokio::test]
+    async fn replacing_a_resume_sender_retires_only_the_old_forwarder() {
+        let (socket, _rx) = mpsc::channel(1);
+        let owner = SessionOwner::new(vec![], vec![], socket);
+        let (old, mut old_frames) = mpsc::channel(1);
+        let (new, mut new_frames) = mpsc::channel(1);
+        owner
+            .reattach_carrier(1, 0, resume_forwarder(&owner, &old))
+            .await
+            .unwrap();
+        drop(old);
+        owner
+            .reattach_carrier(2, 0, resume_forwarder(&owner, &new))
+            .await
+            .unwrap();
+        drop(new);
+        let deadline = Duration::from_secs(1);
+        assert!(timeout(deadline, old_frames.recv())
+            .await
+            .unwrap()
+            .is_none());
+        assert!(!owner.is_detached());
+        owner
+            .send_from_socket(b"after recovery".to_vec(), deadline)
+            .await
+            .unwrap();
+        let msg = timeout(deadline, new_frames.recv()).await.unwrap().unwrap();
+        let (_, _, payload) = decode_header(&msg).unwrap();
+        assert!(matches!(ResumeFrame::decode(payload).unwrap(),
+            ResumeFrame::SeqData { epoch: 2, payload, .. } if payload == b"after recovery"));
+        owner.close();
+        assert!(timeout(deadline, new_frames.recv())
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn closed_resume_stream_releases_its_forwarder() {
+        let (carrier, mut exit) = test_carrier().await;
+        let registry = Arc::new(SessionRegistry::new());
+        let accept = async {
+            let msg = exit.recv().await.unwrap();
+            let (_, _, payload) = decode_header(&msg).unwrap();
+            let ResumeFrame::AttachReq {
+                session_id, epoch, ..
+            } = ResumeFrame::decode(payload).unwrap()
+            else {
+                panic!("expected attach")
+            };
+            let ack = ResumeFrame::AttachAck {
+                session_id,
+                epoch,
+                peer_ack_seq: 0,
+                accepted: true,
+            };
+            exit.send(&encode_frame(CMD_RESUME, 0, &ack.encode()))
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::join!(carrier.open_resumable_stream(&[], &registry), accept);
+        let ResumableOpenResult::Opened(stream) = result else {
+            panic!("expected open")
+        };
+        let weak = Arc::downgrade(&stream.owner);
+        drop(stream);
+        assert!(carrier.close_if_idle());
+        timeout(Duration::from_secs(1), async {
+            while weak.upgrade().is_some() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a forwarder retained its closed session");
+    }
 
     #[test]
     fn tizpar_recognizes_the_whole_resume_id_in_data_and_fin() {

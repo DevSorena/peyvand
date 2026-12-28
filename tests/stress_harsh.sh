@@ -26,10 +26,12 @@ T=$(mktemp -d); PIDS=""
 cleanup() { for p in $PIDS; do kill "$p" 2>/dev/null; done; rm -rf "$T"; }
 trap cleanup EXIT
 
+head -c 65536 /dev/urandom > "$T/body.bin" || exit 1
 cat >"$T/origin.py" <<'PY'
-import asyncio, os
+import asyncio
+from pathlib import Path
 BODY_OK = b"STRESS-OK\n"
-BODY_64K = os.urandom(65536)
+BODY_64K = Path(__file__).with_name("body.bin").read_bytes()
 async def handle(r, w):
     try:
         req = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 10)
@@ -49,8 +51,10 @@ PY
 
 cat >"$T/socks_stress.py" <<'PY'
 import asyncio, json, socket, struct, subprocess, sys, time
+from pathlib import Path
 socks_h, socks_p = sys.argv[1].rsplit(":", 1)
 socks_p, path, conc, timeout_s = int(socks_p), sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+expected = Path(__file__).with_name("body.bin").read_bytes() if path == "/small.bin" else b"STRESS-OK\n"
 
 def rss_mb():
     try:
@@ -70,7 +74,8 @@ async def one():
         if (await asyncio.wait_for(r.readexactly(10), timeout_s))[1] != 0: return (False, 0.0, 0)
         w.write(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode()); await w.drain()
         data = await asyncio.wait_for(r.read(), timeout_s)
-        ok = b"200 OK" in data[:64] and (len(data) >= 65536 if path == "/small.bin" else b"STRESS-OK" in data)
+        header, _, body = data.partition(b"\r\n\r\n")
+        ok = header.startswith(b"HTTP/1.1 200 OK\r\n") and body == expected
         return (ok, (time.monotonic() - t0) * 1000.0, len(data))
     except Exception:
         return (False, 0.0, 0)
@@ -108,21 +113,23 @@ declare -A OPTS=(
   [throttle_256k]="--rate 262144 --delay 80"
   [rst_early30]="--rst-early 0.30"
   [freeze16k_30]="--freeze 0.30 --freeze-at 16384"
+  # Keep the byte-deletion case available as a manual negative control.
   [pmtu_drop_4k]="--pmtu-drop-gt 4096 --pmtu-p 0.60"
+  [pmtu_retry_4k]="--pmtu-drop-gt 4096 --pmtu-p 0.60 --pmtu-retry-ms 1000"
   [blackhole_burst]="--blackhole-every 20 --blackhole-for 4"
   [hostile_mix]="--delay 120 --jitter 60 --retx 0.12 --rst-early 0.10 --freeze 0.10 --rate 524288"
 )
 declare -A LABEL=(
   [clean]="healthy" [lat300_jit100]="throttle" [loss10_retx]="throttle" [loss25_retx]="throttle"
   [throttle_256k]="throttle" [rst_early30]="early_rst" [freeze16k_30]="byte_freeze"
-  [pmtu_drop_4k]="pmtu_drop" [blackhole_burst]="route_or_dns_fail" [hostile_mix]="throttle"
+  [pmtu_drop_4k]="pmtu_drop" [pmtu_retry_4k]="pmtu_drop" [blackhole_burst]="route_or_dns_fail" [hostile_mix]="throttle"
 )
 declare -A MINOK=(
   [clean]=95 [lat300_jit100]=90 [loss10_retx]=90 [loss25_retx]=75 [throttle_256k]=85
-  [rst_early30]=80 [freeze16k_30]=80 [pmtu_drop_4k]=80 [blackhole_burst]=70 [hostile_mix]=65
+  [rst_early30]=80 [freeze16k_30]=80 [pmtu_drop_4k]=80 [pmtu_retry_4k]=80 [blackhole_burst]=70 [hostile_mix]=65
 )
 [ "${STRICT:-0}" = 1 ] && for k in "${!MINOK[@]}"; do MINOK[$k]=95; done
-ORDER="${PROFILES:-clean lat300_jit100 loss10_retx loss25_retx throttle_256k rst_early30 freeze16k_30 pmtu_drop_4k blackhole_burst hostile_mix}"
+ORDER="${PROFILES:-clean lat300_jit100 loss10_retx loss25_retx throttle_256k rst_early30 freeze16k_30 pmtu_retry_4k blackhole_burst hostile_mix}"
 
 echo "=== PEYVAND HARSH STRESS (NLP_MODE=$PEYVAND_NLP_MODE, STEPS=$STEPS, POOL=$POOL) ==="
 FAIL=0
@@ -231,10 +238,14 @@ PY
     done
     echo "  post-storm recovery: $rec"; [ "$rec" = yes ] || FAIL=1
   fi
+  if [ "$name" = pmtu_retry_4k ] && ! grep -q 'PMTU retry at 4096 bytes' "$T/proxy-$name.log"; then
+    echo "  FAIL: no oversized transfer triggered PMTU recovery"
+    FAIL=1
+  fi
   grep -h "harsh_proxy" "$T/proxy-$name.log" | tail -1 || true
   kill $PX $EXP $ENP 2>/dev/null; wait $PX $EXP $ENP 2>/dev/null; sleep 1
 done
 
 echo; echo "JSON reports: $OUT/*.json | Real-log replay dataset: $OUT/replay_dataset.jsonl"
-[ $FAIL -eq 0 ] && echo "ALL 10 PROFILES PASS" || echo "SOME PROFILES FAILED"
+[ $FAIL -eq 0 ] && echo "ALL SELECTED PROFILES PASS" || echo "SOME PROFILES FAILED"
 exit $FAIL

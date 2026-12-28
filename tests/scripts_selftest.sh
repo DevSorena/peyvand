@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline self-test of the test/stress TOOLING itself (no peyvand binary, no root, no network):
 #   - scripts/stress_live_300.sh against a local SOCKS5 + HTTP origin
-#   - tests/harsh_proxy.py: transparent forwarding, added delay, early-RST mode
+#   - tests/harsh_proxy.py: transparent forwarding, delay, early RST, PMTU recovery
 #   - scripts/ab_compare.py and scripts/check_baseline_regression.py gates
 # Usage: bash tests/scripts_selftest.sh
 set -u
@@ -48,6 +48,28 @@ python3 "$HERE/harsh_proxy.py" "127.0.0.1:$DP" "127.0.0.1:$HP" --delay 150 >/dev
 sleep 1
 S=$(date +%s%N); curl -s --max-time 20 "http://127.0.0.1:$DP/payload.bin" -o /dev/null; E=$(( ($(date +%s%N) - S) / 1000000 ))
 check "--delay 150 adds latency (${E} ms >= 250)" "$([ "$E" -ge 250 ] && echo yes || echo no)"
+
+# A synthetic loss must really stall a transfer and then preserve every byte.
+for mode in pipelined serial; do
+  MP=$(freeport); extra=()
+  [ "$mode" = serial ] && extra+=(--serial-delay)
+  python3 "$HERE/harsh_proxy.py" "127.0.0.1:$MP" "127.0.0.1:$HP" \
+    --pmtu-drop-gt 4096 --pmtu-p 1 --pmtu-retry-ms 200 "${extra[@]}" 2>"$T/pmtu-$mode.log" & PIDS="$PIDS $!"
+  sleep 1
+  S=$(date +%s%N)
+  GOT=$(curl -fsS --max-time 5 "http://127.0.0.1:$MP/payload.bin" | sha256sum | cut -d' ' -f1)
+  E=$(( ($(date +%s%N) - S) / 1000000 ))
+  check "PMTU $mode retries a large transfer byte-exact after a stall (${E} ms)" \
+    "$([ "$WANT" = "$GOT" ] && [ "$E" -ge 190 ] && grep -q 'PMTU retry at 4096 bytes' "$T/pmtu-$mode.log" && echo yes || echo no)"
+done
+
+# Without a retry budget the old corruption case must still break a transfer.
+NP=$(freeport)
+python3 "$HERE/harsh_proxy.py" "127.0.0.1:$NP" "127.0.0.1:$HP" \
+  --pmtu-drop-gt 4096 --pmtu-p 1 >/dev/null 2>&1 & PIDS="$PIDS $!"
+sleep 1
+curl -s --max-time 1 "http://127.0.0.1:$NP/payload.bin" -o "$T/dropped.bin"
+check "PMTU byte deletion still stalls without retry" "$([ $? -eq 28 ] && echo yes || echo no)"
 
 echo "== ab_compare.py / check_baseline_regression.py"
 mk() { python3 -I - "$1" "$2" "$3" "$4" "$5" <<'PY'

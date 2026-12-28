@@ -47,7 +47,7 @@ impl PathPattern {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RecoveryAction {
     Keep,
     ReconnectWithBackoff,
@@ -93,18 +93,12 @@ pub struct RecoveryDecision {
     pub cooldown: Duration,
 }
 
+#[derive(Default)]
 pub struct RecoveryController {
-    last_action: Option<(RecoveryAction, Instant)>,
+    // At most one entry per action. A new fault must not replay the previous
+    // adjustment or let an intervening action bypass an existing cooldown.
+    cooldown_until: HashMap<RecoveryAction, Instant>,
     consecutive_bad: u8,
-}
-
-impl Default for RecoveryController {
-    fn default() -> Self {
-        Self {
-            last_action: None,
-            consecutive_bad: 0,
-        }
-    }
 }
 
 impl RecoveryController {
@@ -178,20 +172,17 @@ impl RecoveryController {
         self.consecutive_bad = self.consecutive_bad.saturating_add(1);
 
         // Keep a short hysteresis so a single glitch does not thrash the tunnel.
-        let action = if self.consecutive_bad < 2 {
+        let action = if self.consecutive_bad < 2
+            || self
+                .cooldown_until
+                .get(&action)
+                .is_some_and(|until| now < *until)
+        {
             RecoveryAction::Keep
-        } else if let Some((previous, at)) = self.last_action {
-            if now.duration_since(at) < cooldown {
-                previous
-            } else {
-                action
-            }
         } else {
+            self.cooldown_until.insert(action, now + cooldown);
             action
         };
-        if action != RecoveryAction::Keep {
-            self.last_action = Some((action, now));
-        }
         RecoveryDecision {
             pattern,
             action,
@@ -1468,6 +1459,43 @@ mod tests {
             c.observe(o, t + Duration::from_secs(1)).action,
             RecoveryAction::ReduceConcurrency
         );
+    }
+
+    #[test]
+    fn cooldown_does_not_compound_or_slide_during_a_burst() {
+        let rt = AdaptiveRuntime::new(1024);
+        let start = Instant::now();
+        for i in 0..200 {
+            rt.record_at(
+                TransportEvent::KeepaliveOk,
+                32,
+                start + Duration::from_millis(i),
+            );
+        }
+        assert_eq!(rt.current_concurrency_cap(), 512);
+        let next = start + Duration::from_secs(25) + Duration::from_millis(1);
+        assert_eq!(
+            rt.record_at(TransportEvent::KeepaliveOk, 32, next).action,
+            RecoveryAction::ReduceConcurrency
+        );
+        assert_eq!(rt.current_concurrency_cap(), 256);
+    }
+
+    #[test]
+    fn cooldown_does_not_replay_a_previous_action_for_a_new_fault() {
+        let mut c = RecoveryController::default();
+        let mut o = obs();
+        let t = Instant::now();
+        o.queue_depth = 32;
+        c.observe(o, t);
+        assert_eq!(c.observe(o, t).action, RecoveryAction::ReduceConcurrency);
+        o.mtu_probe_failed = true;
+        assert_eq!(
+            c.observe(o, t).action,
+            RecoveryAction::RecommendSmallerFrame
+        );
+        o.mtu_probe_failed = false;
+        assert_eq!(c.observe(o, t).action, RecoveryAction::Keep);
     }
 
     #[test]

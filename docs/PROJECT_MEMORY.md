@@ -9,6 +9,11 @@ Last updated 2026-12-28. Older verification notes below describe their respectiv
   channels let the per-attachment forwarder exit on both ends.
 - A timeout probes the oldest unacknowledged hole. SACK evidence still permits up to eight
   repairs per tick. Reattaching to a new carrier still replays the outstanding data.
+- The busy monitor wakes the writer for probes. Only carriers with exclusively resumable
+  work can fail over after 12 s of silence and two unanswered probes. Plain and mixed
+  streams retain the 25 s allowance. Idle timers are unchanged.
+- Each adaptive recovery action has its own cooldown. Repeated observations neither
+  reapply the previous adjustment nor extend its deadline.
 - `tests/autopilot_e2e.sh` validates the Persian outage and recovery webhook titles, including
   the outage duration, against a local receiver.
 - The weekly TCP stress run checks exact response bodies. Its `pmtu_retry_4k` profile simulates

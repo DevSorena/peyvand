@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{sleep, timeout};
 
 pub const MUX_HDR_LEN: usize = 5;
@@ -535,11 +535,21 @@ struct CarrierState {
 const CARRIER_STALL: Duration = Duration::from_secs(25);
 /// With work in flight, probe a quiet carrier after this long (any reply, even a PONG, proves life).
 const CARRIER_PING_AFTER: Duration = Duration::from_secs(4);
+/// Resumable sessions can move after repeated unanswered probes. Ordinary
+/// streams cannot migrate, so retain their full stall allowance.
+const RESUME_STALL: Duration = Duration::from_secs(12);
+
+fn busy_stall_limit(resumable_only: bool, unanswered: usize) -> Duration {
+    if resumable_only && unanswered >= 2 {
+        RESUME_STALL
+    } else {
+        CARRIER_STALL
+    }
+}
+
 /// An idle carrier is pinged by its writer (15 s active; 30/45 s in
 /// adaptive idle modes, see pool::IdleMode); no frame at all for the
-/// matching idle-dead threshold means dead. Busy carriers always use
-/// the fast stall path, so failover detection under demand is unchanged.
-
+/// matching idle-dead threshold means dead.
 pub struct MuxCarrier {
     tx: mpsc::Sender<Vec<u8>>,
     next_id: AtomicU32,
@@ -552,8 +562,9 @@ pub struct MuxCarrier {
     last_rx_ms: AtomicU64,
     /// Milliseconds since `created` at which the carrier became busy (0 = idle).
     busy_since_ms: AtomicU64,
-    /// Prefer a flag over try_send so a full data queue does not drop keepalives.
-    ping_pending: AtomicBool,
+    /// Wake a writer even if it is waiting on an empty data queue.
+    probe: Notify,
+    unanswered_probes: AtomicUsize,
     max_age: Duration,
     peer_pub: Vec<u8>,
     /// Exit address the underlying link was dialed to (steering/quarantine).
@@ -591,7 +602,8 @@ impl MuxCarrier {
             created: Instant::now(),
             last_rx_ms: AtomicU64::new(0),
             busy_since_ms: AtomicU64::new(0),
-            ping_pending: AtomicBool::new(false),
+            probe: Notify::new(),
+            unanswered_probes: AtomicUsize::new(0),
             max_age: effective_max_age,
             peer_pub,
             addr,
@@ -615,33 +627,29 @@ impl MuxCarrier {
                 if !c_wr.alive.load(Relaxed) {
                     break;
                 }
-                if c_wr.ping_pending.swap(false, Relaxed)
-                    && !matches!(
+                let frame = tokio::select! {
+                    biased;
+                    _ = closed_rd_wait(&mut closed_wr_rx) => break,
+                    _ = c_wr.probe.notified() => None,
+                    res = timeout(Duration::from_secs(crate::pool::idle_mode().carrier_ping_secs()), rx.recv()) => match res {
+                        Ok(Some(f)) => Some(f),
+                        Ok(None) => break,
+                        Err(_) => None,
+                    }
+                };
+                let Some(frame) = frame else {
+                    if !matches!(
                         timeout(
                             CARRIER_WRITE_TIMEOUT,
                             lw.send(&encode_frame(CMD_PING, 0, &[]))
                         )
                         .await,
                         Ok(Ok(()))
-                    )
-                {
-                    break;
-                }
-                let frame = tokio::select! {
-                    _ = closed_rd_wait(&mut closed_wr_rx) => break,
-                    res = timeout(Duration::from_secs(crate::pool::idle_mode().carrier_ping_secs()), rx.recv()) => match res {
-                        Ok(Some(f)) => f,
-                        Ok(None) => break,
-                        Err(_) => {
-                            if !matches!(
-                                timeout(CARRIER_WRITE_TIMEOUT, lw.send(&encode_frame(CMD_PING, 0, &[]))).await,
-                                Ok(Ok(()))
-                            ) {
-                                break;
-                            }
-                            continue;
-                        }
+                    ) {
+                        break;
                     }
+                    c_wr.unanswered_probes.fetch_add(1, Relaxed);
+                    continue;
                 };
                 let Ok(Ok(flen)) = timeout(CARRIER_WRITE_TIMEOUT, rx.write(&mut lw, frame)).await
                 else {
@@ -682,6 +690,7 @@ impl MuxCarrier {
                 c_rd.bytes_total.fetch_add(n as u64, Relaxed);
                 c_rd.last_rx_ms
                     .store(c_rd.created.elapsed().as_millis() as u64, Relaxed);
+                c_rd.unanswered_probes.store(0, Relaxed);
                 let Some((cmd, sid, payload)) = decode_header(&plain[..n]) else {
                     continue;
                 };
@@ -861,13 +870,12 @@ impl MuxCarrier {
                 if !c_mon.alive.load(Relaxed) {
                     break;
                 }
-                let busy = {
+                let (busy, resumable_only) = {
                     let mut st = c_mon.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.resumable_owners.retain(|_, o| !o.closed.load(Relaxed));
-                    !st.streams.is_empty()
-                        || !st.pending_syn.is_empty()
-                        || !st.pending_attach.is_empty()
-                        || !st.resumable_owners.is_empty()
+                    let plain = !st.streams.is_empty() || !st.pending_syn.is_empty();
+                    let resume = !st.pending_attach.is_empty() || !st.resumable_owners.is_empty();
+                    (plain || resume, resume && !plain)
                 };
                 let now_ms = c_mon.created.elapsed().as_millis() as u64;
                 let last_rx = c_mon.last_rx_ms.load(Relaxed);
@@ -884,13 +892,11 @@ impl MuxCarrier {
                     Duration::from_millis(now_ms.saturating_sub(last_rx.max(bs)))
                 } else {
                     c_mon.busy_since_ms.store(0, Relaxed);
+                    c_mon.unanswered_probes.store(0, Relaxed);
                     Duration::from_millis(now_ms.saturating_sub(last_rx))
                 };
-                if busy && quiet >= CARRIER_PING_AFTER {
-                    c_mon.ping_pending.store(true, Relaxed);
-                }
                 let limit = if busy {
-                    CARRIER_STALL
+                    busy_stall_limit(resumable_only, c_mon.unanswered_probes.load(Relaxed))
                 } else {
                     Duration::from_secs(crate::pool::idle_mode().carrier_idle_dead_secs())
                 };
@@ -903,6 +909,9 @@ impl MuxCarrier {
                     c_mon.mark_dead();
                     let _ = closed_mon.send(true);
                     break;
+                }
+                if busy && quiet >= CARRIER_PING_AFTER {
+                    c_mon.probe.notify_one();
                 }
             }
         });
@@ -1780,6 +1789,37 @@ mod tests {
             MuxCarrier::spawn(client.unwrap(), Duration::from_secs(60)),
             server.unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn busy_probe_wakes_a_waiting_writer_and_any_reply_resets_it() {
+        let (carrier, mut exit) = test_carrier().await;
+        tokio::task::yield_now().await;
+        for expected in 1..=2 {
+            carrier.probe.notify_one();
+            let frame = timeout(Duration::from_secs(2), exit.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame[0], CMD_PING);
+            assert_eq!(carrier.unanswered_probes.load(Relaxed), expected);
+        }
+        // The reply to this peer PING shows the reader has processed the frame.
+        exit.send(&encode_frame(CMD_PING, 0, &[])).await.unwrap();
+        let reply = timeout(Duration::from_secs(2), exit.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply[0], CMD_PONG);
+        assert_eq!(carrier.unanswered_probes.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn only_resumable_traffic_gets_early_failover_after_multiple_probes() {
+        assert_eq!(busy_stall_limit(false, 10), CARRIER_STALL);
+        assert_eq!(busy_stall_limit(true, 0), CARRIER_STALL);
+        assert_eq!(busy_stall_limit(true, 1), CARRIER_STALL);
+        assert_eq!(busy_stall_limit(true, 2), RESUME_STALL);
     }
 
     #[tokio::test]

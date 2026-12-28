@@ -13,10 +13,24 @@ EX=$("$B" keygen); EXPK=$(echo "$EX"|awk '/public/{print $2}'); EXSK=$(echo "$EX
 EN=$("$B" keygen); ENPK=$(echo "$EN"|awk '/public/{print $2}'); ENSK=$(echo "$EN"|awk '/private/{print $2}')
 S=$("$B" secret)
 cat > hook.py <<'PY'
-import http.server
+import http.server, json
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        n=int(self.headers.get('content-length',0)); open('hook.log','ab').write(self.rfile.read(n)+b'\n')
+        event = json.loads(self.rfile.read(int(self.headers['content-length'])))
+        text = event.get('text', '')
+        if self.path != '/hook' or event.get('source') != 'peyvand' or not event.get('host'):
+            self.send_error(400)
+            return
+        # Match the structured Persian title, never incidental English words
+        # like "down" in a separate waiting or diagnostic message.
+        if text.startswith('🚨 پیوند | قطعی تانل —'):
+            kind = 'down'
+        elif text.startswith('✅ پیوند | برگشت تانل —') and '\nمدت قطعی: ' in text:
+            kind = 'recovered'
+        else:
+            kind = 'other'
+        with open('hook.log', 'a') as log:
+            print(kind, file=log)
         self.send_response(200); self.end_headers()
     def log_message(self,*a): pass
 http.server.HTTPServer(('127.0.0.1',9911),H).serve_forever()
@@ -42,8 +56,8 @@ for i in $(seq 1 20); do grep -q "recovered" ap.state 2>/dev/null && break; slee
 echo "   --- autopilot status"; "$B" autopilot --state "$T/ap.state" | sed 's/^/   /'
 grep -q "^E|[0-9]*|recovered|" ap.state && ok "tunnel recovered on the UDP carrier" || bad "tunnel recovered on the UDP carrier"
 ! grep -q "^E|[0-9]*|switched|" ap.state && ok "autopilot did not switch needlessly (pool failover was faster)" || bad "needless switch"
-sleep 3
-grep -q "down" hook.log 2>/dev/null && ok "webhook got the down alert" || bad "webhook got the down alert"
-grep -q "recovered" hook.log 2>/dev/null && ok "webhook got the recovered alert" || bad "webhook got the recovered alert"
+for i in $(seq 1 50); do grep -qx recovered hook.log 2>/dev/null && break; sleep 0.1; done
+grep -qx down hook.log 2>/dev/null && ok "webhook got the down alert" || bad "webhook got the down alert"
+grep -qx recovered hook.log 2>/dev/null && ok "webhook got the recovery alert with duration" || bad "webhook got the recovery alert with duration"
 [ "$FAIL" != 0 ] && { echo "--- entry.log (tail)"; tail -n 25 entry.log; }
 echo; echo "autopilot e2e: $PASS passed, $FAIL failed"; [ "$FAIL" = 0 ]

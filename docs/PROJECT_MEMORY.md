@@ -7,6 +7,10 @@ Last updated 2026-12-28. Older verification notes below describe their respectiv
 - Size background warm-up from aggregate load on eligible carriers. Keep the 32-carrier limit
   and existing idle targets. Cancelled opens release their slots and closed or replaced resume
   channels let the per-attachment forwarder exit on both ends.
+- A timeout probes the oldest unacknowledged hole. SACK evidence still permits up to eight
+  repairs per tick. Reattaching to a new carrier still replays the outstanding data.
+- `tests/autopilot_e2e.sh` validates the Persian outage and recovery webhook titles, including
+  the outage duration, against a local receiver.
 - The weekly TCP stress run checks exact response bodies. Its `pmtu_retry_4k` profile simulates
   a 1 s stall and smaller writes after an oversized transfer, independently in each direction.
   The proxy must observe a retry. This is a userspace approximation. A real MTU test is still open.
